@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -12,6 +13,10 @@
 #include "tesser/datagram.h"
 #include "tesser/deadline.h"
 #include "tesser/platform.h"
+
+namespace nowtp {
+class Engine;
+}
 
 namespace tesser {
 
@@ -171,48 +176,12 @@ public:
     const Options& options() const { return options_; }
 
 private:
-    // The ids of a peer's messages that completed: the 64 behind the newest.
-    struct Window {
-        uint32_t newest = 0;  // highest message id completed
-        uint64_t bits = 0;    // bit i: message newest - i completed
-        bool any = false;     // `newest` is valid
-    };
+    class FrameLink;
     struct Peer {
         PeerAddress address;
         uint32_t nonce = 0;
         uint32_t heardMs = 0;
-        // Its broadcasts apart from its other messages, so that a run of
-        // broadcasts doesn't push a message to us out of the window.
-        Window unicast, broadcast;
-        // Ours to it, numbered on their own once it keeps those windows
-        // apart (`split`: its acknowledgements and advertisements say so);
-        // 0 until the first.
-        uint32_t nextId = 0;
-        bool split = false;
         bool advertised = false;
-    };
-    struct Outgoing {
-        PeerAddress to;
-        uint32_t id;
-        std::string data;
-        uint8_t count;
-        uint64_t acked;
-        uint32_t probeMs;
-        uint32_t backoffMs;
-        uint32_t deadlineMs;
-        Reservation held;  // its bytes, in outgoing_
-    };
-    struct Partial {
-        PeerAddress from;
-        uint32_t nonce;
-        uint32_t id;
-        std::string data;
-        uint64_t got;
-        uint16_t chunk;
-        uint8_t count;
-        uint8_t flags;
-        uint32_t touchedMs;
-        Reservation held;  // its bytes, in reassembly_
     };
     struct Inbound {
         PeerAddress from;
@@ -222,52 +191,30 @@ private:
     };
 
     bool sendMessage(const PeerAddress& to, std::string message, Delivery delivery);
-    void transmit(const PeerAddress& to, uint32_t id, const std::string& data, uint8_t count, uint64_t mask,
-                  uint8_t flags);
-    void sendAck(const PeerAddress& to, uint32_t id, uint8_t status, uint64_t got);
     void sendAdvert(const PeerAddress& to, uint8_t flags);
+    bool sendFrame(const PeerAddress& to, const uint8_t* frame, size_t len);
     bool sendDatagram(const PeerAddress& to, const uint8_t* head, size_t headLen, const uint8_t* body = nullptr,
                       size_t bodyLen = 0);
-    // A PacketFn as a PartsFn: the parts copied into one datagram.
+    void settle(uint32_t now);  // tells the engine its frames went
     static PartsFn joined(PacketFn send);
-    // Null when the table is full of peers it must keep. `forgotten` is set
-    // to an advertised peer it made room by forgetting.
     Peer* peerFor(const PeerAddress& from, uint32_t nonce, uint32_t now, bool& restarted, PeerAddress& forgotten);
-    // Whether forgetting `p` could make a retransmission run twice, or
-    // drop what is in flight.
-    bool needed(const Peer& p, uint32_t now) const;
-    static bool seen(const Window& w, uint32_t id);
-    static void markSeen(Window& w, uint32_t id);
-    // The id of our next message to `to`.
-    uint32_t takeId(const PeerAddress& to, bool broadcast);
-    void handleData(const PeerAddress& from, Peer& peer, const uint8_t* data, size_t len, uint32_t now,
-                    std::vector<Inbound>& out);
-    void handleAck(const PeerAddress& from, const uint8_t* data, size_t len, uint32_t now);
-    void dropPartials(const PeerAddress& from);
-    // The endpoint's options, with the link's message limit.
     static DatagramEndpoint::Options withLink(DatagramEndpoint::Options o, const Options& link);
-    // Reserves `bytes` for a message from `from`, dropping older partial
-    // messages (its own first) while the budget or the heap refuses.
-    Reservation makeRoom(const PeerAddress& from, size_t bytes);
     uint32_t now() const { return clock_ ? clock_() : 0; }
 
     PartsFn send_;
     DatagramEndpoint::ClockFn clock_;
     Options options_;
-    // Before the messages holding their reservations.
-    ByteBudget outgoingBytes_;
-    ByteBudget reassembly_;
     DatagramEndpoint endpoint_;
     Api* api_;
 
     mutable Mutex mutex_{kRankLeaf, "udp link"};  // everything below; never held while calling the endpoint
     std::atomic<bool> running_{false};
     uint32_t nonce_ = 0;
-    uint32_t nextId_ = 0;  // broadcasts', and messages' to peers that don't split; above every id used
+    std::unique_ptr<FrameLink> link_;
+    std::unique_ptr<nowtp::Engine> engine_;
     std::vector<Peer> peers_;
-    std::vector<Outgoing> outgoing_;
-    std::vector<Partial> partials_;
-    std::vector<PeerAddress> lost_;  // peers to forget in tick()
+    std::vector<Inbound> inbound_;       // the engine's deliveries, for after the lock
+    std::vector<PeerAddress> undelivered_;  // its failures, likewise
     Stats stats_;
     // discovery
     std::string name_;

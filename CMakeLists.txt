@@ -121,7 +121,15 @@ endif()
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-add_library(tesser_core ${TESSER_CORE_SRCS})
+# PROTOTYPE: UdpLink runs on NowTP's Engine.
+set(NOWTP_DIR "$ENV{NOWTP_PATH}")
+if(NOT NOWTP_DIR)
+    set(NOWTP_DIR "/Users/leo/Dev/NowTP")
+endif()
+add_library(tesser_core ${TESSER_CORE_SRCS}
+    ${NOWTP_DIR}/src/nowtp/engine.cpp ${NOWTP_DIR}/src/nowtp/engine_rx.cpp ${NOWTP_DIR}/src/nowtp/engine_tx.cpp
+    ${NOWTP_DIR}/src/nowtp/wire.cpp ${NOWTP_DIR}/src/nowtp/credit_book.cpp ${NOWTP_DIR}/src/nowtp/duplicate_filter.cpp)
+target_include_directories(tesser_core SYSTEM PUBLIC ${NOWTP_DIR}/src)
 target_include_directories(tesser_core PUBLIC src)
 target_include_directories(tesser_core SYSTEM PUBLIC ${arduinojson_SOURCE_DIR}/src)
 set_target_properties(tesser_core PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
