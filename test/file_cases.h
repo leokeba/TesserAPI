@@ -205,6 +205,25 @@ TEST(file_upload_failures) {
     }
 }
 
+// A chunk or finish sent with no upload in progress is refused as the client
+// sees it (internal, "no upload in progress"), and a new transfer on the path
+// works afterwards; once the transfer has expired, the same calls are refused
+// with timeout/idle, "the transfer was idle too long" (file.cpp noTransfer()).
+TEST(file_write_without_upload) {
+    // Scenario: a FileTransfer that is never opened receives a write. It must
+    // be refused without touching any node; then an upload of /sys/firmware
+    // succeeds as usual.
+    Fixture f;
+    FileTransfer t(f.api);
+    tesser::StringReply reply;
+    CHECK(!t.write(reinterpret_cast<const uint8_t*>("abcd"), 4, reply));
+    CHECK_EQ(reply.status, Status::Internal);
+    CHECK_EQ(reply.body, "{\"error\":\"internal\",\"path\":\"/\",\"message\":\"no upload in progress\"}");
+    // A new transfer on the path works afterwards.
+    CHECK_EQ(upload(f.api, "/sys/firmware", "abcdef", f.admin()), "ok {\"bytes\":6}");
+    CHECK_EQ(f.ram.finished, 1);
+}
+
 TEST(file_download) {
     Fixture f;
     upload(f.api, "/sys/firmware", "core-dump-bytes", f.admin());
