@@ -17,13 +17,14 @@ using tesser::Status;
 inline size_t g_fileFree = SIZE_MAX;
 inline size_t fileFreeProbe() { return g_fileFree; }
 
-// Collects an upload; can fail on a given chunk.
+// Collects an upload; can fail on a given chunk or in finish().
 struct Ram {
     std::string data;
     std::string partial;
     int aborted = 0;
     int finished = 0;
     int failAt = -1;
+    bool failFinish = false;
 };
 
 class RamSink : public tesser::FileSink {
@@ -38,6 +39,7 @@ public:
         return tesser::Check::ok();
     }
     tesser::Check finish(tesser::JsonWriter& reply) override {
+        if (r_.failFinish) return tesser::Check::fail(Status::Internal, "flash commit failed");
         done_ = true;
         r_.data = r_.partial;
         r_.finished++;
@@ -302,6 +304,35 @@ TEST(file_failing_sink_next_chunk_refused) {
     CHECK_EQ(reply.status, Status::Internal);
     CHECK_EQ(reply.body, "{\"error\":\"internal\",\"path\":\"/sys/firmware\",\"message\":\"no upload in progress\"}");
     f.ram.failAt = -1;
+    // A new transfer on the path works afterwards.
+    CHECK_EQ(upload(f.api, "/sys/firmware", "abcdef", f.admin()), "ok {\"bytes\":6}");
+    CHECK_EQ(f.ram.data, "abcdef");
+}
+
+// A finish whose sink fails ends the upload with the sink's error and closes
+// the transfer; a further chunk or finish on it is refused, and a new
+// transfer on the path works afterwards.
+TEST(file_failing_finish_sink) {
+    // Scenario: all chunks of an upload are written fine, but the /sys/firmware
+    // sink fails in finish (failFinish). The finish answers with the sink's
+    // error and the transfer closes; a further chunk on it is refused; then an
+    // upload succeeds as usual.
+    Fixture f;
+    f.ram.failFinish = true;
+    FileTransfer t(f.api);
+    tesser::StringReply reply;
+    CHECK(t.openUpload("/sys/firmware", f.admin(), 4, reply) == FileTransfer::Open::Ok);
+    CHECK(t.write(reinterpret_cast<const uint8_t*>("0123"), 4, reply));
+    t.finish(reply);
+    CHECK_EQ(reply.status, Status::Internal);
+    CHECK_EQ(reply.body, "{\"error\":\"internal\",\"path\":\"/sys/firmware\",\"message\":\"flash commit failed\"}");
+    CHECK_EQ(f.ram.aborted, 1);  // the transfer closed: the sink was dropped without finish
+    CHECK_EQ(f.ram.finished, 0);
+    // A further chunk on the same transfer is a stray one.
+    CHECK(!t.write(reinterpret_cast<const uint8_t*>("4567"), 4, reply));
+    CHECK_EQ(reply.status, Status::Internal);
+    CHECK_EQ(reply.body, "{\"error\":\"internal\",\"path\":\"/sys/firmware\",\"message\":\"no upload in progress\"}");
+    f.ram.failFinish = false;
     // A new transfer on the path works afterwards.
     CHECK_EQ(upload(f.api, "/sys/firmware", "abcdef", f.admin()), "ok {\"bytes\":6}");
     CHECK_EQ(f.ram.data, "abcdef");
