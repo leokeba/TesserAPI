@@ -281,6 +281,32 @@ TEST(file_expired_transfer_refused) {
     CHECK_EQ(f.ram.data, "abcdef");
 }
 
+// A write whose sink fails ends the upload with the sink's error and closes
+// the transfer; the next chunk on it is a stray one, refused with "no upload
+// in progress", and a new transfer on the path works afterwards.
+TEST(file_failing_sink_next_chunk_refused) {
+    // Scenario: the /sys/firmware sink fails on its first chunk (failAt=0). The
+    // write answers with the sink's error and the transfer closes; a further
+    // chunk on the same transfer is refused; then an upload succeeds as usual.
+    Fixture f;
+    f.ram.failAt = 0;
+    FileTransfer t(f.api);
+    tesser::StringReply reply;
+    CHECK(t.openUpload("/sys/firmware", f.admin(), 8, reply) == FileTransfer::Open::Ok);
+    CHECK(!t.write(reinterpret_cast<const uint8_t*>("0123"), 4, reply));
+    CHECK_EQ(reply.status, Status::Internal);
+    CHECK_EQ(reply.body, "{\"error\":\"internal\",\"path\":\"/sys/firmware\",\"message\":\"flash write failed\"}");
+    CHECK_EQ(f.ram.aborted, 1);  // the transfer closed: the sink was dropped without finish
+    // The next chunk on the same transfer is a stray one.
+    CHECK(!t.write(reinterpret_cast<const uint8_t*>("4567"), 4, reply));
+    CHECK_EQ(reply.status, Status::Internal);
+    CHECK_EQ(reply.body, "{\"error\":\"internal\",\"path\":\"/sys/firmware\",\"message\":\"no upload in progress\"}");
+    f.ram.failAt = -1;
+    // A new transfer on the path works afterwards.
+    CHECK_EQ(upload(f.api, "/sys/firmware", "abcdef", f.admin()), "ok {\"bytes\":6}");
+    CHECK_EQ(f.ram.data, "abcdef");
+}
+
 TEST(file_download) {
     Fixture f;
     upload(f.api, "/sys/firmware", "core-dump-bytes", f.admin());
