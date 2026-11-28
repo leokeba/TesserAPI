@@ -394,6 +394,52 @@ TEST(file_upload_announced_size_beyond_32bit) {
     CHECK(stored.empty());
 }
 
+// A text() node that announces no size grows as the bytes come; when the
+// heap can't give a write's growth, the write is refused (busy) and the
+// upload is over, and a new transfer on the path works afterwards.
+TEST(file_text_write_refused_for_memory) {
+    // Scenario: /sys/note is a text node with no limit; the upload announces
+    // no size, so its sink grows as it comes. The heap holds the first write's
+    // growth (300 bytes, 600 reserved with the copy further down) but not the
+    // second's (750 at the half-again growth): the write answers busy, "not
+    // enough memory for the file"; then an upload succeeds as usual.
+    Fixture f;
+    std::string stored;
+    f.api.object("sys").file("note")
+        .text([] { return ""; }, [&stored](std::string_view t, tesser::JsonWriter&) {
+            stored.assign(t);
+            return tesser::Check::ok();
+        })
+        .maxSize(0);  // no limit: the heap alone decides
+    struct Heap {
+        size_t floorBefore = tesser::heapFloor();
+        Heap() {
+            g_fileFree = 8700;
+            tesser::setFreeHeapProbe(&fileFreeProbe);
+            tesser::setHeapFloor(8000);
+        }
+        ~Heap() {
+            tesser::setFreeHeapProbe(nullptr);
+            tesser::setHeapFloor(floorBefore);
+        }
+    };
+    {
+        Heap heap;
+        FileTransfer t(f.api);
+        tesser::StringReply reply;
+        CHECK(t.openUpload("/sys/note", f.admin(), 0, reply) == FileTransfer::Open::Ok);
+        std::string first(300, 'a');
+        CHECK(t.write(reinterpret_cast<const uint8_t*>(first.data()), first.size(), reply));
+        std::string second(300, 'b');
+        CHECK(!t.write(reinterpret_cast<const uint8_t*>(second.data()), second.size(), reply));
+        CHECK_EQ(reply.status, Status::Busy);
+        CHECK_EQ(reply.body, "{\"error\":\"busy\",\"path\":\"/sys/note\",\"message\":\"not enough memory for the file\"}");
+    }
+    // A new transfer on the path works afterwards.
+    CHECK_EQ(upload(f.api, "/sys/note", "afterwards", f.admin()), "ok null");
+    CHECK_EQ(stored, "afterwards");
+}
+
 TEST(file_backup_and_restore) {
     // A backup file: the persisted state down, a restore up (TesserKIT's
     // /sys/backup), reporting the skipped paths.
