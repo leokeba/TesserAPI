@@ -242,6 +242,45 @@ TEST(file_finish_without_upload) {
     CHECK_EQ(f.ram.finished, 1);
 }
 
+// A transfer left idle past Config::transferIdleMs is taken over by the next
+// claim on its path; a chunk or finish it then receives is refused with the
+// expired message (timeout/idle, "the transfer was idle too long"), and the
+// new transfer works.
+TEST(file_expired_transfer_refused) {
+    // Scenario: an upload of /sys/firmware goes idle beyond transferIdleMs; a
+    // second openUpload on the path takes it over. write() and finish() on the
+    // old transfer must be refused with the expired message; the new transfer
+    // completes normally.
+    Fixture f;
+    f.api.config().transferIdleMs = 5;
+    FileTransfer t(f.api);
+    tesser::StringReply reply;
+    CHECK(t.openUpload("/sys/firmware", f.admin(), 10, reply) == FileTransfer::Open::Ok);
+    CHECK(t.write(reinterpret_cast<const uint8_t*>("0123"), 4, reply));
+    // Let it go idle past the window: the next claim on the path takes over.
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    FileTransfer t2(f.api);
+    tesser::StringReply reply2;
+    CHECK(t2.openUpload("/sys/firmware", f.admin(), 6, reply2) == FileTransfer::Open::Ok);
+    CHECK_EQ(f.ram.aborted, 1);  // the abandoned sink was dropped without finish
+    // A chunk or finish on the expired transfer is refused with the idle message.
+    CHECK(!t.write(reinterpret_cast<const uint8_t*>("4567"), 4, reply));
+    CHECK_EQ(reply.status, Status::Timeout);
+    CHECK_EQ(reply.body,
+             "{\"error\":\"timeout\",\"reason\":\"idle\",\"path\":\"/sys/firmware\","
+             "\"message\":\"the transfer was idle too long\"}");
+    t.finish(reply);
+    CHECK_EQ(reply.status, Status::Timeout);
+    CHECK_EQ(reply.body,
+             "{\"error\":\"timeout\",\"reason\":\"idle\",\"path\":\"/sys/firmware\","
+             "\"message\":\"the transfer was idle too long\"}");
+    // The new transfer completes normally.
+    CHECK(t2.write(reinterpret_cast<const uint8_t*>("abcdef"), 6, reply2));
+    t2.finish(reply2);
+    CHECK_EQ(reply2.status, Status::Ok);
+    CHECK_EQ(f.ram.data, "abcdef");
+}
+
 TEST(file_download) {
     Fixture f;
     upload(f.api, "/sys/firmware", "core-dump-bytes", f.admin());
