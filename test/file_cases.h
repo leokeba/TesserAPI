@@ -224,6 +224,24 @@ TEST(file_write_without_upload) {
     CHECK_EQ(f.ram.finished, 1);
 }
 
+// A finish sent with no upload in progress is refused the same way as a
+// stray chunk (internal, "no upload in progress"), and a new transfer on
+// the path works afterwards.
+TEST(file_finish_without_upload) {
+    // Scenario: a FileTransfer that is never opened receives a finish. It must
+    // be refused without touching any node; then an upload of /sys/firmware
+    // succeeds as usual.
+    Fixture f;
+    FileTransfer t(f.api);
+    tesser::StringReply reply;
+    t.finish(reply);
+    CHECK_EQ(reply.status, Status::Internal);
+    CHECK_EQ(reply.body, "{\"error\":\"internal\",\"path\":\"/\",\"message\":\"no upload in progress\"}");
+    // A new transfer on the path works afterwards.
+    CHECK_EQ(upload(f.api, "/sys/firmware", "abcdef", f.admin()), "ok {\"bytes\":6}");
+    CHECK_EQ(f.ram.finished, 1);
+}
+
 TEST(file_download) {
     Fixture f;
     upload(f.api, "/sys/firmware", "core-dump-bytes", f.admin());
