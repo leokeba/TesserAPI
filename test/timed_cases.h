@@ -173,6 +173,48 @@ TEST(timed_set_refuses_event_node) {
     CHECK_EQ(s.writes.size(), 0u);
 }
 
+// A timed set on a writable Custom node is checked on arrival by its
+// validator and then scheduled; nothing is applied until its time.
+TEST(timed_set_checks_custom_node) {
+    Scheduled s;
+    tesser::Api& api = s.d.api;
+    std::vector<int> items{1};
+    api.custom(
+           "items",
+           [&](tesser::JsonWriter& w) {
+               w.beginArray();
+               for (int i : items) w.integer(i);
+               w.endArray();
+           },
+           [&](JsonVariantConst v) {
+               items.clear();
+               for (JsonVariantConst e : v.as<JsonArrayConst>()) items.push_back(e.as<int>());
+               return Status::Ok;
+           })
+        .validate([](JsonVariantConst v) {
+            return v.is<JsonArrayConst>() ? tesser::Check::ok()
+                                          : tesser::Check::fail(Status::InvalidValue, "expected array");
+        });
+    Resp r = cases::request(api, Op::Set, "/items", "[2,3]", at(1000));
+    CHECK_EQ(r.status, Status::Ok);
+    CHECK_EQ(items.size(), 1u);  // checked only, not yet applied
+    CHECK_EQ(s.writes.size(), 1u);
+    if (s.writes.size() == 1) {
+        CHECK_EQ(s.writes[0].path, "/items");
+        CHECK_EQ(s.writes[0].body, "[2,3]");
+        CHECK_EQ(api.applyTimed(s.writes[0]), Status::Ok);
+    }
+    CHECK_EQ(items.size(), 2u);
+    if (items.size() == 2) {
+        CHECK_EQ(items[0], 2);
+        CHECK_EQ(items[1], 3);
+    }
+
+    // A body the validator refuses is refused at arrival, as a set would be.
+    CHECK_EQ(cases::request(api, Op::Set, "/items", "7", at(1)).status, Status::InvalidValue);
+    CHECK_EQ(s.writes.size(), 1u);
+}
+
 TEST(timed_stream_in_order) {
     // A master streams timed sets to a device: each one reaches the
     // scheduler, none merged, their times strictly increasing; several in
