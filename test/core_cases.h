@@ -605,6 +605,26 @@ TEST(set_patch_refuses_event_node) {
     CHECK(!on);  // the patch is validated whole: nothing applied
 }
 
+// A patch on a list applies element by element; when a later element's
+// action fails, the earlier elements stay applied and the reply says so.
+TEST(set_patch_list_partial) {
+    struct Row {
+        int value = 0;
+    };
+    std::vector<Row> rows(2);
+    Api api;
+    api.list("rows", rows, [](tesser::Object& e, Row& r) {
+        e.value("value", r.value).range(0, 10);
+        e.action("fail", [] { return Status::InvalidValue; });
+    });
+    Resp r = set(api, "/rows", "[{\"value\":5},{\"value\":6,\"fail\":null}]");
+    CHECK_EQ(r.status, Status::InvalidValue);
+    CHECK(r.body.find("\"path\":\"/rows/1/fail\"") != std::string::npos);
+    CHECK(r.body.find("\"partial\":true") != std::string::npos);
+    CHECK_EQ(rows[0].value, 5);  // applied before the failure
+    CHECK_EQ(rows[1].value, 6);
+}
+
 // ---- actions -----------------------------------------------------------
 
 TEST(actions) {
