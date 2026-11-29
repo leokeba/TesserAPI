@@ -215,6 +215,23 @@ TEST(timed_set_checks_custom_node) {
     CHECK_EQ(s.writes.size(), 1u);
 }
 
+// A timed set on the root object: its path is stored as "/", and the patch
+// may name objects inside it; applied at its time like any set.
+TEST(timed_set_on_root_object) {
+    Scheduled s;
+    tesser::Api& api = s.d.api;
+    Resp r = cases::request(api, Op::Set, "/", "{\"config\":{\"level\":7}}", at(1000));
+    CHECK_EQ(r.status, Status::Ok);
+    CHECK_EQ(s.d.level, 3);  // checked only, not yet applied
+    CHECK_EQ(s.writes.size(), 1u);
+    if (s.writes.size() == 1) {
+        CHECK_EQ(s.writes[0].path, "/");
+        CHECK_EQ(s.writes[0].body, "{\"config\":{\"level\":7}}");
+        CHECK_EQ(api.applyTimed(s.writes[0]), Status::Ok);
+    }
+    CHECK_EQ(s.d.level, 7);
+}
+
 TEST(timed_stream_in_order) {
     // A master streams timed sets to a device: each one reaches the
     // scheduler, none merged, their times strictly increasing; several in
