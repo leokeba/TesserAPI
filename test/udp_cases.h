@@ -1405,6 +1405,28 @@ TEST(udp_refused_message_fails_the_sender) {
     CHECK_EQ(r.status, Status::Timeout);
 }
 
+// The reassembly has no room for a message even when it is empty: nothing
+// to evict, so every fragment is dropped outright (docs/DESIGN.md section
+// 15) and the sender of a reliable one would try again.
+TEST(udp_reassembly_without_room_drops_outright) {
+    cases::Device dev;
+    Net net;
+    UdpLink::Options o;
+    o.reassemblyBytes = 1500;  // less than one ~3 KB message
+    o.reassemblyBytesPerPeer = 1500;
+    o.broadcastCopies = 1;
+    UdpLink server(&dev.api, net.sender(ip(2)), net.clockFn(), o);
+    UdpLink sender(nullptr, net.sender(ip(10)), net.clockFn(), o);
+    net.nodes = {{ip(2), &server}, {ip(10), &sender}};
+    net.start();
+    uint32_t dropped = server.stats().dropped;
+    uint32_t requests = server.endpoint().stats().requests;
+    CHECK(sender.endpoint().broadcast(ip(2), tesser::Op::Set, "/config/owner", "\"" + std::string(2900, 'a') + "\""));
+    net.run();
+    CHECK_EQ(server.stats().dropped - dropped, 3u);  // every fragment, nothing held
+    CHECK_EQ(server.endpoint().stats().requests, requests);
+}
+
 TEST(udp_worker_loses_a_silent_peer) {
     // After peerTimeoutMs.
     WorkerPair r;
