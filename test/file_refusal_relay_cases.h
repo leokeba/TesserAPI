@@ -165,4 +165,41 @@ TEST(relay_download_chunk_refused_for_memory) {
     }
 }
 
+// A relayed download whose data isn't base64 is refused (internal, "bad
+// download reply"), and a new download works after.
+TEST(relay_download_chunk_not_base64) {
+    ShortRig h;
+    Rig& r = *h.rig;
+    tesser::Client admin;
+    admin.authenticated = true;
+    // Rewrite the chunk reply's data to a string that isn't base64, on the
+    // wire, before the gateway parses it.
+    h.setHook({[](datagram_cases::Net::Frame& f) {
+                   size_t at = f.text.find("\"data\":\"");
+                   if (at == std::string::npos) return;
+                   at += 8;
+                   size_t end = f.text.find('"', at);
+                   if (end != std::string::npos) f.text.replace(at, end - at, "!!!!");
+               },
+               nullptr});
+    FileTransfer f(r.gateway, FileTransfer::Remotes::Wait);
+    tesser::StringReply reply;
+    CHECK(f.openDownload("/dev/big", admin, reply) == FileTransfer::Open::Failed);
+    h.setHook({nullptr, nullptr});
+    CHECK_EQ(reply.status, Status::Internal);
+    CHECK_EQ(reply.body, "{\"error\":\"internal\",\"message\":\"bad download reply\"}");
+    // A new download works afterwards.
+    {
+        FileTransfer f2(r.gateway, FileTransfer::Remotes::Wait);
+        tesser::StringReply r2;
+        CHECK(f2.openDownload("/dev/big", admin, r2) == FileTransfer::Open::Ok);
+        std::string out;
+        uint8_t buf[700];
+        int n;
+        while ((n = f2.read(buf, sizeof(buf))) > 0) out.append(reinterpret_cast<char*>(buf), static_cast<size_t>(n));
+        CHECK_EQ(n, 0);
+        CHECK_EQ(out, r.big);
+    }
+}
+
 }  // namespace file_refusal_relay_cases
