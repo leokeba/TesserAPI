@@ -1464,6 +1464,47 @@ TEST(udp_fragment_with_wrong_metadata_is_dropped) {
     CHECK_EQ(dev.owner, std::string(2900, 'a'));
 }
 
+// The peer table holds only peers it must keep (docs/DESIGN.md section
+// 14): one with a message in flight goes no further, so a newcomer that
+// finds no room is dropped, as if lost.
+TEST(udp_partial_keeps_its_peer_when_the_table_is_full) {
+    cases::Device dev;
+    Net net;
+    UdpLink::Options o;
+    o.maxPeers = 2;
+    o.broadcastCopies = 1;
+    UdpLink server(&dev.api, net.sender(ip(2)), net.clockFn(), o);
+    std::vector<std::unique_ptr<UdpLink>> senders;
+    const PeerAddress who[2] = {ip(10), ip(11)};
+    net.nodes = {{ip(2), &server}};
+    for (size_t i = 0; i < 2; i++) {
+        senders.emplace_back(new UdpLink(nullptr, net.sender(who[i]), net.clockFn(), o));
+        net.nodes.push_back({who[i], senders.back().get()});
+    }
+    net.start();
+    uint32_t dropped = server.stats().dropped;
+    uint32_t requests = server.endpoint().stats().requests;
+    Net::Datagram heldA, heldB;
+    CHECK(senders[0]->endpoint().broadcast(ip(2), tesser::Op::Set, "/config/owner", "\"" + std::string(2900, 'a') + "\""));
+    CHECK(holdBack(net, ip(10), heldA));
+    net.run();
+    CHECK(senders[1]->endpoint().broadcast(ip(2), tesser::Op::Set, "/config/owner", "\"" + std::string(2900, 'b') + "\""));
+    CHECK(holdBack(net, ip(11), heldB));
+    net.run();
+    CHECK_EQ(server.stats().dropped - dropped, 0u);
+    // A newcomer: the table is full, and both peers have messages in flight.
+    UdpLink newcomer(nullptr, net.sender(ip(12)), net.clockFn(), o);
+    net.nodes.push_back({ip(12), &newcomer});
+    newcomer.start(0x7777);
+    net.run();
+    CHECK_EQ(server.stats().dropped - dropped, 1u);  // its query, as if lost
+    // Its messages go nowhere while the partials live.
+    CHECK(newcomer.endpoint().broadcast(ip(2), tesser::Op::Set, "/config/owner", "\"" + std::string(2900, 'c') + "\""));
+    net.run();
+    CHECK_EQ(server.stats().dropped - dropped, 4u);
+    CHECK_EQ(server.endpoint().stats().requests, requests);
+}
+
 TEST(udp_worker_loses_a_silent_peer) {
     // After peerTimeoutMs.
     WorkerPair r;
