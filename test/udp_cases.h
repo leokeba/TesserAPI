@@ -1275,6 +1275,64 @@ TEST(udp_reassembly_full_drops_the_oldest) {
     CHECK_EQ(dev.owner, std::string(2900, 'c'));
 }
 
+// A message's last fragment, held back from the air: pulled out right after
+// its sender sent it (its only multi-fragment message on the air), to be
+// pushed back later. False when there is none.
+inline bool holdBack(Net& net, const PeerAddress& from, Net::Datagram& held) {
+    for (auto it = net.air.begin(); it != net.air.end();) {
+        if (it->from == from && it->data.size() > 20 && it->data[12] > 1 && it->data[3] + 1 == it->data[12]) {
+            held = *it;
+            it = net.air.erase(it);
+            return true;
+        }
+        ++it;
+    }
+    return false;
+}
+
+// The reassembly is full and the sender already has a partial in it: its own
+// oldest goes, not another peer's (docs/DESIGN.md section 15).
+TEST(udp_reassembly_full_drops_the_sender_s_own) {
+    cases::Device dev;
+    Net net;
+    UdpLink::Options o;
+    o.reassemblyBytes = 8000;  // two ~3 KB messages, not three
+    o.broadcastCopies = 1;
+    UdpLink server(&dev.api, net.sender(ip(2)), net.clockFn(), o);
+    std::vector<std::unique_ptr<UdpLink>> senders;
+    const PeerAddress who[2] = {ip(10), ip(11)};
+    net.nodes = {{ip(2), &server}};
+    for (size_t i = 0; i < 2; i++) {
+        senders.emplace_back(new UdpLink(nullptr, net.sender(who[i]), net.clockFn(), o));
+        net.nodes.push_back({who[i], senders.back().get()});
+    }
+    net.start();
+    uint32_t dropped = server.stats().dropped;
+    uint32_t requests = server.endpoint().stats().requests;
+    Net::Datagram heldA, heldB, heldD;
+    // ip(11)'s message first, then ip(10)'s: two fit.
+    CHECK(senders[1]->endpoint().broadcast(ip(2), tesser::Op::Set, "/config/owner", "\"" + std::string(2900, 'b') + "\""));
+    CHECK(holdBack(net, ip(11), heldB));
+    net.run();
+    CHECK(senders[0]->endpoint().broadcast(ip(2), tesser::Op::Set, "/config/owner", "\"" + std::string(2900, 'a') + "\""));
+    CHECK(holdBack(net, ip(10), heldA));
+    net.run();
+    CHECK_EQ(server.stats().dropped - dropped, 0u);
+    // ip(10)'s second message doesn't fit: its own oldest partial goes, the
+    // other peer's (older still) stays.
+    CHECK(senders[0]->endpoint().broadcast(ip(2), tesser::Op::Set, "/config/owner", "\"" + std::string(2900, 'd') + "\""));
+    CHECK(holdBack(net, ip(10), heldD));
+    net.run();
+    CHECK_EQ(server.stats().dropped - dropped, 1u);
+    CHECK_EQ(server.endpoint().stats().requests, requests);
+    // What stays completes when its last fragment comes; the evicted one never does.
+    net.air.push_back(heldB);
+    net.air.push_back(heldD);
+    net.run();
+    CHECK_EQ(server.endpoint().stats().requests, requests + 2);
+    CHECK_EQ(dev.owner, std::string(2900, 'd'));
+}
+
 TEST(udp_worker_loses_a_silent_peer) {
     // After peerTimeoutMs.
     WorkerPair r;
