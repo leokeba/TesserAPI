@@ -124,6 +124,29 @@ TEST(timed_set_checked_then_scheduled) {
     CHECK(!api.hasScheduler());
 }
 
+// A timed set is checked on arrival (checkSet): like a plain set it takes
+// no query options, so one carrying `at` plus another option is refused at
+// once with "set takes no query options" and nothing reaches the scheduler.
+// The fan-out path ('*' in the path) refuses the same way for a plain set.
+TEST(timed_set_rejects_query_options) {
+    Scheduled s;
+    tesser::Api& api = s.d.api;
+    Query q = at(1000);
+    q.view = tesser::View::Schema;
+    Resp r = cases::request(api, Op::Set, "/lamp/on", "true", q);
+    CHECK_EQ(r.status, Status::BadRequest);
+    CHECK(r.body.find("\"message\":\"set takes no query options\"") != std::string::npos);
+    CHECK_EQ(s.writes.size(), 0u);
+    CHECK(!s.d.lamp.on);
+
+    // The fan-out path ('*' in the path) refuses the same way for a plain set.
+    Query q2;
+    q2.view = tesser::View::Schema;
+    r = cases::request(api, Op::Set, "/lamp/*", "true", q2);
+    CHECK_EQ(r.status, Status::BadRequest);
+    CHECK(r.body.find("\"message\":\"set takes no query options\"") != std::string::npos);
+}
+
 TEST(timed_stream_in_order) {
     // A master streams timed sets to a device: each one reaches the
     // scheduler, none merged, their times strictly increasing; several in
