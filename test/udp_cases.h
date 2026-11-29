@@ -1374,6 +1374,37 @@ TEST(udp_restarted_peer_drops_its_partial) {
     CHECK_EQ(dev.owner, std::string(2900, 'b'));
 }
 
+// A message longer than the receiver takes is refused fragment by
+// fragment; a reliable sender counts the refusal as a failed send, and its
+// call ends in a timeout (docs/DESIGN.md section 10.7).
+TEST(udp_refused_message_fails_the_sender) {
+    cases::Device dev;
+    Net net;
+    UdpLink::Options os;
+    os.maxMessage = 2000;  // the server takes small messages only
+    UdpLink server(&dev.api, net.sender(ip(2)), net.clockFn(), os);
+    UdpLink client(nullptr, net.sender(ip(1)), net.clockFn(), UdpLink::Options());
+    net.nodes = {{ip(2), &server}, {ip(1), &client}};
+    // The server's advertisement would say it takes 2000 bytes, and the
+    // client would then refuse to send more than that at all: keep it in.
+    net.lose = [](const Net::Datagram& d) { return d.from == ip(2) && d.data.size() > 20 && (d.data[1] & 0x0f) == 2; };
+    net.start();
+    uint32_t dropped = server.stats().dropped;
+    uint32_t failed = client.stats().failed;
+    uint32_t requests = server.endpoint().stats().requests;
+    Result r;
+    CHECK(client.endpoint().request(ip(2), tesser::Op::Set, "/config/owner", "\"" + std::string(2900, 'a') + "\"",
+                                    capture(r), tesser::Query(), 400));
+    net.run();
+    CHECK_EQ(server.stats().dropped - dropped, 3u);  // every fragment refused
+    CHECK_EQ(client.stats().failed - failed, 1u);    // the refusal, counted once
+    CHECK_EQ(server.endpoint().stats().requests, requests);
+    // Nothing will come back: the call ends in a timeout.
+    net.advance(500);
+    CHECK_EQ(r.calls, 1);
+    CHECK_EQ(r.status, Status::Timeout);
+}
+
 TEST(udp_worker_loses_a_silent_peer) {
     // After peerTimeoutMs.
     WorkerPair r;
