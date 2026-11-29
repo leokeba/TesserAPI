@@ -1427,6 +1427,43 @@ TEST(udp_reassembly_without_room_drops_outright) {
     CHECK_EQ(server.endpoint().stats().requests, requests);
 }
 
+// A fragment that matches a partial's sender, nonce and id but not its
+// shape is dropped: the reassembly would be corrupt (docs/DESIGN.md
+// section 10.7), and the partial itself is untouched.
+TEST(udp_fragment_with_wrong_metadata_is_dropped) {
+    cases::Device dev;
+    Net net;
+    UdpLink::Options o;
+    o.broadcastCopies = 1;
+    UdpLink server(&dev.api, net.sender(ip(2)), net.clockFn(), o);
+    UdpLink sender(nullptr, net.sender(ip(7)), net.clockFn(), o);
+    net.nodes = {{ip(2), &server}, {ip(7), &sender}};
+    net.start();
+    uint32_t dropped = server.stats().dropped;
+    Net::Datagram held;
+    CHECK(sender.endpoint().broadcast(ip(2), tesser::Op::Set, "/config/owner", "\"" + std::string(2900, 'a') + "\""));
+    CHECK(holdBack(net, ip(7), held));
+    net.run();
+    // The same message's last fragment, claiming a different chunk size.
+    const uint8_t* h = held.data.data();
+    auto le32 = [](const uint8_t* p) { return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24; };
+    uint32_t length = le32(h + 16);
+    uint8_t count = h[12];
+    uint16_t chunk = 1000;  // the real one is 1400
+    std::vector<uint8_t> bad(20 + (length - uint32_t(count - 1) * chunk));
+    for (size_t i = 0; i < 20; i++) bad[i] = h[i];
+    bad[3] = count - 1;  // the last fragment, which has not arrived yet
+    bad[14] = uint8_t(chunk);
+    bad[15] = uint8_t(chunk >> 8);
+    server.packet(ip(7), bad.data(), bad.size());
+    net.run();
+    CHECK_EQ(server.stats().dropped - dropped, 1u);
+    // The partial is untouched: the message still completes.
+    net.air.push_back(held);
+    net.run();
+    CHECK_EQ(dev.owner, std::string(2900, 'a'));
+}
+
 TEST(udp_worker_loses_a_silent_peer) {
     // After peerTimeoutMs.
     WorkerPair r;
