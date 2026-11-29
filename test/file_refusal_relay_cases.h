@@ -202,4 +202,41 @@ TEST(relay_download_chunk_not_base64) {
     }
 }
 
+// A second transfer to a node that is mid-transfer is refused (busy,
+// "another transfer to this node is in progress"), and a new one works
+// after the first ends.
+TEST(relay_second_transfer_to_the_node_refused) {
+    Pumped p;
+    Rig& r = *p.rig;
+    tesser::Client admin;
+    admin.authenticated = true;
+    FileTransfer f(r.gateway, FileTransfer::Remotes::Wait);
+    tesser::StringReply reply;
+    CHECK(f.openUpload("/dev/big", admin, r.big.size(), reply) == FileTransfer::Open::Ok);
+    // The node is claimed by the upload: a second transfer to it, on any
+    // path, is refused before anything reaches the device.
+    {
+        FileTransfer g(r.gateway, FileTransfer::Remotes::Wait);
+        tesser::StringReply r2;
+        CHECK(g.openDownload("/dev/sys/config", admin, r2) == FileTransfer::Open::Failed);
+        CHECK_EQ(r2.status, Status::Busy);
+        CHECK_EQ(r2.body, "{\"error\":\"busy\",\"reason\":\"transfer_busy\",\"path\":\"/dev/sys/config\","
+                          "\"message\":\"another transfer to this node is in progress\"}");
+    }
+    f.cancel();
+    // A new transfer works afterwards. The device keeps the aborted upload's
+    // session until an offset-0 download ends it.
+    {
+        FileTransfer g(r.gateway, FileTransfer::Remotes::Wait);
+        tesser::StringReply r2;
+        CHECK(g.openDownload("/dev/big", admin, r2) == FileTransfer::Open::Ok);
+        std::string out;
+        uint8_t buf[700];
+        int n;
+        while ((n = g.read(buf, sizeof(buf))) > 0) out.append(reinterpret_cast<char*>(buf), static_cast<size_t>(n));
+        CHECK_EQ(n, 0);
+        CHECK_EQ(out, r.big);
+    }
+}
+
 }  // namespace file_refusal_relay_cases
