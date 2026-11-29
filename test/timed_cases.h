@@ -160,6 +160,19 @@ TEST(timed_set_object_expects_object) {
     CHECK_EQ(s.writes.size(), 0u);
 }
 
+// A timed set on an Event is refused at arrival, as a plain set would be:
+// events can't be set, and nothing reaches the scheduler.
+TEST(timed_set_refuses_event_node) {
+    Scheduled s;
+    tesser::Api& api = s.d.api;
+    api.event("pressed");
+    Resp r = cases::request(api, Op::Set, "/pressed", "null", at(1000));
+    CHECK_EQ(r.status, Status::NotAllowed);
+    CHECK(r.body.find("\"path\":\"/pressed\"") != std::string::npos);
+    CHECK(r.body.find("\"message\":\"events can't be set\"") != std::string::npos);
+    CHECK_EQ(s.writes.size(), 0u);
+}
+
 TEST(timed_stream_in_order) {
     // A master streams timed sets to a device: each one reaches the
     // scheduler, none merged, their times strictly increasing; several in
