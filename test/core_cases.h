@@ -590,6 +590,21 @@ TEST(set_patch_reaches_custom_node) {
     }
 }
 
+// A patch that reaches an Event node is refused as a whole: events can't
+// be set, and nothing in the patch is applied.
+TEST(set_patch_refuses_event_node) {
+    Api api;
+    bool on = false;
+    auto& l = api.object("lamp");
+    l.value("on", on);
+    l.event("pressed");
+    Resp r = set(api, "/", "{\"lamp\":{\"on\":true,\"pressed\":null}}");
+    CHECK_EQ(r.status, Status::NotAllowed);
+    CHECK(r.body.find("\"path\":\"/lamp/pressed\"") != std::string::npos);
+    CHECK(r.body.find("\"message\":\"events can't be set\"") != std::string::npos);
+    CHECK(!on);  // the patch is validated whole: nothing applied
+}
+
 // ---- actions -----------------------------------------------------------
 
 TEST(actions) {
