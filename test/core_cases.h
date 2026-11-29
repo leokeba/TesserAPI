@@ -558,6 +558,38 @@ TEST(set_rejects_query_options) {
     CHECK_EQ(request(d.api, tesser::Op::Set, "/lamp/on", "true", q).status, Status::BadRequest);
 }
 
+// A patch that reaches a Custom node applies it like any other leaf: the
+// node's apply() runs and its new value is rendered back.
+TEST(set_patch_reaches_custom_node) {
+    Api api;
+    std::vector<int> items{1, 2};
+    api.custom(
+           "items",
+           [&](tesser::JsonWriter& w) {
+               w.beginArray();
+               for (int i : items) w.integer(i);
+               w.endArray();
+           },
+           [&](JsonVariantConst v) {
+               items.clear();
+               for (JsonVariantConst e : v.as<JsonArrayConst>()) items.push_back(e.as<int>());
+               return Status::Ok;
+           })
+        .validate([](JsonVariantConst v) {
+            return v.is<JsonArrayConst>() ? tesser::Check::ok()
+                                          : tesser::Check::fail(Status::InvalidValue, "expected array");
+        });
+    Resp r = set(api, "/", "{\"items\":[3,4,5]}");
+    CHECK_EQ(r.status, Status::Ok);
+    CHECK_EQ(r.body, "{\"items\":[3,4,5]}");
+    CHECK_EQ(items.size(), 3u);
+    if (items.size() == 3) {
+        CHECK_EQ(items[0], 3);
+        CHECK_EQ(items[1], 4);
+        CHECK_EQ(items[2], 5);
+    }
+}
+
 // ---- actions -----------------------------------------------------------
 
 TEST(actions) {
