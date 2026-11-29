@@ -1333,6 +1333,47 @@ TEST(udp_reassembly_full_drops_the_sender_s_own) {
     CHECK_EQ(dev.owner, std::string(2900, 'd'));
 }
 
+// A peer that restarts is forgotten: its in-flight partial goes with it,
+// so the reassembly's bytes don't stay taken by a message that will never
+// complete (its sender sent it to the previous run).
+TEST(udp_restarted_peer_drops_its_partial) {
+    cases::Device dev;
+    Net net;
+    UdpLink::Options o;
+    o.reassemblyBytes = 5500;  // one ~3 KB message, not two
+    o.broadcastCopies = 1;
+    UdpLink server(&dev.api, net.sender(ip(2)), net.clockFn(), o);
+    std::vector<std::unique_ptr<UdpLink>> senders;
+    const PeerAddress who[2] = {ip(10), ip(11)};
+    net.nodes = {{ip(2), &server}};
+    for (size_t i = 0; i < 2; i++) {
+        senders.emplace_back(new UdpLink(nullptr, net.sender(who[i]), net.clockFn(), o));
+        net.nodes.push_back({who[i], senders.back().get()});
+    }
+    net.start();
+    uint32_t dropped = server.stats().dropped;
+    uint32_t requests = server.endpoint().stats().requests;
+    Net::Datagram heldA, heldB;
+    CHECK(senders[0]->endpoint().broadcast(ip(2), tesser::Op::Set, "/config/owner", "\"" + std::string(2900, 'a') + "\""));
+    CHECK(holdBack(net, ip(10), heldA));
+    net.run();
+    // The sender comes back with a new nonce: its partial goes.
+    senders[0]->stop();
+    senders[0]->start(0x5555);
+    net.run();
+    CHECK_EQ(server.stats().dropped - dropped, 0u);
+    // Room for another peer's message now: if the partial had stayed, this
+    // would evict it.
+    CHECK(senders[1]->endpoint().broadcast(ip(2), tesser::Op::Set, "/config/owner", "\"" + std::string(2900, 'b') + "\""));
+    CHECK(holdBack(net, ip(11), heldB));
+    net.run();
+    CHECK_EQ(server.stats().dropped - dropped, 0u);
+    net.air.push_back(heldB);
+    net.run();
+    CHECK_EQ(server.endpoint().stats().requests, requests + 1);
+    CHECK_EQ(dev.owner, std::string(2900, 'b'));
+}
+
 TEST(udp_worker_loses_a_silent_peer) {
     // After peerTimeoutMs.
     WorkerPair r;
