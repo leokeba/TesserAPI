@@ -147,6 +147,19 @@ TEST(timed_set_rejects_query_options) {
     CHECK(r.body.find("\"message\":\"set takes no query options\"") != std::string::npos);
 }
 
+// A timed set on an object is checked on arrival (checkSet): the body must
+// be an object patching its children, so a scalar is refused at once with
+// InvalidValue "expected object" and nothing reaches the scheduler.
+TEST(timed_set_object_expects_object) {
+    Scheduled s;
+    tesser::Api& api = s.d.api;
+    Resp r = cases::request(api, Op::Set, "/lamp", "5", at(1000));
+    CHECK_EQ(r.status, Status::InvalidValue);
+    CHECK(r.body.find("\"path\":\"/lamp\"") != std::string::npos);
+    CHECK(r.body.find("\"message\":\"expected object\"") != std::string::npos);
+    CHECK_EQ(s.writes.size(), 0u);
+}
+
 TEST(timed_stream_in_order) {
     // A master streams timed sets to a device: each one reaches the
     // scheduler, none merged, their times strictly increasing; several in
