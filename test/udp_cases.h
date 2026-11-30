@@ -1010,6 +1010,36 @@ TEST(udp_window_gap_after_broadcasts) {
     if (ids.size() >= 2) CHECK_EQ(ids[1], ids[0] + 1);  // the broadcasts' ids aren't in between
 }
 
+// The receiver-side half of udp_window_gap_after_broadcasts: a reliable set
+// to the server is lost, more than 64 broadcasts reach the server (unlike
+// there, on its own subnet) and push its broadcast window past the set's id,
+// a later unicast completes first, and the set's retransmission is still
+// delivered through the unicast window.
+TEST(udp_retransmission_after_many_broadcasts) {
+    Pair p;
+    bool dropFirst = true;
+    p.net.lose = [&](const Net::Datagram& d) { return dropFirst && d.to == ip(2); };
+    Result r1, r2;
+    CHECK(p.client.endpoint().request(ip(2), tesser::Op::Set, "/lamp/brightness", "77", capture(r1)));
+    p.net.deliver();  // the set is lost
+    dropFirst = false;
+    for (int i = 0; i < 70; i++) {
+        p.client.endpoint().broadcast(ip(255), tesser::Op::Set, "/x", "1");
+        p.net.run();  // the server applies it before the next one (its queue is small)
+    }
+    CHECK(p.client.endpoint().request(ip(2), tesser::Op::Get, "/lamp/on", "", capture(r2)));
+    p.net.run();
+    CHECK_EQ(r2.calls, 1);
+    CHECK_EQ(r2.status, Status::Ok);
+    p.net.advance(500);  // the set goes again
+    CHECK_EQ(r1.calls, 1);
+    CHECK_EQ(r1.status, Status::Ok);
+    CHECK_EQ(p.dev.lamp.brightness, 77);
+    // One per broadcast: its second copy (broadcastCopies is 2), applied
+    // first. The set's retransmission was none of them.
+    CHECK_EQ(p.server.stats().duplicates, 70u);
+}
+
 TEST(udp_ids_for_an_older_peer) {
     // A peer that doesn't say it keeps broadcasts apart (an older node) has
     // one window for everything: messages to it take the common count, above
