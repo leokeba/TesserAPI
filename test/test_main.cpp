@@ -34,5 +34,6 @@
 #include "caps_cases.h"
 #include "remote_unit_cases.h"
 #include "timed_cases.h"
+#include "api_stream_gap_cases.h"
 
 int main(int argc, char** argv) { return check::run(argc > 1 ? argv[1] : nullptr) ? 1 : 0; }
