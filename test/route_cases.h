@@ -214,6 +214,39 @@ TEST(route_hooks_per_api) {
     CHECK(r.kind() == TransportKind::NowTP);
 }
 
+TEST(route_hooks_per_api_access) {
+    // The Api's own access hook hears its nodes' token answers (docs/
+    // DESIGN.md section 14.3), and remove() takes it out again.
+    Defaults d;
+    Rig r;
+    r.dev.object("out").writeAccess(tesser::Access::Admin);
+    r.dev.authenticate([](std::string_view t) {
+        return t == "good" ? tesser::Access::Admin : tesser::Access::Public;
+    });
+    RemoteNode& n = r.node();
+    std::vector<std::string> heard;
+    auto id = r.master.remoteHooks().onAccess([&](RemoteNode& node, Status s, tesser::Access level) {
+        CHECK(&node == &n);
+        heard.push_back(std::string(tesser::toString(s)) + " " + tesser::toString(level));
+    });
+    n.setToken("good");
+    CHECK_EQ(n.stream("/out", "{\"level\":2}"), Status::Ok);
+    r.run();
+    CHECK_EQ(r.level, 2);
+    CHECK((heard == std::vector<std::string>{"ok admin"}));
+
+    // Removed: the next answer goes unheard.
+    r.master.remoteHooks().remove(id);
+    heard.clear();
+    r.devUdp.stop();
+    r.devUdp.start(0x4321);  // a new nonce: the token is presented again
+    r.run();
+    CHECK_EQ(n.stream("/out", "{\"level\":3}"), Status::Ok);
+    r.run();
+    CHECK_EQ(r.level, 3);
+    CHECK(heard.empty());
+}
+
 TEST(route_failover_and_back) {
     Defaults d;
     RemoteNode::setDefaultRouteOrder({TransportKind::Udp, TransportKind::NowTP});
