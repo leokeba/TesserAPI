@@ -6,7 +6,9 @@
 #include <thread>
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #if !defined(ESP_PLATFORM)
 #include <unistd.h>
 #endif
@@ -243,6 +245,51 @@ TEST(persist_file_storage) {
     CHECK(file.erase());
     CHECK(!file.load("config", out));
     CHECK(!file.load("other", out));
+    rmdir(path.c_str());
+    rmdir(dir);
+}
+
+// The error returns a caller can hit on a VFS that fights back
+// (docs/DESIGN.md section 12): an empty record, a write the driver
+// refuses, and a rename it won't do over an existing file.
+TEST(persist_file_storage_errors) {
+    const char* base = getenv("TMPDIR");
+    char dir[300];
+    snprintf(dir, sizeof(dir), "%s/tesser_state_XXXXXX", (base && *base) ? base : "/tmp");
+    CHECK(mkdtemp(dir) != nullptr);
+    std::string path = std::string(dir) + "/state";
+    tesser::FileStorage file(path);
+    std::string out = "stale";
+
+    // An empty record: read back as none.
+    CHECK(file.save("empty", ""));
+    CHECK(!file.load("empty", out));
+    CHECK(out.empty());
+
+    // A write the VFS refuses (a full device): the temp name goes away,
+    // no record left. /dev/full fails every write with ENOSPC; skipped
+    // where it doesn't exist (macOS).
+    if (access("/dev/full", F_OK) == 0) {
+        std::string tmp = path + "/full.json.tmp";
+        CHECK(symlink("/dev/full", tmp.c_str()) == 0);
+        CHECK(!file.save("full", "data"));
+        CHECK(access(tmp.c_str(), F_OK) != 0);
+        CHECK(!file.load("full", out));
+    }
+
+    // A rename the VFS refuses over an existing file: refused, nothing left.
+    std::string target = path + "/taken.json";
+    CHECK(mkdir(target.c_str(), 0755) == 0);
+    {
+        FILE* f = fopen((target + "/inner").c_str(), "wb");
+        CHECK(f != nullptr);
+        if (f) CHECK(fclose(f) == 0);
+    }
+    CHECK(!file.save("taken", "data"));
+
+    ::remove((target + "/inner").c_str());
+    rmdir(target.c_str());
+    CHECK(file.erase());  // the empty record
     rmdir(path.c_str());
     rmdir(dir);
 }
