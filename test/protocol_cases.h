@@ -403,4 +403,38 @@ TEST(envelope_no_memory_is_busy) {
     CHECK_EQ(std::string(id.json, id.length), "42");
 }
 
+// Every status has its wire name and its HTTP code (docs/DESIGN.md section
+// 8); a client that acts on an error parses both back.
+TEST(protocol_status_names_and_http_codes) {
+    struct Expected {
+        Status s;
+        const char* name;
+        int http;
+    };
+    const Expected table[] = {
+        {Status::Ok, "ok", 200},
+        {Status::BadRequest, "bad_request", 400},
+        {Status::NotFound, "not_found", 404},
+        {Status::InvalidValue, "invalid_value", 422},
+        {Status::ReadOnly, "read_only", 405},
+        {Status::NotAllowed, "not_allowed", 405},
+        {Status::Unauthorized, "unauthorized", 403},
+        {Status::TooLarge, "too_large", 413},
+        {Status::Busy, "busy", 503},
+        {Status::Timeout, "timeout", 504},
+        {Status::Internal, "internal", 500},
+    };
+    for (const Expected& e : table) {
+        CHECK_EQ(std::string(tesser::toString(e.s)), e.name);
+        Status got;
+        CHECK(tesser::parseStatus(e.name, got));
+        CHECK(got == e.s);
+        CHECK_EQ(tesser::httpCode(e.s), e.http);
+    }
+    // Unknown names (a newer node's status) are refused: act on the code alone.
+    Status unknown;
+    CHECK(!tesser::parseStatus("nope", unknown));
+    CHECK(!tesser::parseStatus("", unknown));
+}
+
 }  // namespace protocol_cases
