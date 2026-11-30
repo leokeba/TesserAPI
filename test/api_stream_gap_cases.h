@@ -1,10 +1,14 @@
 // What happens to streamed sets when the node goes offline or there is no
-// room to send them: the paths the route and timed suites never take.
+// room to send them, and to streamed subscriptions whose remote answer comes
+// back as an error: the paths the route, timed and stream suites never take.
 #pragma once
 
+#include <chrono>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include "remote_cases.h"
 #include "route_cases.h"
 #include "timed_cases.h"
 
@@ -84,5 +88,71 @@ TEST(stream_timed_unsent_no_call_slot) {
     CHECK_EQ(n.streamStats().sent, 1u);
     CHECK_EQ(r.level, 1);
 }
+
+#if !defined(ESP_PLATFORM)
+// The remote answers from another task while open() waits (the pattern of
+// remote_streamed_subscription_waits): start it before the open, join after.
+inline std::thread answerer(remote_cases::Rig& r) {
+    return std::thread([&r] {
+        while (r.gatewayEnd.pendingCalls() == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        for (int i = 0; i < 5; i++) r.net.run();
+    });
+}
+
+TEST(stream_remote_open_refused) {
+    // A streamed subscription below a remote node that can't be opened: the
+    // snapshot too large for maxResponse, or the node refusing it. The error
+    // goes to the client's reply and no subscription is left behind.
+    {
+        remote_cases::Rig r;
+        // 128 fits the too_large error (70 bytes for "/kitchen") but not the
+        // snapshot (238): a smaller limit would truncate the error itself,
+        // which answers into the same limited buffer.
+        r.gateway.config().maxResponse = 128;
+        std::vector<std::string> lines;
+        tesser::StreamSubscriber stream(r.gateway, [&](const tesser::StreamSubscriber::Piece& p) {
+            lines.push_back(p.str());
+            return true;
+        });
+        tesser::Request req;
+        req.path = "/kitchen";
+        tesser::StringReply error;
+        std::thread remote = answerer(r);
+        CHECK_EQ(stream.open(req, error), Status::TooLarge);
+        remote.join();
+        r.net.run();  // the unsubscribe open() sent while giving up
+        CHECK_EQ(error.status, Status::TooLarge);
+        CHECK_EQ(error.body, "{\"error\":\"too_large\",\"path\":\"/kitchen\",\"message\":\"response too large\"}");
+        CHECK(lines.empty());
+        CHECK_EQ(r.gateway.pending(), 0);
+        CHECK_EQ(r.gatewayEnd.pendingCalls(), 0u);
+        CHECK_EQ(r.device.api.subscriptionCount(), 0u);
+        // The gateway still serves.
+        CHECK_EQ(r.ask("{\"id\":1,\"op\":\"get\",\"path\":\"/kitchen/lamp\",\"keys\":\"on\"}"),
+                 "{\"id\":1,\"status\":\"ok\",\"body\":{\"on\":false}}");
+    }
+    {
+        remote_cases::Rig r;
+        std::vector<std::string> lines;
+        tesser::StreamSubscriber stream(r.gateway, [&](const tesser::StreamSubscriber::Piece& p) {
+            lines.push_back(p.str());
+            return true;
+        });
+        tesser::Request req;
+        req.path = "/kitchen/nope";
+        tesser::StringReply error;
+        std::thread remote = answerer(r);
+        CHECK_EQ(stream.open(req, error), Status::NotFound);
+        remote.join();
+        CHECK_EQ(error.status, Status::NotFound);
+        CHECK_EQ(error.body, "{\"error\":\"not_found\",\"path\":\"/kitchen/nope\",\"message\":\"no such node\"}");
+        CHECK(lines.empty());
+        CHECK_EQ(r.gateway.pending(), 0);
+        CHECK_EQ(r.gatewayEnd.pendingCalls(), 0u);
+        CHECK_EQ(r.device.api.subscriptionCount(), 0u);
+    }
+}
+#endif
 
 }  // namespace api_stream_gap
