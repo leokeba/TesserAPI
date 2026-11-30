@@ -51,4 +51,38 @@ TEST(stream_timed_dropped_offline) {
     CHECK_EQ(n.streamStats().failed, 6u);
 }
 
+TEST(stream_timed_unsent_no_call_slot) {
+    route_cases::Defaults d;
+    route_cases::Rig r;
+    RemoteNode& n = r.node();
+    // The device's clock has already passed the time: it applies at once.
+    auto& dev = r.dev;
+    dev.setScheduler([&dev](tesser::TimedWrite&& w) { return dev.applyTimed(w); });
+    // No call slot on the node's endpoint: the set is accepted but can't go,
+    // and waits to be sent again by the node's tick.
+    tesser::RemoteNode::setDefaultRouteOrder({tesser::TransportKind::Udp});
+    r.net.lose = [](const udp_cases::Net::Datagram&) { return true; };  // nothing completes
+    for (size_t i = 0; i < tesser::DatagramEndpoint::Options().maxCalls; i++) {
+        CHECK(r.gwUdp.endpoint().request(udp_cases::ip(20), tesser::Op::Get, "/", std::string_view(),
+                                         [](Status, JsonVariantConst) {}));
+    }
+    Query q = timed_cases::at(1000);
+    q.persist = false;
+    CHECK_EQ(n.stream("/out/level", "1", q), Status::Ok);
+    // It came back to the front of the queue: not counted as sent, and the
+    // node tries again soon.
+    CHECK_EQ(n.streaming(), 1u);
+    CHECK_EQ(n.streamStats().sent, 0u);
+    constexpr uint32_t none = 1000000;
+    tesser::Deadline at(r.net.clock);
+    n.nextTick(r.gwUdp.endpoint(), at);
+    CHECK_EQ(at.delay(none), tesser::DatagramEndpoint::kRetryMs);
+    // Once there is room, it goes and is applied.
+    r.net.lose = nullptr;
+    r.advance(tesser::DatagramEndpoint::kRetryMs + 280);
+    CHECK_EQ(n.streaming(), 0u);
+    CHECK_EQ(n.streamStats().sent, 1u);
+    CHECK_EQ(r.level, 1);
+}
+
 }  // namespace api_stream_gap
