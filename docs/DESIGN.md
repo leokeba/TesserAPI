@@ -1248,7 +1248,9 @@ Targets to be measured on a classic ESP32 and a C3, and enforced in CI:
   - **Still sized against internal RAM:** the network stack's copies of a message in flight (a WebSocket frame over 1 KB waits for internal RAM, above), and file chunks (`chunkInRoom()` counts every byte of a chunk's way through the node against internal RAM, though some of it may be in PSRAM: smaller chunks than there is room for, never larger).
 - `setLargestFreeBlockProbe(probe, pool)`, `setFreeHeapProbe(probe, pool)` and `setPsramProbe()` replace the probes in tests, so a test models a chip with PSRAM or without on any chip. Note that on ESP-IDF, with exceptions off, `new (std::nothrow)` aborts like plain `new` instead of returning null: these checks come before allocating for that reason.
 
-Measured on a classic ESP32 (ESP-IDF 6.1, heap overhead included, `test/hardware`; the node sizes were measured with 16-bit generations, and 32-bit ones add 4 bytes, from `sizeof`):
+Measured on a classic ESP32 (ESP-IDF 6.1, `test/hardware`).
+The value and object rows include the heap's 4-byte block header (`sizeof` is 4 B less: 28, 56 and 32 B on Xtensa); they were measured with 16-bit generations, and 32-bit ones add 4 bytes, from `sizeof`.
+The event, enum and custom rows and the range's metadata are `sizeof` alone: a node on the heap costs 4 B more.
 
 | Item | Measured |
 |---|---|
