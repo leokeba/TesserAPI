@@ -929,6 +929,36 @@ TEST(envelope_response_limit) {
           std::string::npos);
 }
 
+// Every refusal message in envelope.cpp, one row each: a check that loses
+// its branch loses its row here. The message is as it appears in the reply.
+// handleEnvelope (not roundTrip): LineTransport drops lines without a
+// leading '{', so "envelope must be an object" only reaches the parser
+// through it, as over WebSocket.
+TEST(envelope_validation_table) {
+    Device d;
+    struct Row {
+        std::string envelope;
+        const char* message;
+    };
+    const std::string longId(tesser::EnvelopeId::kMax + 1, 'x');  // serializes to kMax + 3 bytes
+    const Row rows[] = {
+        {"[1]", "envelope must be an object"},
+        {"{\"id\":\"" + longId + "\",\"op\":\"get\"}", "id too long"},
+        {"{\"op\":\"get\",\"path\":42}", "path must be a string"},
+        {"{\"op\":\"get\",\"exclude\":[1]}", "exclude must be a comma-separated string"},
+        {"{\"op\":\"get\",\"view\":\"nope\"}", "view must be \\\"value\\\", \\\"schema\\\", \\\"hash\\\" or \\\"info\\\""},
+        {"{\"op\":\"get\",\"interval\":-1}", "interval must be a non-negative integer (ms)"},
+        {"{\"op\":\"get\",\"interval\":\"5\"}", "interval must be a non-negative integer (ms)"},
+        {"{\"op\":\"get\",\"remotes\":\"yes\"}", "remotes must be a boolean"},
+        {"{\"op\":\"get\",\"snapshot\":5}", "snapshot must be a boolean"},
+    };
+    for (const Row& row : rows) {
+        std::string r = bufferedRoundTrip(d.api, row.envelope.c_str());
+        CHECK(r.find("\"status\":\"bad_request\"") != std::string::npos);
+        CHECK(r.find(row.message) != std::string::npos);
+    }
+}
+
 TEST(line_transport_overrun) {
     // A line that lost bytes on the way in (a UART overrun) isn't parsed,
     // even when what is left still is JSON: it is answered busy under its
