@@ -39,7 +39,7 @@ def unescape(s):
 
 def literals(text):
     """Each string literal, adjacent ones ("a" "b", across lines) joined."""
-    pos, current, end = 0, None, -1
+    current, end = None, -1
     for m in LITERAL.finditer(text):
         if current is not None and text[end:m.start()].strip() == "":
             current += unescape(m.group(1))
