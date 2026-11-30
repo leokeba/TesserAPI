@@ -178,4 +178,47 @@ TEST(typed_deferred_actions) {
     CHECK_EQ(cases::set(f.api, "/helio", "{\"moveLater\":1}").status, Status::BadRequest);
 }
 
+// The reply's other forms: a null body and a parsed variant through the
+// deferred handle, a body written by hand through Call::replyWith
+// (docs/DESIGN.md section 4.2).
+TEST(deferred_reply_forms) {
+    Api api;
+    tesser::Pending pending;
+    api.action("later", [&](tesser::Call& call) { pending = call.defer(); });
+    api.action("hand", [](tesser::Call& call) {
+        call.replyWith([](tesser::JsonWriter& w) {
+            w.beginObject();
+            w.key("built");
+            w.boolean(true);
+            w.endObject();
+        });
+    });
+    cases::Lines lines;
+    tesser::LineTransport t(api, [&](const char* d, size_t n) { lines.add(d, n); });
+
+    // A null body.
+    const char* req = "{\"id\":1,\"op\":\"set\",\"path\":\"/later\"}\n";
+    t.feed(req, strlen(req));
+    pending.reply();
+    CHECK_EQ(lines.out.size(), 1u);
+    if (!lines.out.empty()) CHECK_EQ(lines.out[0], "{\"id\":1,\"status\":\"ok\",\"body\":null}");
+
+    // A parsed variant.
+    lines.out.clear();
+    const char* req2 = "{\"id\":2,\"op\":\"set\",\"path\":\"/later\"}\n";
+    t.feed(req2, strlen(req2));
+    JsonDocument doc;
+    deserializeJson(doc, "{\"done\":true}");
+    pending.reply(doc.as<JsonVariantConst>());
+    CHECK_EQ(lines.out.size(), 1u);
+    if (!lines.out.empty()) CHECK_EQ(lines.out[0], "{\"id\":2,\"status\":\"ok\",\"body\":{\"done\":true}}");
+
+    // Written by hand, in place.
+    lines.out.clear();
+    const char* req3 = "{\"id\":3,\"op\":\"set\",\"path\":\"/hand\"}\n";
+    t.feed(req3, strlen(req3));
+    CHECK_EQ(lines.out.size(), 1u);
+    if (!lines.out.empty()) CHECK_EQ(lines.out[0], "{\"id\":3,\"status\":\"ok\",\"body\":{\"built\":true}}");
+}
+
 }  // namespace action_cases
