@@ -1,6 +1,7 @@
 // Persistence and access control.
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <functional>
 #include <thread>
