@@ -88,18 +88,36 @@ void writeRecord(const Node& top, bool inherited, JsonWriter& w, const Skip& ski
     }
 }
 
+constexpr const char* kVersionKey = "@version";  // no node can be named so
+// A record that carries its own version: {"@version":2,"@value":<record>}.
+constexpr const char* kValueKey = "@value";
+
+// The record, wrapped with its version when `stamp` is set.
+template <class Skip>
+void writeStamped(const Node& top, bool inherited, JsonWriter& w, const Skip& skip, bool& any,
+                  const uint32_t* stamp) {
+    if (!stamp) return writeRecord(top, inherited, w, skip, any);
+    w.beginObject();
+    w.key(kVersionKey);
+    w.uinteger(*stamp);
+    w.key(kValueKey);
+    writeRecord(top, inherited, w, skip, any);
+    w.endObject();
+}
+
 enum class Record : uint8_t { Written, Empty, NoRoom };
 
 // Measured first, then written in one allocation of its exact size, from
 // the byte budget (docs/DESIGN.md section 15): a record never grows by
 // doubling on a short heap.
 template <class Skip>
-Record record(const Node& top, bool inherited, const Skip& skip, std::string& out, Reservation& held) {
+Record record(const Node& top, bool inherited, const Skip& skip, const uint32_t* stamp, std::string& out,
+              Reservation& held) {
     bool any = false;
     CountingSink counter;
     {
         JsonWriter w(counter);
-        writeRecord(top, inherited, w, skip, any);
+        writeStamped(top, inherited, w, skip, any, stamp);
     }
     if (!any) return Record::Empty;
     held = memoryBudget().reserve(counter.count + 1, 0, true, true, mallocPool(counter.count + 1));
@@ -109,7 +127,7 @@ Record record(const Node& top, bool inherited, const Skip& skip, std::string& ou
     held.settle();
     StringSink sink(out);
     JsonWriter w(sink);
-    writeRecord(top, inherited, w, skip, any);
+    writeStamped(top, inherited, w, skip, any, stamp);
     return Record::Written;
 }
 
@@ -123,9 +141,9 @@ void persistedLeaves(const Node& n, bool inherited, std::vector<const Node*>& ou
     }
 }
 
-constexpr const char* kVersionKey = "@version";  // no node can be named so
 // "<version>:<name>,<name>": the records a migration to that version
-// rewrote before its rewrite failed (Api::finishMigration()).
+// rewrote before its rewrite failed, as releases before record stamps
+// stored it. Still read, so such a device doesn't migrate them twice.
 constexpr const char* kMigratedKey = "@migrated";
 
 bool inList(std::string_view list, std::string_view name) {
@@ -332,7 +350,7 @@ bool Api::persistedState(std::string& out, Reservation& held, bool reserve) {
     return true;
 }
 
-bool Api::saveRecords(bool all, std::vector<std::string>* written, bool yield) {
+bool Api::saveRecords(bool all, bool yield) {
     if (!storage_) return false;
     uint32_t gen = currentGeneration();
     bool ok = true;
@@ -354,7 +372,11 @@ bool Api::saveRecords(bool all, std::vector<std::string>* written, bool yield) {
         if (!c || !dirty(*c)) continue;
         std::string text;
         Reservation held;
-        Record r = record(*c, persisted(), skip, text, held);
+        // Until the storage's "@version" is this one, each record carries
+        // its own: written in the same write as its shape, it can't be
+        // migrated twice whichever write fails (docs/DESIGN.md section 12).
+        uint32_t version = persistVersion_;
+        Record r = record(*c, persisted(), skip, storedVersion_ != version ? &version : nullptr, text, held);
         if (r == Record::NoRoom) {
             logWarning("no memory to save state %s now; trying again", name.c_str());
             ok = false;
@@ -377,8 +399,6 @@ bool Api::saveRecords(bool all, std::vector<std::string>* written, bool yield) {
         if (!done) {
             logError(r == Record::Empty ? "removing state %s failed" : "saving state %s failed", name.c_str());
             ok = false;
-        } else if (written) {
-            written->push_back(name);
         }
     }
     // After a failure the dirty records stay dirty and are written again. A
@@ -389,7 +409,7 @@ bool Api::saveRecords(bool all, std::vector<std::string>* written, bool yield) {
 
 bool Api::save() {
     MutexGuard guard(mutex_);
-    return saveRecords(true, nullptr, true);
+    return saveRecords(true, true);
 }
 
 bool Api::load() {
@@ -399,16 +419,20 @@ bool Api::load() {
     uint32_t stored = 0;
     std::string data;
     if (storage_->load(kVersionKey, data)) stored = static_cast<uint32_t>(strtoul(data.c_str(), nullptr, 10));
+    storedVersion_ = stored;
     bool older = stored != persistVersion_;
-    // Records an unfinished migration to this version rewrote already.
+    // Records an unfinished migration to this version rewrote already, as
+    // an earlier release listed them.
     std::string rewritten;
-    if (older && storage_->load(kMigratedKey, data)) {
+    migratedList_ = older && storage_->load(kMigratedKey, data);
+    if (migratedList_) {
         size_t colon = data.find(':');
         if (colon != std::string::npos && strtoul(data.c_str(), nullptr, 10) == persistVersion_) {
             rewritten = data.substr(colon + 1);
         }
     }
     bool any = false;
+    bool migrated = false;
     Applier a;
     for (Node* c = first(); c; c = c->next()) {
         if (!holdsPersisted(*c, persisted())) continue;
@@ -422,37 +446,44 @@ bool Api::load() {
             continue;
         }
         any = true;
+        // A record written during an unfinished migration carries its
+        // version; the others were stored under the storage's.
+        JsonVariant root = doc.as<JsonVariant>();
+        bool stamped = root.is<JsonObject>() && root[kVersionKey].is<uint32_t>();
+        JsonVariant value = stamped ? root[kValueKey].as<JsonVariant>() : root;
+        uint32_t version = stamped ? root[kVersionKey].as<uint32_t>()
+                           : inList(rewritten, c->name()) ? persistVersion_
+                                                          : stored;
         // Stored under another version: brought up to this one first.
-        if (older && migrate_ && !inList(rewritten, c->name()) && !migrate_(c->name(), stored, doc.as<JsonVariant>())) {
-            continue;
+        if (version != persistVersion_ && migrate_) {
+            migrated = true;
+            if (!migrate_(c->name(), version, value)) continue;
         }
-        a.apply(c, doc.as<JsonVariantConst>(), persisted());
+        a.apply(c, value, persisted());
     }
     // Rewritten under this version: migrated, and sparse.
-    if (older) finishMigration(rewritten);
+    if (older || migrated) {
+        migrating_ = Migrating::Records;
+        finishMigration();
+    }
     savedGen_ = seenGen_ = currentGeneration();
     return any;
 }
 
-void Api::finishMigration(const std::string& rewritten) {
-    std::vector<std::string> written;
-    if (saveRecords(true, &written)) {
-        storage_->save(kVersionKey, std::to_string(persistVersion_));
-        storage_->remove(kMigratedKey);
-        migrating_ = false;
-        migrated_.clear();
-        return;
+void Api::finishMigration() {
+    // Each record carries its version until "@version" is written: a
+    // rewrite cut short leaves every record marked with its shape.
+    if (migrating_ == Migrating::Records && !saveRecords(true)) return;  // poll() tries again
+    migrating_ = Migrating::Version;
+    if (storedVersion_ != persistVersion_) {
+        if (!storage_->save(kVersionKey, std::to_string(persistVersion_))) {
+            logError("saving the state's version failed");
+            return;
+        }
+        storedVersion_ = persistVersion_;
     }
-    // Some records are in this version's shape now, the others still in
-    // the old one: which is which, for the next boot.
-    if (migrated_.empty()) migrated_ = rewritten;
-    for (const std::string& n : written) {
-        if (inList(migrated_, n)) continue;
-        if (!migrated_.empty()) migrated_ += ',';
-        migrated_ += n;
-    }
-    storage_->save(kMigratedKey, std::to_string(persistVersion_) + ":" + migrated_);
-    migrating_ = true;
+    if (migratedList_ && storage_->remove(kMigratedKey)) migratedList_ = false;
+    migrating_ = Migrating::No;
 }
 
 Status Api::restore(std::string_view json, std::vector<std::string>* skipped) {
@@ -480,7 +511,10 @@ Status Api::restore(std::string_view json, std::vector<std::string>* skipped) {
     a.apply(this, doc.as<JsonVariantConst>(), persisted());
     if (storage_) {
         if (!saveRecords(true)) return Status::Internal;
-        if (persistVersion_) storage_->save(kVersionKey, std::to_string(persistVersion_));
+        // Every record is in this version's shape: the storage's version
+        // follows (they carry it until then).
+        migrating_ = Migrating::Version;
+        finishMigration();
     }
     return Status::Ok;
 }
@@ -497,9 +531,9 @@ void Api::checkPersistence(uint32_t nowMs) {
     // A walk over the tree: at most every 50 ms.
     if (nowMs - lastPersistCheckMs_ < 50) return;
     lastPersistCheckMs_ = nowMs;
-    if (migrating_ && nowMs - migrateTryMs_ >= debounceMs_) {
+    if (migrating_ != Migrating::No && nowMs - migrateTryMs_ >= debounceMs_) {
         migrateTryMs_ = nowMs;
-        finishMigration(migrated_);
+        finishMigration();
     }
     uint32_t gen = currentGeneration();
     uint32_t newest = 0;
@@ -517,7 +551,7 @@ void Api::checkPersistence(uint32_t nowMs) {
         changedAtMs_ = nowMs;
         return;
     }
-    if (nowMs - changedAtMs_ >= debounceMs_) saveRecords(false, nullptr, true);
+    if (nowMs - changedAtMs_ >= debounceMs_) saveRecords(false, true);
 }
 
 }  // namespace tesser

@@ -536,9 +536,11 @@ TEST(persist_migration) {
     CHECK_EQ(s.gain, 0.75);
     CHECK_EQ(std::string(s.name), "desk");
     CHECK_EQ(s.calibration, 3);
-    // Rewritten under the version, sparse.
+    // Rewritten under the version, sparse, each record carrying it (the
+    // storage's "@version" was written after them).
     CHECK_EQ(storage.records["@version"], "1");
-    CHECK_EQ(storage.records["config"], "{\"name\":\"desk\"}");
+    CHECK_EQ(storage.records["config"], "{\"@version\":1,\"@value\":{\"name\":\"desk\"}}");
+    CHECK_EQ(storage.records["calibration"], "{\"@version\":1,\"@value\":3}");
     CHECK_EQ(s.api.persistedState(),
              "{\"@version\":1,\"config\":{\"brightness\":128,\"name\":\"desk\",\"tuning\":{\"gain\":0.75}},"
              "\"calibration\":3}");
@@ -553,6 +555,13 @@ TEST(persist_migration) {
     again.api.persistence(storage);
     CHECK(again.api.load());
     CHECK(seen.empty());
+    CHECK_EQ(std::string(again.name), "desk");
+    CHECK_EQ(again.calibration, 3);
+    // The storage's version is current: a record written now is plain.
+    CHECK_EQ(cases::set(again.api, "/config/brightness", "7").status, Status::Ok);
+    again.api.poll(100000);
+    again.api.poll(102000);
+    CHECK_EQ(storage.records["config"], "{\"brightness\":7,\"name\":\"desk\"}");
     // A backup from before versions is migrated too; one record can be dropped.
     again.api.persistVersion(1, [&](std::string_view record, uint32_t, JsonVariant) { return record != "calibration"; });
     CHECK_EQ(again.api.restore("{\"calibration\":8,\"config\":{\"brightness\":5}}"), Status::Ok);
@@ -656,56 +665,181 @@ TEST(persist_writes_without_the_api_lock) {
     CHECK_EQ(storage.log.back(), "calibration locked");
 }
 
-// Refuses to save one key while `failing`.
+// Refuses to save the keys in `refused` while `failing`; with `full`, any
+// key not stored yet too (NVS full, or LittleFS out of blocks).
 struct RefusingStorage : MemoryStorage {
-    std::string refused;
+    std::vector<std::string> refused;
+    bool full = false;
     bool failing = true;
     bool save(std::string_view key, const std::string& data) override {
-        if (failing && key == refused) return false;
+        if (failing && std::find(refused.begin(), refused.end(), key) != refused.end()) return false;
+        if (failing && full && !records.count(std::string(key))) return false;
         return MemoryStorage::save(key, data);
     }
 };
 
-TEST(persist_migration_partly_saved) {
-    // The rewrite after a migration fails for one record: the records it
-    // rewrote aren't migrated again at the next boot, and poll() finishes
-    // the rewrite once the storage takes it.
-    RefusingStorage storage;
-    storage.records["config"] = "{\"brightness\":128,\"label\":\"desk\"}";
-    storage.records["calibration"] = "3";
-    storage.refused = "calibration";
+// A migration whose rename isn't guarded: run twice on a record, it writes
+// null over the renamed field (TesserKIT review 2026-10-27, T-API 10).
+struct Renaming {
     std::vector<std::string> seen;
-    auto migrate = [&](std::string_view record, uint32_t version, JsonVariant value) {
+    bool operator()(std::string_view record, uint32_t version, JsonVariant value) {
         seen.push_back(std::string(record) + "@" + std::to_string(version));
-        if (record == "config" && value["label"].is<const char*>()) {
+        if (record == "config") {
             value["name"] = value["label"];
             value.as<JsonObject>().remove("label");
         }
         return true;
-    };
+    }
+};
+
+void storeVersion0(MemoryStorage& storage) {
+    storage.records["config"] = "{\"brightness\":128,\"label\":\"desk\"}";
+    storage.records["calibration"] = "3";
+}
+
+TEST(persist_migration_partly_saved) {
+    // The rewrite after a migration fails for one record, on a partition
+    // that takes no new key either: the record it rewrote carries the new
+    // version, so the next boot doesn't migrate it again, and poll()
+    // finishes the rewrite once the storage takes it.
+    RefusingStorage storage;
+    storeVersion0(storage);
+    storage.refused = {"calibration"};
+    storage.full = true;
+    Renaming migrate;
     {
         Settings s;
-        s.api.persistVersion(1, migrate);
+        s.api.persistVersion(1, std::ref(migrate));
         s.api.persistence(storage);
         CHECK(s.api.load());
         CHECK_EQ(storage.records.count("@version"), 0u);
-        CHECK_EQ(storage.records["config"], "{\"name\":\"desk\"}");
-        CHECK_EQ(storage.records["@migrated"], "1:config");
+        CHECK_EQ(storage.records["config"], "{\"@version\":1,\"@value\":{\"name\":\"desk\"}}");
+        CHECK_EQ(storage.records["calibration"], "3");
     }
     // Rebooted before it could finish: config is in the new shape already.
-    seen.clear();
+    migrate.seen.clear();
     Settings s;
-    s.api.persistVersion(1, migrate);
+    s.api.persistVersion(1, std::ref(migrate));
     s.api.persistence(storage);
     CHECK(s.api.load());
-    CHECK_EQ(seen.size(), 1u);
-    if (!seen.empty()) CHECK_EQ(seen[0], "calibration@0");
+    CHECK((migrate.seen == std::vector<std::string>{"calibration@0"}));
     CHECK_EQ(std::string(s.name), "desk");
+    CHECK_EQ(s.calibration, 3);
+    s.api.poll(100000);  // still refused: tried again later
+    CHECK_EQ(storage.records.count("@version"), 0u);
     storage.failing = false;
+    s.api.poll(102000);
+    CHECK_EQ(storage.records["@version"], "1");
+    CHECK_EQ(storage.records["calibration"], "{\"@version\":1,\"@value\":3}");
+    // Done: nothing more to write.
+    int saves = storage.saves;
+    s.api.poll(110000);
+    CHECK_EQ(storage.saves, saves);
+}
+
+TEST(persist_migration_version_unsaved) {
+    // Every record rewritten, then "@version" refused: the records carry
+    // the version, so the next boot migrates none of them; poll() writes
+    // only the version, not the records again.
+    RefusingStorage storage;
+    storeVersion0(storage);
+    storage.refused = {"@version"};
+    Renaming migrate;
+    {
+        Settings s;
+        s.api.persistVersion(1, std::ref(migrate));
+        s.api.persistence(storage);
+        CHECK(s.api.load());
+        CHECK_EQ(migrate.seen.size(), 2u);
+        CHECK_EQ(storage.records.count("@version"), 0u);
+    }
+    migrate.seen.clear();
+    Settings s;
+    s.api.persistVersion(1, std::ref(migrate));
+    s.api.persistence(storage);
+    CHECK(s.api.load());
+    CHECK(migrate.seen.empty());
+    CHECK_EQ(std::string(s.name), "desk");
+    CHECK_EQ(s.calibration, 3);
+    // A change saved meanwhile still carries the version.
+    CHECK_EQ(cases::set(s.api, "/config/brightness", "9").status, Status::Ok);
     s.api.poll(100000);
+    s.api.poll(102000);
+    CHECK_EQ(storage.records["config"], "{\"@version\":1,\"@value\":{\"brightness\":9,\"name\":\"desk\"}}");
+    int saves = storage.saves;
+    storage.failing = false;
+    s.api.poll(110000);
+    CHECK_EQ(storage.records["@version"], "1");
+    CHECK_EQ(storage.saves, saves + 1);  // the version alone
+    // Written: later records are plain.
+    CHECK_EQ(cases::set(s.api, "/config/brightness", "10").status, Status::Ok);
+    s.api.poll(120000);
+    s.api.poll(122000);
+    CHECK_EQ(storage.records["config"], "{\"brightness\":10,\"name\":\"desk\"}");
+}
+
+TEST(persist_migration_list_from_before_stamps) {
+    // An unfinished migration as an earlier release recorded it: the
+    // records it rewrote listed in "@migrated", unstamped. They aren't
+    // migrated again; the list goes once "@version" is written.
+    MemoryStorage storage;
+    storage.records["config"] = "{\"name\":\"desk\"}";
+    storage.records["calibration"] = "3";
+    storage.records["@migrated"] = "1:config";
+    Renaming migrate;
+    Settings s;
+    s.api.persistVersion(1, std::ref(migrate));
+    s.api.persistence(storage);
+    CHECK(s.api.load());
+    CHECK((migrate.seen == std::vector<std::string>{"calibration@0"}));
+    CHECK_EQ(std::string(s.name), "desk");
     CHECK_EQ(storage.records["@version"], "1");
     CHECK_EQ(storage.records.count("@migrated"), 0u);
-    CHECK_EQ(storage.records["calibration"], "3");
+    // A list for another version doesn't count.
+    storeVersion0(storage);
+    storage.records.erase("@version");
+    storage.records["@migrated"] = "2:config";
+    migrate.seen.clear();
+    Settings t;
+    t.api.persistVersion(1, std::ref(migrate));
+    t.api.persistence(storage);
+    CHECK(t.api.load());
+    CHECK_EQ(migrate.seen.size(), 2u);
+    CHECK_EQ(std::string(t.name), "desk");
+}
+
+TEST(persist_restore_version_unsaved) {
+    // A restore whose "@version" write fails: the records it wrote carry
+    // the version, and poll() writes it later.
+    RefusingStorage storage;
+    storage.failing = false;
+    Renaming migrate;
+    Settings s;
+    s.api.persistVersion(1, std::ref(migrate));
+    s.api.persistence(storage);
+    s.api.load();
+    CHECK_EQ(storage.records["@version"], "1");
+    storage.records.erase("@version");  // as if lost
+    storage.failing = true;
+    storage.refused = {"@version"};
+    Settings t;
+    t.api.persistVersion(1, std::ref(migrate));
+    t.api.persistence(storage);
+    t.api.load();
+    CHECK_EQ(t.api.restore("{\"@version\":0,\"config\":{\"label\":\"hall\"},\"calibration\":4}"), Status::Ok);
+    CHECK_EQ(std::string(t.name), "hall");
+    CHECK_EQ(storage.records["config"], "{\"@version\":1,\"@value\":{\"name\":\"hall\"}}");
+    migrate.seen.clear();
+    Settings u;
+    u.api.persistVersion(1, std::ref(migrate));
+    u.api.persistence(storage);
+    u.api.load();
+    CHECK(migrate.seen.empty());
+    CHECK_EQ(std::string(u.name), "hall");
+    CHECK_EQ(u.calibration, 4);
+    storage.failing = false;
+    t.api.poll(100000);
+    CHECK_EQ(storage.records["@version"], "1");
 }
 
 inline size_t g_free = SIZE_MAX;

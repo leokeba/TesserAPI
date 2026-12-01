@@ -404,17 +404,16 @@ private:
     void subscriptionsRemoved(std::vector<Subscription>& gone, bool clientGone);
     void checkPersistence(uint32_t nowMs);
     // Writes the records of top-level nodes (all, or those changed since
-    // the last save); the names of those written go to `written`.
-    // `yield`: each record is written with the API lock let go (when the
-    // caller holds it once), under storageMutex_ (docs/DESIGN.md section 12).
-    bool saveRecords(bool all, std::vector<std::string>* written = nullptr, bool yield = false);
+    // the last save). `yield`: each record is written with the API lock let
+    // go (when the caller holds it once), under storageMutex_
+    // (docs/DESIGN.md section 12).
+    bool saveRecords(bool all, bool yield = false);
     void writePersistedState(Sink& sink);
     bool persistedState(std::string& out, Reservation& held, bool reserve);
-    // After a migration: every record rewritten under this version, then
-    // the version. A rewrite that fails partway records which records it
-    // rewrote (a later boot doesn't migrate them again), and poll() tries
-    // again.
-    void finishMigration(const std::string& rewritten);
+    // After a migration: every record rewritten under this version (each
+    // carrying it), then the storage's version. A step that fails is tried
+    // again by poll().
+    void finishMigration();
     // Records the defaults of persisted values not yet recorded.
     void captureDefaults();
     // Whether `n` holds its default (as captureDefaults() saw it).
@@ -448,9 +447,13 @@ private:
     uint32_t seenGen_ = 0;   // newest persisted change seen by poll()
     uint32_t changedAtMs_ = 0;
     uint32_t lastPersistCheckMs_ = 0;
-    bool migrating_ = false;      // finishMigration() to try again
+    uint32_t storedVersion_ = 0;  // the storage's "@version", as load() found it or since written
+    // What finishMigration() has left to do: rewrite the records, or only
+    // write the version.
+    enum class Migrating : uint8_t { No, Records, Version };
+    Migrating migrating_ = Migrating::No;
+    bool migratedList_ = false;  // an earlier release's "@migrated" is stored
     uint32_t migrateTryMs_ = 0;
-    std::string migrated_;        // records rewritten by it so far, comma-separated
     // Set by persistence(): poll() reaches the persistence code through it,
     // so applications that don't persist don't link it.
     void (*persistHook_)(Api& api, uint32_t nowMs) = nullptr;
