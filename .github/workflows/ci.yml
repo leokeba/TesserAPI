@@ -34,6 +34,20 @@ jobs:
           cmake --build build-m32 -j
           ctest --test-dir build-m32 --output-on-failure
 
+  # GCC has no -Wunused-private-field, and fuzz-smoke's clang builds without
+  # NDEBUG, where a field read only by the lock check is still used: a release
+  # build with clang is what sees an unused private field.
+  host-clang-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build and run tests (clang++, RelWithDebInfo)
+        run: |
+          cmake -S . -B build-clang \
+                -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build build-clang -j
+          ctest --test-dir build-clang --output-on-failure
+
   esp-idf:
     runs-on: ubuntu-latest
     strategy:
@@ -114,7 +128,7 @@ jobs:
   # "Release: major" trailer. The manifests are stamped on a commit only the
   # tag points at; main gets none.
   release:
-    needs: [host-tests, host-tests-32bit, esp-idf, arduino, fuzz-smoke]
+    needs: [host-tests, host-tests-32bit, host-clang-release, esp-idf, arduino, fuzz-smoke]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     concurrency:
       group: release
