@@ -376,7 +376,9 @@ bool Api::saveRecords(bool all, bool yield) {
         // its own: written in the same write as its shape, it can't be
         // migrated twice whichever write fails (docs/DESIGN.md section 12).
         uint32_t version = persistVersion_;
-        Record r = record(*c, persisted(), skip, storedVersion_ != version ? &version : nullptr, text, held);
+        bool stamp = storedVersion_ != version;
+        stamped_ = stamped_ || stamp;
+        Record r = record(*c, persisted(), skip, stamp ? &version : nullptr, text, held);
         if (r == Record::NoRoom) {
             logWarning("no memory to save state %s now; trying again", name.c_str());
             ok = false;
@@ -450,6 +452,7 @@ bool Api::load() {
         // version; the others were stored under the storage's.
         JsonVariant root = doc.as<JsonVariant>();
         bool stamped = root.is<JsonObject>() && root[kVersionKey].is<uint32_t>();
+        stamped_ = stamped_ || stamped;
         JsonVariant value = stamped ? root[kValueKey].as<JsonVariant>() : root;
         uint32_t version = stamped ? root[kVersionKey].as<uint32_t>()
                            : inList(rewritten, c->name()) ? persistVersion_
@@ -465,6 +468,9 @@ bool Api::load() {
     if (older || migrated) {
         migrating_ = Migrating::Records;
         finishMigration();
+    } else if (stamped_) {  // the plain rewrite didn't finish
+        migrating_ = Migrating::Unstamp;
+        finishMigration();
     }
     savedGen_ = seenGen_ = currentGeneration();
     return any;
@@ -474,15 +480,27 @@ void Api::finishMigration() {
     // Each record carries its version until "@version" is written: a
     // rewrite cut short leaves every record marked with its shape.
     if (migrating_ == Migrating::Records && !saveRecords(true)) return;  // poll() tries again
-    migrating_ = Migrating::Version;
-    if (storedVersion_ != persistVersion_) {
-        if (!storage_->save(kVersionKey, std::to_string(persistVersion_))) {
-            logError("saving the state's version failed");
+    if (migrating_ != Migrating::Unstamp) {
+        migrating_ = Migrating::Version;
+        if (storedVersion_ != persistVersion_) {
+            if (!storage_->save(kVersionKey, std::to_string(persistVersion_))) {
+                logError("saving the state's version failed");
+                return;
+            }
+            storedVersion_ = persistVersion_;
+        }
+        if (migratedList_ && storage_->remove(kMigratedKey)) migratedList_ = false;
+        migrating_ = Migrating::Unstamp;
+    }
+    // Then once more, plain: stamps exist only during a migration, so
+    // firmware from before them, flashed back later, reads every record.
+    if (stamped_) {
+        stamped_ = false;
+        if (!saveRecords(true)) {
+            stamped_ = true;
             return;
         }
-        storedVersion_ = persistVersion_;
     }
-    if (migratedList_ && storage_->remove(kMigratedKey)) migratedList_ = false;
     migrating_ = Migrating::No;
 }
 

@@ -411,8 +411,8 @@ private:
     void writePersistedState(Sink& sink);
     bool persistedState(std::string& out, Reservation& held, bool reserve);
     // After a migration: every record rewritten under this version (each
-    // carrying it), then the storage's version. A step that fails is tried
-    // again by poll().
+    // carrying it), then the storage's version, then the records again,
+    // plain. A step that fails is tried again by poll().
     void finishMigration();
     // Records the defaults of persisted values not yet recorded.
     void captureDefaults();
@@ -448,10 +448,11 @@ private:
     uint32_t changedAtMs_ = 0;
     uint32_t lastPersistCheckMs_ = 0;
     uint32_t storedVersion_ = 0;  // the storage's "@version", as load() found it or since written
-    // What finishMigration() has left to do: rewrite the records, or only
-    // write the version.
-    enum class Migrating : uint8_t { No, Records, Version };
+    // What finishMigration() has left to do: rewrite the records (stamped),
+    // write the version, rewrite them plain.
+    enum class Migrating : uint8_t { No, Records, Version, Unstamp };
     Migrating migrating_ = Migrating::No;
+    bool stamped_ = false;  // records may carry their version (written or loaded so)
     bool migratedList_ = false;  // an earlier release's "@migrated" is stored
     uint32_t migrateTryMs_ = 0;
     // Set by persistence(): poll() reaches the persistence code through it,
