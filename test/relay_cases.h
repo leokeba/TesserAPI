@@ -924,6 +924,41 @@ TEST(relay_idle_transfer_is_a_deadline) {
     CHECK_EQ(at.delay(1000000), r.device.api.config().transferIdleMs);
 }
 
+TEST(relay_part_in_flight_when_the_line_resets) {
+    // The client goes away while a part is in flight (the line resets, as on
+    // disconnect): the device's reply still lands, and the pump that would
+    // send the next part finds the transfer closed: busy, for the client to
+    // send the rest again.
+    Rig r;
+    CHECK_EQ(r.ask("{\"id\":1,\"op\":\"upload\",\"path\":\"/dev/big\",\"size\":1500,\"data\":\"" +
+                   b64(r.big.substr(0, 576)) + "\"}"),
+             "{\"id\":1,\"status\":\"ok\",\"body\":{\"received\":576,\"chunk\":576}}");
+    // The rest of the file goes in two parts; the first is out now.
+    r.lines.out.clear();
+    std::string env = "{\"id\":2,\"op\":\"upload\",\"path\":\"/dev/big\",\"offset\":576,\"data\":\"" +
+                      b64(r.big.substr(576, 924)) + "\"}\n";
+    r.line.feed(env.data(), env.size());
+    CHECK_EQ(r.net.frames.size(), 1u);  // the part, not delivered yet
+    // The line resets while it is in flight: the transfer closes.
+    r.line.reset();
+    for (auto& f : r.net.frames) r.deviceEnd.receive(f.from, f.text.data(), f.text.size(), true);
+    r.net.frames.clear();
+    r.deviceEnd.process();
+    CHECK_EQ(r.net.frames.size(), 1u);  // the device's reply
+    r.net.run();
+    CHECK_EQ(r.lines.out.size(), 1u);
+    if (!r.lines.out.empty()) {
+        CHECK_EQ(r.lines.out[0], "{\"id\":2,\"status\":\"busy\",\"body\":{\"error\":\"busy\",\"reason\":\"unreachable\","
+                                 "\"path\":\"/dev\",\"message\":\"couldn't reach the remote node\"}}");
+    }
+    // The node is free for the next transfer; the device's side of the first
+    // one ends with it, as any new opening envelope does.
+    CHECK_EQ(r.ask("{\"id\":3,\"op\":\"upload\",\"path\":\"/dev/big\",\"size\":10,\"data\":\"" + b64("0123456789") + "\"}"),
+             "{\"id\":3,\"status\":\"ok\",\"body\":null}");
+    CHECK_EQ(r.got, "0123456789");
+    CHECK_EQ(r.gateway.pending(), 0);
+}
+
 TEST(relay_envelopes_on_the_wire) {
     // What each stage of a relayed transfer sends the peer, member by member.
     std::vector<std::string> sent;
