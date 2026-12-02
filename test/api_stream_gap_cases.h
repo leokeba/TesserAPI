@@ -177,6 +177,16 @@ TEST(below_remote) {
     CHECK(!r.master.belowRemote("/nope"));
 }
 
+// NetInterface::Any names no interface at all: it stands for whichever one
+// a route uses, so its name is the empty string (route names and query
+// fields are built from it). The other three name themselves.
+TEST(net_interface_names) {
+    CHECK_EQ(std::string(tesser::toString(tesser::NetInterface::Any)), "");
+    CHECK_EQ(std::string(tesser::toString(tesser::NetInterface::Ethernet)), "ethernet");
+    CHECK_EQ(std::string(tesser::toString(tesser::NetInterface::Wifi)), "wifi");
+    CHECK_EQ(std::string(tesser::toString(tesser::NetInterface::Ap)), "ap");
+}
+
 #if !defined(ESP_PLATFORM)
 // The remote answers from another task while open() waits (the pattern of
 // remote_streamed_subscription_waits): start it before the open, join after.
