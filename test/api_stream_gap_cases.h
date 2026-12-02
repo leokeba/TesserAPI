@@ -1,6 +1,7 @@
 // What happens to streamed sets when the node goes offline or there is no
-// room to send them, and to streamed subscriptions whose remote answer comes
-// back as an error: the paths the route, timed and stream suites never take.
+// room to send them, to streamed subscriptions whose remote answer comes
+// back as an error, and to replies too deep for the writer: the paths the
+// route, timed and stream suites never take.
 #pragma once
 
 #include <chrono>
@@ -87,6 +88,62 @@ TEST(stream_timed_unsent_no_call_slot) {
     CHECK_EQ(n.streaming(), 0u);
     CHECK_EQ(n.streamStats().sent, 1u);
     CHECK_EQ(r.level, 1);
+}
+
+// A reply nested one level past JsonWriter::kMaxNesting (64) can't be
+// written: the core rolls the buffered reply back and answers too_large,
+// whatever transport it came in on. Written with the writer's own object
+// calls, because a variant goes out through ArduinoJson's serializer, which
+// has no nesting limit of its own.
+inline void deepAction(tesser::Api& api) {
+    auto& n = api.object("node");
+    n.action("deep", [](tesser::Call& call) {
+        call.replyWith([](tesser::JsonWriter& w) {
+            for (int i = 0; i <= tesser::JsonWriter::kMaxNesting; i++) {
+                if (i > 0) w.key("n");
+                w.beginObject();
+            }
+            for (int i = 0; i <= tesser::JsonWriter::kMaxNesting; i++) w.endObject();
+        });
+    });
+}
+
+TEST(deep_reply_too_large) {
+    // Non-queued: the LocalClient's own reply is rolled back in place.
+    {
+        tesser::Api api;
+        deepAction(api);
+        tesser::LocalClient c(api);
+        Status st = Status::Internal;
+        std::string body;
+        CHECK(c.set("/node/deep", "", [&](Status s, JsonVariantConst b) {
+            st = s;
+            serializeJson(b, body);
+        }));
+        CHECK_EQ(c.process(), 1u);
+        CHECK_EQ(st, Status::TooLarge);
+        CHECK_EQ(body, "{\"error\":\"too_large\",\"path\":\"/node/deep\",\"message\":\"response too large\"}");
+    }
+    // Queued: the request waits for poll(), which runs it through a
+    // QueuedReply wrapping the client's detached reply.
+    {
+        tesser::Api api;
+        deepAction(api);
+        api.config().queued = true;
+        tesser::LocalClient c(api);
+        Status st = Status::Internal;
+        std::string body;
+        CHECK(c.set("/node/deep", "", [&](Status s, JsonVariantConst b) {
+            st = s;
+            serializeJson(b, body);
+        }));
+        CHECK_EQ(api.queuedRequests(), 1u);
+        api.poll(1000);
+        CHECK_EQ(api.queuedRequests(), 0u);
+        CHECK_EQ(c.process(), 1u);
+        CHECK_EQ(st, Status::TooLarge);
+        CHECK_EQ(body, "{\"error\":\"too_large\",\"path\":\"/node/deep\",\"message\":\"response too large\"}");
+    }
 }
 
 #if !defined(ESP_PLATFORM)
