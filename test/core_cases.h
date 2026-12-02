@@ -880,6 +880,10 @@ TEST(envelope_requests) {
              "{\"status\":\"ok\",\"body\":{\"type\":\"integer\"}}");
     CHECK_EQ(roundTrip(d.api, "{\"id\":1,\"op\":\"get\",\"path\":\"/\",\"body\":{\"lamp\":{\"on\":null}}}"),
              "{\"id\":1,\"status\":\"ok\",\"body\":{\"lamp\":{\"on\":false}}}");
+    // "events" as a boolean is accepted on any request (docs/DESIGN.md section 10.1):
+    // answered ok, and ignored by a get.
+    CHECK_EQ(roundTrip(d.api, "{\"id\":8,\"op\":\"get\",\"path\":\"/lamp/on\",\"events\":true}"),
+             "{\"id\":8,\"status\":\"ok\",\"body\":false}");
 }
 
 TEST(envelope_errors) {
