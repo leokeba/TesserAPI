@@ -146,6 +146,18 @@ TEST(deep_reply_too_large) {
     }
 }
 
+// A timed set is applied straight into the API with a reply that counts and
+// drops its body: when the action's answer can't be written, applyTimed()
+// reports it instead of writing anything.
+TEST(timed_apply_too_large) {
+    tesser::Api api;
+    deepAction(api);
+    tesser::TimedWrite w;
+    w.path = "/node/deep";
+    w.body = "null";  // the action takes no argument
+    CHECK_EQ(api.applyTimed(w), Status::TooLarge);
+}
+
 #if !defined(ESP_PLATFORM)
 // The remote answers from another task while open() waits (the pattern of
 // remote_streamed_subscription_waits): start it before the open, join after.
