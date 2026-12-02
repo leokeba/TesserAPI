@@ -158,6 +158,14 @@ TEST(timed_apply_too_large) {
     CHECK_EQ(api.applyTimed(w), Status::TooLarge);
 }
 
+// The default view asked for by name: an envelope get carries "view" as a
+// string, and parseView must accept "value" like it accepts the rest.
+TEST(envelope_get_view_value) {
+    cases::Device d;
+    CHECK_EQ(cases::roundTrip(d.api, "{\"id\":7,\"op\":\"get\",\"path\":\"/lamp/on\",\"view\":\"value\"}"),
+             "{\"id\":7,\"status\":\"ok\",\"body\":false}");
+}
+
 #if !defined(ESP_PLATFORM)
 // The remote answers from another task while open() waits (the pattern of
 // remote_streamed_subscription_waits): start it before the open, join after.
