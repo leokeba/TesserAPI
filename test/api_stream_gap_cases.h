@@ -166,6 +166,17 @@ TEST(envelope_get_view_value) {
              "{\"id\":7,\"status\":\"ok\",\"body\":false}");
 }
 
+// belowRemote() says whether a path goes through a remote node (the HTTP
+// server uses it to tell whose ceiling applies): true below the mounted
+// peer, false for a local path and for one that leads nowhere.
+TEST(below_remote) {
+    route_cases::Defaults d;
+    route_cases::Rig r;
+    CHECK(r.master.belowRemote("/peers/lamp/out/level"));
+    CHECK(!r.master.belowRemote("/peers"));
+    CHECK(!r.master.belowRemote("/nope"));
+}
+
 #if !defined(ESP_PLATFORM)
 // The remote answers from another task while open() waits (the pattern of
 // remote_streamed_subscription_waits): start it before the open, join after.
