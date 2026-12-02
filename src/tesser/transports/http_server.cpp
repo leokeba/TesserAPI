@@ -78,8 +78,10 @@ void HttpReply::finish() {
         sendHeaders();
         httpd_resp_send(req_, pending_.data(), static_cast<ssize_t>(pending_.size()));
     } else {
-        sendChunk();
-        httpd_resp_send_chunk(req_, nullptr, 0);
+        // A piece that fails, the tail or the terminator: nothing more may go
+        // out on this connection, and it is closed so a client sees an end
+        // rather than reading a cut chunk on as valid data.
+        if (!sendChunk() || httpd_resp_send_chunk(req_, nullptr, 0) != ESP_OK) fail();
     }
     pending_.clear();
     pending_.shrink_to_fit();
@@ -92,11 +94,17 @@ bool HttpReply::sendChunk() {
     }
     if (pending_.empty()) return true;
     if (httpd_resp_send_chunk(req_, pending_.data(), static_cast<ssize_t>(pending_.size())) != ESP_OK) {
-        failed_ = true;
+        fail();
         return false;
     }
     pending_.clear();
     return true;
+}
+
+void HttpReply::fail() {
+    if (failed_) return;
+    failed_ = true;
+    httpd_sess_trigger_close(req_->handle, httpd_req_to_sockfd(req_));
 }
 
 bool HttpReply::append(const char* data, size_t len) {

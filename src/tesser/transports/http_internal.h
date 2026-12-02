@@ -104,7 +104,9 @@ struct HttpServer::DeferredState {
 // Streams the body: what is written waits, up to a window, for drain(),
 // which the core calls without the API lock (docs/DESIGN.md section 9);
 // beyond the window it goes at once. A response that fits the window when it
-// ends goes out whole with a Content-Length; a larger one is chunked.
+// ends goes out whole with a Content-Length; a larger one is chunked. If a
+// piece of a chunked reply fails to send, nothing more goes out on its
+// connection and the connection is closed (docs/DESIGN.md section 10.2).
 class HttpReply : public Reply {
 public:
     using DeferredState = HttpServer::DeferredState;
@@ -138,6 +140,7 @@ private:
     void sendHeaders();
     void finish();
     bool sendChunk();
+    void fail();  // a piece failed: nothing more goes out; the connection closes
     bool append(const char* data, size_t len);
 
     HttpServer& server_;
