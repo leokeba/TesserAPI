@@ -1772,4 +1772,23 @@ TEST(udp_restarted_peer_with_messages_in_flight) {
     CHECK_EQ(p.call(tesser::Op::Get, "/lamp/on").body, "false");  // the server is reachable again
 }
 
+TEST(udp_advert_that_cant_be_parsed_is_dropped) {
+    // An advertisement whose payload fails to parse, or lacks a name or a
+    // schema, is dropped: the peer stays unannounced.
+    Pair p;
+    p.server.setName("s");
+    bool once = true;
+    p.net.alter = [&](Net::Datagram& d) {
+        if (once && d.from == ip(2) && (d.data[1] & 0x0f) == 2 && d.data.size() > 20) {  // an advert with a payload
+            once = false;
+            d.data[20] = 'x';  // the payload is no longer JSON
+        }
+    };
+    p.server.advertise();
+    uint32_t dropped = p.client.stats().dropped;
+    p.net.run();
+    CHECK_EQ(p.client.stats().dropped - dropped, 1u);
+    CHECK_EQ(p.call(tesser::Op::Get, "/lamp/on").body, "false");  // the link is otherwise fine
+}
+
 }  // namespace udp_cases
