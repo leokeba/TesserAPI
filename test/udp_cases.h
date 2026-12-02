@@ -1742,4 +1742,34 @@ TEST(udp_ack_of_unknown_status_is_ignored) {
     CHECK_EQ(p.dev.lamp.brightness, 77);
 }
 
+TEST(udp_restarted_peer_with_messages_in_flight) {
+    // A peer that restarts while we still have a message for it in flight:
+    // what was going to its previous run is erased with the peer, not failed
+    // at its deadline. Another peer's entry, kept in the same sweep, fails
+    // when its own deadline comes.
+    Pair p;
+    bool holdAcks = true;
+    p.net.lose = [&](const Net::Datagram& d) {
+        return holdAcks && d.from == ip(2) && d.to == ip(1) && (d.data[1] & 0x0f) == 1;  // the server's acks
+    };
+    Result r9, r;
+    p.client.endpoint().request(ip(9), tesser::Op::Get, "/", "", capture(r9));  // in flight, unreachable
+    p.net.deliver();
+    p.client.endpoint().request(ip(2), tesser::Op::Set, "/lamp/brightness", "77", capture(r));  // in flight, ack held
+    p.net.run();
+    CHECK_EQ(r.status, Status::Ok);  // its reply needs no acknowledgement
+    // The server comes back with a new nonce before the set is acknowledged.
+    p.server.stop();
+    p.server.start(0x2001);
+    holdAcks = false;
+    uint32_t failed = p.client.stats().failed;
+    p.net.run();  // its query advert reaches the client: the set's entry goes with the peer
+    CHECK_EQ(p.client.stats().failed, failed);  // nothing has timed out yet
+    p.net.advance(3500);  // the unreachable one fails at its deadline; the set's entry is gone
+    CHECK_EQ(p.client.stats().failed - failed, 1u);
+    CHECK_EQ(r9.status, Status::Timeout);
+    CHECK_EQ(p.dev.lamp.brightness, 77);
+    CHECK_EQ(p.call(tesser::Op::Get, "/lamp/on").body, "false");  // the server is reachable again
+}
+
 }  // namespace udp_cases
