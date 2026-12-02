@@ -119,6 +119,30 @@ TEST(stream_send_failure) {
     }
 }
 
+TEST(stream_send_failure_mid_stream) {
+    // A piece that fails mid-stream: with a window as small as a piece, pieces go out
+    // while the reply is still written, so the failure isn't at the end. The buffered
+    // tail is dropped with it; only an empty final piece follows, when the reply ends.
+    Big b;
+    Pieces p;
+    p.failAfter = 2;
+    {
+        EnvelopeId id;
+        EnvelopeReply reply(id, 0, nullptr);
+        reply.stream(p.fn(), 64, 64);
+        tesser::Request req;
+        req.path = "/items";
+        b.api.handle(req, reply);
+    }
+    CHECK_EQ(p.got.size(), 4u);
+    if (p.got.size() == 4) {
+        CHECK(p.got[0].first && !p.got[0].final);
+        CHECK(!p.got[1].final);
+        CHECK(!p.got[2].final);  // the failed piece, sent mid-stream
+        CHECK(p.got[3].final && p.got[3].data.empty());
+    }
+}
+
 TEST(stream_unfinished_reply_still_ends) {
     // A reply destroyed between pieces (never ended) owes a final piece once
     // one went out (here, past a window as small as a piece).
