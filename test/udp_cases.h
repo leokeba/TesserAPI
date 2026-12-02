@@ -1719,4 +1719,27 @@ TEST(udp_worker_is_woken_by_what_comes_due) {
     CHECK(!p.woken());
 }
 
+TEST(udp_ack_of_unknown_status_is_ignored) {
+    // An acknowledgement whose status is none of complete, partial or
+    // rejected is ignored: the message stays in flight and goes again.
+    Pair p;
+    bool once = true;
+    p.net.alter = [&](Net::Datagram& d) {
+        if (once && d.from == ip(2) && d.to == ip(1) && (d.data[1] & 0x0f) == 1) {  // the server's ack
+            once = false;
+            d.data[3] = 3;  // a status no node knows
+        }
+    };
+    uint32_t dropped = p.client.stats().dropped;
+    Result r;
+    p.client.endpoint().request(ip(2), tesser::Op::Set, "/lamp/brightness", "77", capture(r));
+    p.net.run();
+    CHECK_EQ(r.status, Status::Ok);  // its reply needs no acknowledgement
+    p.net.advance(200);  // the ignored ack left the message in flight: it goes again
+    CHECK_EQ(p.client.stats().retransmits, 1u);
+    CHECK_EQ(p.server.stats().duplicates, 1u);  // and arrives as a repeat
+    CHECK_EQ(p.client.stats().dropped, dropped);  // the frame parsed; its status was unknown
+    CHECK_EQ(p.dev.lamp.brightness, 77);
+}
+
 }  // namespace udp_cases
