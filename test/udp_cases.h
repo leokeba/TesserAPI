@@ -1835,4 +1835,18 @@ TEST(udp_deadline_sweep_keeps_other_peers) {
     CHECK_EQ(p.dev.lamp.brightness, 77);
 }
 
+TEST(udp_setpeer_token_cleared_without_one_presented) {
+    // Clearing the token of a peer we never presented one to does nothing:
+    // no "auth" goes on the wire, and requests go straight.
+    Pair p;
+    p.client.endpoint().setPeerToken(ip(2), "");
+    Result r = p.call(tesser::Op::Get, "/lamp", "", cases::keys("on,brightness"));
+    CHECK_EQ(r.calls, 1);
+    CHECK_EQ(r.status, Status::Ok);
+    CHECK_EQ(r.body, "{\"on\":false,\"brightness\":128}");
+    CHECK_EQ(p.server.endpoint().stats().requests, 1u);  // the get only: no "auth"
+    CHECK_EQ(p.client.endpoint().pendingCalls(), 0u);
+    CHECK(p.client.endpoint().grantedAccess(ip(2)) == tesser::Access::Public);
+}
+
 }  // namespace udp_cases
