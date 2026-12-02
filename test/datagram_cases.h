@@ -268,6 +268,40 @@ TEST(datagram_envelope_builder) {
              "{\"id\":8,\"op\":\"set\",\"path\":\"/\",\"body\":{\"a\":1}}");
 }
 
+TEST(datagram_request_built_held_for_auth) {
+    // A requestBuilt() call to a peer whose token isn't answered yet waits
+    // for the "auth" answer, then goes with its envelope rebuilt from its
+    // builder (docs/DESIGN.md section 13.3).
+    cases::Device dev;
+    dev.api.authenticate([](std::string_view t) {
+        return t == "secret" ? tesser::Access::Admin : tesser::Access::Public;
+    });
+    Net net;
+    DatagramEndpoint server(&dev.api, tesser::TransportKind::NowTP, net.sender(addr(2)), net.clockFn());
+    DatagramEndpoint client(nullptr, tesser::TransportKind::NowTP, net.sender(addr(1)), net.clockFn());
+    net.nodes = {{addr(1), &client}, {addr(2), &server}};
+
+    client.setPeerToken(addr(2), "secret");
+    Result r;
+    CHECK(client.requestBuilt(addr(2),
+                              [](uint32_t id, DatagramEndpoint::EnvelopeOut& out) {
+                                  // A plain get: no options in the envelope.
+                                  out.append(tesser::buildRequestEnvelope(id, tesser::Op::Get, "/lamp", tesser::Query(),
+                                                                          std::string_view()));
+                                  return true;
+                              },
+                              capture(r)));
+    CHECK_EQ(client.pendingCalls(), 2u);  // the in-flight "auth" and the held call
+
+    net.run();
+    CHECK(r.called);
+    CHECK_EQ(r.status, Status::Ok);
+    CHECK_EQ(r.body, "{\"on\":false,\"brightness\":128,\"label\":\"desk\"}");
+    CHECK(client.grantedAccess(addr(2)) == tesser::Access::Admin);
+    CHECK_EQ(server.stats().requests, 2u);  // the "auth" and the rebuilt get
+    CHECK_EQ(client.pendingCalls(), 0u);
+}
+
 TEST(datagram_queued_subscribe_keeps_subscriber) {
     // In queued mode a peer's first sub waits for poll() with the peer's
     // subscriber: it isn't deleted for having no subscription yet. A queued
