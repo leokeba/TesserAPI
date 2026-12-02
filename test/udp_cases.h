@@ -1791,4 +1791,23 @@ TEST(udp_advert_that_cant_be_parsed_is_dropped) {
     CHECK_EQ(p.call(tesser::Op::Get, "/lamp/on").body, "false");  // the link is otherwise fine
 }
 
+TEST(udp_datagram_of_unknown_type_is_dropped) {
+    // A datagram whose type is none of data, acknowledgement or
+    // advertisement is dropped.
+    Pair p;
+    p.server.setName("s");
+    bool once = true;
+    p.net.alter = [&](Net::Datagram& d) {
+        if (once && d.from == ip(2) && (d.data[1] & 0x0f) == 2 && d.data.size() > 20) {  // an advert with a payload
+            once = false;
+            d.data[1] = static_cast<uint8_t>((d.data[1] & 0xf0) | 3);  // a type no node knows
+        }
+    };
+    p.server.advertise();
+    uint32_t dropped = p.client.stats().dropped;
+    p.net.run();
+    CHECK_EQ(p.client.stats().dropped - dropped, 1u);
+    CHECK_EQ(p.call(tesser::Op::Get, "/lamp/on").body, "false");  // the link is otherwise fine
+}
+
 }  // namespace udp_cases
