@@ -1810,4 +1810,29 @@ TEST(udp_datagram_of_unknown_type_is_dropped) {
     CHECK_EQ(p.call(tesser::Op::Get, "/lamp/on").body, "false");  // the link is otherwise fine
 }
 
+TEST(udp_deadline_sweep_keeps_other_peers) {
+    // When one peer's message hits its deadline, what fails with it are
+    // only the messages for that peer: another peer's entry, still within
+    // its own deadline, is skipped by the sweep and goes on.
+    Pair p;
+    bool holdAcks = true;
+    p.net.lose = [&](const Net::Datagram& d) {
+        return holdAcks && d.from == ip(2) && d.to == ip(1) && (d.data[1] & 0x0f) == 1;  // the server's acks
+    };
+    Result r9, r;
+    p.client.endpoint().request(ip(9), tesser::Op::Get, "/", "", capture(r9));  // in flight, unreachable
+    p.net.advance(1000);
+    p.client.endpoint().request(ip(2), tesser::Op::Set, "/lamp/brightness", "77", capture(r));  // in flight, ack held
+    uint32_t failed = p.client.stats().failed;
+    p.net.advance(2000);  // the unreachable one hits its deadline: only it fails
+    holdAcks = false;
+    uint32_t retransmits = p.client.stats().retransmits;
+    p.net.advance(600);  // the set goes again at its next probe, and is acknowledged for real
+    CHECK_EQ(r.status, Status::Ok);
+    CHECK_EQ(r9.status, Status::Timeout);
+    CHECK_EQ(p.client.stats().failed - failed, 1u);  // the sweep took only the unreachable peer's message
+    CHECK_EQ(p.client.stats().retransmits - retransmits, 1u);  // the set's entry survived the sweep
+    CHECK_EQ(p.dev.lamp.brightness, 77);
+}
+
 }  // namespace udp_cases
