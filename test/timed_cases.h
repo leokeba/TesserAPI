@@ -173,6 +173,19 @@ TEST(timed_set_refuses_event_node) {
     CHECK_EQ(s.writes.size(), 0u);
 }
 
+// A timed set on a File node is refused at arrival, as a plain set would
+// be: files aren't uploaded over HTTP, and nothing reaches the scheduler.
+TEST(timed_set_refuses_file_node) {
+    Scheduled s;
+    tesser::Api& api = s.d.api;
+    api.file("blob").text([] { return std::string("x"); }, nullptr);
+    Resp r = cases::request(api, Op::Set, "/blob", "\"data\"", at(1000));
+    CHECK_EQ(r.status, Status::NotAllowed);
+    CHECK(r.body.find("\"path\":\"/blob\"") != std::string::npos);
+    CHECK(r.body.find("\"message\":\"upload files over HTTP\"") != std::string::npos);
+    CHECK_EQ(s.writes.size(), 0u);
+}
+
 // A timed set on a writable Custom node is checked on arrival by its
 // validator and then scheduled; nothing is applied until its time.
 TEST(timed_set_checks_custom_node) {
