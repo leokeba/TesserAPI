@@ -123,12 +123,34 @@ jobs:
             $bin -max_len=4096 -max_total_time=60 build-fuzz/corpus/$h build-fuzz/seeds/$h
           done
 
+  # Lint what the build jobs never look at: the Python test and tool scripts
+  # and the workflow files themselves. Versions are pinned so a new linter
+  # release can't break main overnight; bump them deliberately.
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Lint Python with pyflakes
+        run: pipx run 'pyflakes==4.1.0' test scripts
+      - name: Check workflows with actionlint
+        run: |
+          curl -fsSL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+            | tar xz -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint"
+      - name: Check shell scripts with shellcheck
+        if: hashFiles('**/*.sh') != ''
+        run: |
+          curl -fsSL https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz \
+            | tar xJ -C "$RUNNER_TEMP"
+          find . -name '*.sh' -not -path './.git/*' -print0 \
+            | xargs -0 "$RUNNER_TEMP/shellcheck-v0.11.0/shellcheck"
+
   # Each push to main that passes becomes a release (DESIGN.md §16): a patch
   # bump unless a commit since the last tag has a "Release: minor" or
   # "Release: major" trailer. The manifests are stamped on a commit only the
   # tag points at; main gets none.
   release:
-    needs: [host-tests, host-tests-32bit, host-clang-release, esp-idf, arduino, fuzz-smoke]
+    needs: [host-tests, host-tests-32bit, host-clang-release, esp-idf, arduino, fuzz-smoke, lint]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     concurrency:
       group: release
