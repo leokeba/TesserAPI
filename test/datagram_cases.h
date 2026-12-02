@@ -268,6 +268,15 @@ TEST(datagram_envelope_builder) {
              "{\"id\":8,\"op\":\"set\",\"path\":\"/\",\"body\":{\"a\":1}}");
 }
 
+TEST(datagram_subscribe_events_envelope) {
+    // Subscribe's "events" key on the wire (docs/DESIGN.md section 10.1.2):
+    // false keeps events out.
+    tesser::Query off;
+    off.events = false;
+    CHECK_EQ(tesser::buildRequestEnvelope(9, tesser::Op::Subscribe, "/x", off, std::string_view()),
+             "{\"id\":9,\"op\":\"sub\",\"path\":\"/x\",\"events\":false,\"v\":2}");
+}
+
 TEST(datagram_request_built_held_for_auth) {
     // A requestBuilt() call to a peer whose token isn't answered yet waits
     // for the "auth" answer, then goes with its envelope rebuilt from its
