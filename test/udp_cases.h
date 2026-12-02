@@ -1872,4 +1872,44 @@ TEST(udp_setpeer_token_clear_releases_held_calls) {
     CHECK(p.client.endpoint().grantedAccess(ip(2)) == tesser::Access::Public);
 }
 
+TEST(udp_setpeer_token_changed_while_auth_in_flight) {
+    // The token changes while the old one's answer is on its way: that
+    // answer doesn't count, the new token is presented first, and only
+    // when it has been taken does what was held go.
+    Pair p;
+    std::vector<std::string> checked;  // non-empty tokens the device checked, in order
+    p.dev.api.authenticate([&](std::string_view t) {
+        if (!t.empty()) checked.push_back(std::string(t));
+        return t == "old" ? tesser::Access::Admin : t == "new" ? tesser::Access::User : tesser::Access::Public;
+    });
+    std::vector<std::string> answers;  // the client's onAuth(), as "status level"
+    p.client.endpoint().onAuth([&](const PeerAddress&, Status s, tesser::Access level) {
+        answers.push_back(std::string(tesser::toString(s)) + " " + tesser::toString(level));
+    });
+    p.client.endpoint().setPeerToken(ip(2), "old");
+    Result r;
+    CHECK(p.client.endpoint().request(ip(2), tesser::Op::Get, "/lamp", std::string_view(), capture(r),
+                                      cases::keys("on,brightness")));
+    // The "auth" for the old token is answered (its reply is on the air);
+    // the get waits for it.
+    p.net.deliver();
+    p.server.tick();
+    CHECK_EQ(p.client.endpoint().pendingCalls(), 2u);  // the in-flight auth and the held get
+    // The token changes before the answer comes back.
+    p.client.endpoint().setPeerToken(ip(2), "new");
+    p.net.run();
+    CHECK_EQ(r.calls, 1);
+    CHECK_EQ(r.status, Status::Ok);
+    CHECK_EQ(r.body, "{\"on\":false,\"brightness\":128}");
+    // The old answer was swallowed by the renewal: one onAuth(), for the
+    // new token's level.
+    CHECK((answers == std::vector<std::string>{"ok user"}));
+    CHECK(p.client.endpoint().grantedAccess(ip(2)) == tesser::Access::User);
+    auto itOld = std::find(checked.begin(), checked.end(), "old");
+    auto itNew = std::find(checked.begin(), checked.end(), "new");
+    CHECK(itOld != checked.end() && itNew != checked.end() && itOld < itNew);  // new presented after old
+    CHECK_EQ(p.server.endpoint().stats().requests, 3u);  // the two auths and the get
+    CHECK_EQ(p.client.endpoint().pendingCalls(), 0u);
+}
+
 }  // namespace udp_cases
