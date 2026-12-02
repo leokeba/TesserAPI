@@ -228,6 +228,34 @@ TEST(timed_set_checks_custom_node) {
     CHECK_EQ(s.writes.size(), 1u);
 }
 
+// A timed set on an Array is checked on arrival like a patch: each element
+// against its validator. A body that fails is refused at once with the
+// error and nothing reaches the scheduler; a valid one is scheduled, and
+// applied at its time.
+TEST(timed_set_checks_array_node) {
+    Scheduled s;
+    tesser::Api& api = s.d.api;
+    std::vector<int> days = {1, 2};
+    api.array("days", days).range(0, 6).maxSize(7);
+    Resp r = cases::request(api, Op::Set, "/days", "[9]", at(1));
+    CHECK_EQ(r.status, Status::InvalidValue);
+    CHECK(r.body.find("\"path\":\"/days/0\"") != std::string::npos);
+    CHECK(r.body.find("\"message\":\"out of range\"") != std::string::npos);
+    CHECK_EQ(s.writes.size(), 0u);
+    CHECK((days == std::vector<int>{1, 2}));  // checked only, nothing applied
+    r = cases::request(api, Op::Set, "/days", "[0,3]", at(1000));
+    CHECK_EQ(r.status, Status::Ok);
+    CHECK_EQ(r.body, "null");
+    CHECK((days == std::vector<int>{1, 2}));  // checked only, not yet applied
+    CHECK_EQ(s.writes.size(), 1u);
+    if (s.writes.size() == 1) {
+        CHECK_EQ(s.writes[0].path, "/days");
+        CHECK_EQ(s.writes[0].body, "[0,3]");
+        CHECK_EQ(api.applyTimed(s.writes[0]), Status::Ok);
+    }
+    CHECK((days == std::vector<int>{0, 3}));
+}
+
 // A timed set on the root object: its path is stored as "/", and the patch
 // may name objects inside it; applied at its time like any set.
 TEST(timed_set_on_root_object) {
