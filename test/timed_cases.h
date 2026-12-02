@@ -256,6 +256,39 @@ TEST(timed_set_checks_array_node) {
     CHECK((days == std::vector<int>{0, 3}));
 }
 
+// A timed set on a List is checked on arrival like a patch: each element
+// against its own values. A body that fails is refused at once with the
+// error and nothing reaches the scheduler; a valid one is scheduled, and
+// applied at its time.
+TEST(timed_set_checks_list_node) {
+    Scheduled s;
+    tesser::Api& api = s.d.api;
+    struct Row {
+        int value = 0;
+    };
+    std::vector<Row> rows(2);
+    api.list("rows", rows, [](tesser::Object& e, Row& r) {
+        e.value("value", r.value).range(0, 10);
+    });
+    Resp r = cases::request(api, Op::Set, "/rows", "[{\"value\":99}]", at(1));
+    CHECK_EQ(r.status, Status::InvalidValue);
+    CHECK(r.body.find("\"path\":\"/rows/0/value\"") != std::string::npos);
+    CHECK(r.body.find("\"message\":\"out of range\"") != std::string::npos);
+    CHECK_EQ(s.writes.size(), 0u);
+    CHECK((rows[0].value == 0 && rows[1].value == 0));  // checked only, nothing applied
+    r = cases::request(api, Op::Set, "/rows", "[{\"value\":5},{\"value\":6}]", at(1000));
+    CHECK_EQ(r.status, Status::Ok);
+    CHECK_EQ(r.body, "null");
+    CHECK((rows[0].value == 0 && rows[1].value == 0));  // checked only, not yet applied
+    CHECK_EQ(s.writes.size(), 1u);
+    if (s.writes.size() == 1) {
+        CHECK_EQ(s.writes[0].path, "/rows");
+        CHECK_EQ(s.writes[0].body, "[{\"value\":5},{\"value\":6}]");
+        CHECK_EQ(api.applyTimed(s.writes[0]), Status::Ok);
+    }
+    CHECK((rows[0].value == 5 && rows[1].value == 6));
+}
+
 // A timed set on the root object: its path is stored as "/", and the patch
 // may name objects inside it; applied at its time like any set.
 TEST(timed_set_on_root_object) {
