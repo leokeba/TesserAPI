@@ -1849,4 +1849,27 @@ TEST(udp_setpeer_token_cleared_without_one_presented) {
     CHECK(p.client.endpoint().grantedAccess(ip(2)) == tesser::Access::Public);
 }
 
+TEST(udp_setpeer_token_clear_releases_held_calls) {
+    // The token's answer is still on its way when the token is cleared:
+    // nothing waits for it any more, and what was held goes now.
+    Pair p;
+    p.client.endpoint().setPeerToken(ip(2), "t");
+    Result r;
+    CHECK(p.client.endpoint().request(ip(2), tesser::Op::Get, "/lamp", std::string_view(), capture(r),
+                                      cases::keys("on,brightness")));
+    // The "auth" is answered (its reply is on the air); the get waits for it.
+    p.net.deliver();
+    p.server.tick();
+    CHECK_EQ(p.client.endpoint().pendingCalls(), 2u);  // the in-flight auth and the held get
+    // The token is cleared before the answer comes back.
+    p.client.endpoint().setPeerToken(ip(2), "");
+    p.net.run();
+    CHECK_EQ(r.calls, 1);
+    CHECK_EQ(r.status, Status::Ok);
+    CHECK_EQ(r.body, "{\"on\":false,\"brightness\":128}");
+    CHECK_EQ(p.server.endpoint().stats().requests, 2u);  // the auth and the get: no second auth
+    CHECK_EQ(p.client.endpoint().pendingCalls(), 0u);
+    CHECK(p.client.endpoint().grantedAccess(ip(2)) == tesser::Access::Public);
+}
+
 }  // namespace udp_cases
