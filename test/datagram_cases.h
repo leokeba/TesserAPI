@@ -270,11 +270,17 @@ TEST(datagram_envelope_builder) {
 
 TEST(datagram_subscribe_events_envelope) {
     // Subscribe's "events" key on the wire (docs/DESIGN.md section 10.1.2):
-    // false keeps events out.
+    // false keeps events out; a string keeps only the events with that ui
+    // hint (section 11), and goes without "v", since a node that predates
+    // it refuses a string there rather than ignore it.
     tesser::Query off;
     off.events = false;
     CHECK_EQ(tesser::buildRequestEnvelope(9, tesser::Op::Subscribe, "/x", off, std::string_view()),
              "{\"id\":9,\"op\":\"sub\",\"path\":\"/x\",\"events\":false,\"v\":2}");
+    tesser::Query hinted;
+    hinted.eventHint = "toast";
+    CHECK_EQ(tesser::buildRequestEnvelope(10, tesser::Op::Subscribe, "/x", hinted, std::string_view()),
+             "{\"id\":10,\"op\":\"sub\",\"path\":\"/x\",\"events\":\"toast\"}");
 }
 
 TEST(datagram_request_built_held_for_auth) {
