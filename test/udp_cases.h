@@ -1912,4 +1912,26 @@ TEST(udp_setpeer_token_changed_while_auth_in_flight) {
     CHECK_EQ(p.client.endpoint().pendingCalls(), 0u);
 }
 
+TEST(udp_setpeer_token_auth_that_cant_be_sent) {
+    // The link can't carry the "auth" (it stopped): its answer is busy at
+    // once, and what was held for it goes on waiting for its own timeout.
+    Pair p;
+    std::vector<std::string> answers;  // the client's onAuth(), as "status level"
+    p.client.endpoint().onAuth([&](const PeerAddress&, Status s, tesser::Access level) {
+        answers.push_back(std::string(tesser::toString(s)) + " " + tesser::toString(level));
+    });
+    p.client.endpoint().setPeerToken(ip(2), "t");
+    // The link stops; the peer was never heard of it, so nothing is forgotten.
+    p.client.stop();
+    Result r;
+    CHECK(p.client.endpoint().request(ip(2), tesser::Op::Get, "/lamp", std::string_view(), capture(r)));
+    // The "auth" wasn't sent: its answer is busy, and the get, released but
+    // unsent, waits for its deadline.
+    CHECK((answers == std::vector<std::string>{"busy public"}));
+    CHECK_EQ(p.client.endpoint().pendingCalls(), 1u);  // the get only: the failed auth left no call
+    p.net.advance(3500);  // past the call's 3 s timeout
+    CHECK_EQ(r.calls, 1);
+    CHECK_EQ(r.status, Status::Timeout);
+}
+
 }  // namespace udp_cases
