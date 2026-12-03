@@ -119,8 +119,8 @@ jobs:
           python3 test/fuzz/seeds.py build-fuzz/seeds
           for bin in build-fuzz/test/fuzz/fuzz_*; do
             h=${bin##*/fuzz_}
-            mkdir -p build-fuzz/corpus/$h
-            $bin -max_len=4096 -max_total_time=60 build-fuzz/corpus/$h build-fuzz/seeds/$h
+            mkdir -p "build-fuzz/corpus/$h"
+            "$bin" -max_len=4096 -max_total_time=60 "build-fuzz/corpus/$h" "build-fuzz/seeds/$h"
           done
 
   # Lint what the build jobs never look at: the Python test and tool scripts
