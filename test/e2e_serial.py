@@ -1,10 +1,13 @@
 """End-to-end test of the serial transport against test/hardware firmware.
 
 Usage:
-  uv run --with pyserial python test/e2e_serial.py PORT [--reset]
+  uv run --with pyserial python test/e2e_serial.py PORT [--reset] [--release-open]
 
-With --reset, resets the board and waits for "SERVING" (the on-target cases
-run first, about 5 s). Sends envelopes over the UART and checks the replies;
+The port opens without resetting the board: DTR and RTS stay as the driver
+raises them, together, and stay so on close (HUPCL cleared); an ESP board
+resets through EN only when the two disagree. --release-open drops both before
+opening instead (the old way), which resets most boards. With --reset, resets
+the board and waits for "SERVING" (the on-target cases run first, about 5 s). Sends envelopes over the UART and checks the replies;
 log lines interleaved on the port are ignored. Prints "E2E pass=<n> fail=<n>".
 """
 import json
@@ -17,16 +20,23 @@ import conformance
 
 
 class Board:
-    def __init__(self, port, reset):
-        # Open with DTR/RTS deasserted: asserting them resets boards with an
-        # auto-reset circuit, which would restart the firmware on every open.
+    def __init__(self, port, reset, release_open=False):
         self.s = serial.Serial()
         self.s.port = port
         self.s.baudrate = 115200
         self.s.timeout = 0.1
-        self.s.dtr = False
-        self.s.rts = False
+        if release_open:
+            self.s.dtr = False
+            self.s.rts = False
         self.s.open()
+        if not release_open:
+            try:
+                import termios
+                attrs = termios.tcgetattr(self.s.fd)
+                attrs[2] &= ~termios.HUPCL
+                termios.tcsetattr(self.s.fd, termios.TCSANOW, attrs)
+            except (ImportError, OSError, AttributeError):
+                pass
         self.buf = b''
         self.next_id = 1
         if reset:
@@ -89,7 +99,7 @@ class Board:
 
 def main():
     port = sys.argv[1]
-    b = Board(port, '--reset' in sys.argv)
+    b = Board(port, '--reset' in sys.argv, '--release-open' in sys.argv)
     results = []
 
     def check(name, cond, detail=''):
