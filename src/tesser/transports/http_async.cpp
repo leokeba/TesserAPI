@@ -206,7 +206,11 @@ void HttpServer::answerAsync(DeferredState* st, bool timedOut) {
         httpd_resp_set_status(s->async, statusLine(late ? Status::Timeout : s->status));
         httpd_resp_set_type(s->async, "application/json");
         s->server->addCorsHeaders(s->async);
-        httpd_resp_send(s->async, body.data(), static_cast<ssize_t>(body.size()));
+        // A failed send leaves a short Content-Length reply: close, as the
+        // sync path does (DESIGN.md section 10.2). Queued work has no handler
+        // return for httpd to see the failure in.
+        if (httpd_resp_send(s->async, body.data(), static_cast<ssize_t>(body.size())) != ESP_OK)
+            httpd_sess_trigger_close(s->async->handle, httpd_req_to_sockfd(s->async));
         httpd_req_async_handler_complete(s->async);
         s->unref();
     };
