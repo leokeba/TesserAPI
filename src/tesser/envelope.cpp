@@ -357,9 +357,10 @@ EnvelopeReply::EnvelopeReply(const EnvelopeId& id, size_t limit, Send send)
 EnvelopeReply::~EnvelopeReply() {
     if (ended_) {
         sendPieces(true);  // nobody drained it
-    } else if (flushed_) {
+    } else if (flushed_ && !failed_) {
         // A streamed envelope cut short still ends, so the transport can
         // release what it holds for it (a line's output, a WebSocket message).
+        // After a failed piece nothing more goes out: the connection is closed.
         fragment_(nullptr, 0, false, true);
     }
 }
@@ -394,9 +395,10 @@ bool EnvelopeReply::sendPieces(bool final) {
         return !failed_;
     }
     buf_.clear();
-    // The end on its own: after a failed piece, or when every byte went
-    // out with earlier drains.
-    if (flushed_) fragment_(nullptr, 0, false, true);
+    // The end on its own: when every byte went out with earlier drains.
+    // After a failed piece, nothing more goes out on the connection (it is
+    // closed): no end piece either.
+    if (flushed_ && !failed_) fragment_(nullptr, 0, false, true);
     flushed_ = false;
     ended_ = false;
     buf_.shrink_to_fit();

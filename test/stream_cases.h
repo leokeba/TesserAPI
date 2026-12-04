@@ -102,7 +102,9 @@ TEST(stream_error_before_first_piece) {
 }
 
 TEST(stream_send_failure) {
-    // Once a piece fails, rendering stops and only an empty final piece follows.
+    // Once a piece fails, rendering stops and nothing more goes out on its
+    // connection: no pieces follow the failed one, not even an empty final
+    // piece (the transport closes the connection).
     Big b;
     Pieces p;
     p.failAfter = 2;
@@ -112,17 +114,17 @@ TEST(stream_send_failure) {
     tesser::Request req;
     req.path = "/items";
     b.api.handle(req, reply);
-    CHECK_EQ(p.got.size(), 4u);
-    if (p.got.size() == 4) {
-        CHECK(!p.got[2].final);
-        CHECK(p.got[3].final && p.got[3].data.empty());
+    CHECK_EQ(p.got.size(), 3u);
+    if (p.got.size() == 3) {
+        CHECK(!p.got[2].final);  // the failed piece: nothing after it
     }
 }
 
 TEST(stream_send_failure_mid_stream) {
     // A piece that fails mid-stream: with a window as small as a piece, pieces go out
     // while the reply is still written, so the failure isn't at the end. The buffered
-    // tail is dropped with it; only an empty final piece follows, when the reply ends.
+    // tail is dropped with it, and nothing more goes out when the reply ends: no
+    // empty final piece after a failed one (the transport closes the connection).
     Big b;
     Pieces p;
     p.failAfter = 2;
@@ -134,12 +136,11 @@ TEST(stream_send_failure_mid_stream) {
         req.path = "/items";
         b.api.handle(req, reply);
     }
-    CHECK_EQ(p.got.size(), 4u);
-    if (p.got.size() == 4) {
+    CHECK_EQ(p.got.size(), 3u);
+    if (p.got.size() == 3) {
         CHECK(p.got[0].first && !p.got[0].final);
         CHECK(!p.got[1].final);
-        CHECK(!p.got[2].final);  // the failed piece, sent mid-stream
-        CHECK(p.got[3].final && p.got[3].data.empty());
+        CHECK(!p.got[2].final);  // the failed piece, sent mid-stream: nothing after it
     }
 }
 

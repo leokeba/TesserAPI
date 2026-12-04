@@ -127,8 +127,9 @@ public:
     // The message may be taken (moved from): it isn't used afterwards.
     using Send = std::function<void(std::string& message)>;
     // One piece of a streamed envelope. `first` and `final` mark the ends;
-    // a piece with both is the whole envelope. After a failed piece, only a
-    // final, empty one follows. Returns false if it couldn't be sent.
+    // a piece with both is the whole envelope. Once a piece fails, nothing
+    // more goes out on its connection (it is closed): no further pieces,
+    // not even a final empty one. Returns false if it couldn't be sent.
     using Fragment = std::function<bool(const char* data, size_t len, bool first, bool final)>;
 
     EnvelopeReply(const EnvelopeId& id, size_t limit, Send send);
