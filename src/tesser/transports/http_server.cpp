@@ -62,7 +62,7 @@ void HttpReply::drain() {
 void HttpReply::sendWhole(Status s, const std::string& body) {
     status_ = s;
     sendHeaders();
-    httpd_resp_send(req_, body.data(), static_cast<ssize_t>(body.size()));
+    if (httpd_resp_send(req_, body.data(), static_cast<ssize_t>(body.size())) != ESP_OK) fail();
 }
 
 void HttpReply::sendHeaders() {
@@ -75,8 +75,10 @@ void HttpReply::finish() {
     ended_ = false;
     if (failed_) return;
     if (!chunked_) {
+        // A whole reply that can't be sent in full: close, so a client never
+        // waits on a Content-Length that will never be filled.
         sendHeaders();
-        httpd_resp_send(req_, pending_.data(), static_cast<ssize_t>(pending_.size()));
+        if (httpd_resp_send(req_, pending_.data(), static_cast<ssize_t>(pending_.size())) != ESP_OK) fail();
     } else {
         // A piece that fails, the tail or the terminator: nothing more may go
         // out on this connection, and it is closed so a client sees an end
