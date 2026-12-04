@@ -234,7 +234,15 @@ esp_err_t HttpServer::serveWebSocket(httpd_req_t* req) {
             out.final = final;
             out.payload = reinterpret_cast<uint8_t*>(const_cast<char*>(data));
             out.len = len;
-            return httpd_ws_send_frame(req, &out) == ESP_OK;
+            bool ok = httpd_ws_send_frame(req, &out) == ESP_OK;
+            if (!ok) {
+                // A piece that fails: nothing more goes out on this connection
+                // and it is closed (DESIGN.md section 10.1), as a chunked HTTP
+                // reply's failed piece does; without it the client would wait
+                // for fragments of a message that never ends.
+                httpd_sess_trigger_close(req->handle, fd);
+            }
+            return ok;
         },
         &ws->files);
     return ESP_OK;
