@@ -914,6 +914,34 @@ TEST(envelope_nesting) {
     CHECK_EQ(x, 1);
 }
 
+// A queued set's body is re-parsed by poll() at the nesting the request came
+// in at, not at the writer's: the deepest body enqueue() took (maxDepth + 1
+// levels) runs its action instead of being answered "out of memory" though no
+// memory ran out.
+TEST(queued_reparse_nesting) {
+    Api api;
+    api.config().maxDepth = 65;
+    api.config().queued = true;
+    int ran = 0;
+    api.action("take", [&](JsonVariantConst) { ran++; });
+    // The deepest body the client parses at this maxDepth: requestNesting()
+    // objects around a value.
+    const int levels = tesser::requestNesting(api.config().maxDepth);
+    std::string body;
+    for (int i = 0; i < levels; i++) body += "{\"a\":";
+    body += "1";
+    for (int i = 0; i < levels; i++) body += "}";
+    tesser::LocalClient c(api);
+    Status st = Status::Internal;
+    CHECK(c.set("/take", body, [&](Status s, JsonVariantConst) { st = s; }));
+    CHECK_EQ(api.queuedRequests(), 1u);
+    api.poll(1000);
+    CHECK_EQ(api.queuedRequests(), 0u);
+    CHECK_EQ(c.process(), 1u);
+    CHECK_EQ(ran, 1);  // the action ran, not the "out of memory" refusal
+    CHECK_EQ(st, Status::Ok);
+}
+
 // Buffered envelope replies (NowTP, deferred replies) are limited by
 // maxResponse; streamed ones (serial, WebSocket) aren't: see stream_cases.h.
 inline std::string bufferedRoundTrip(Api& api, const char* text) {

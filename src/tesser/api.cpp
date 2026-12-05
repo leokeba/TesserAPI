@@ -395,9 +395,11 @@ void Api::runQueued() {
             q = queue_.front();
             queue_.erase(queue_.begin());
         }
-        // The body parsed once already, so only memory can run out here.
+        // The body parsed once already at the request's nesting, so only
+        // memory can run out here: re-parsing it at the writer's shallower
+        // limit would refuse what enqueue() took (maxDepth + 1 levels).
         JsonDocument doc;
-        bool parsed = q->body.empty() || !parseJson(doc, q->body, kWrittenNesting);
+        bool parsed = q->body.empty() || !parseJson(doc, q->body, requestNesting(config_.maxDepth));
         q->request.body = doc.as<JsonVariantConst>();
         QueuedReply reply(q->reply);
         if (parsed) {
