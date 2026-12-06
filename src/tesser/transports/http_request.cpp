@@ -244,7 +244,12 @@ void refuse(httpd_req_t* req, const char* statusLine, Status status, Reason reas
     httpd_resp_set_status(req, statusLine);
     httpd_resp_set_type(req, "application/json");
     if (corsOrigin) httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", corsOrigin);
-    httpd_resp_send(req, body.body.data(), static_cast<ssize_t>(body.body.size()));
+    // A failed send leaves a short Content-Length reply: close, as the
+    // whole-reply path does (DESIGN.md section 10.2). The refusal goes out
+    // from here and the handler still returns ESP_OK, so httpd never sees the
+    // failure and would leave the session open.
+    if (httpd_resp_send(req, body.body.data(), static_cast<ssize_t>(body.body.size())) != ESP_OK)
+        httpd_sess_trigger_close(req->handle, httpd_req_to_sockfd(req));
 }
 
 void peerAddress(int fd, Client& client) {
