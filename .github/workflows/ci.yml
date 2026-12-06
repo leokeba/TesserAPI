@@ -125,25 +125,26 @@ jobs:
 
   # Lint what the build jobs never look at: the Python test and tool scripts
   # and the workflow files themselves. Versions are pinned so a new linter
-  # release can't break main overnight; bump them deliberately.
+  # release can't break main overnight; bump them deliberately. They come from
+  # PyPI through uv, not from GitHub's release assets, which refused downloads
+  # for days in December 2026. actionlint checks each run: block with
+  # shellcheck only when it finds one on its PATH (it disables the rule
+  # silently without): both run in one environment, so it does, and the
+  # run-step rule gets the pinned shellcheck 0.11.0, not the runner image's.
   lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
       - name: Lint Python with pyflakes
-        run: pipx run 'pyflakes==4.1.0' test scripts
-      - name: Check workflows with actionlint
-        run: |
-          curl -fsSL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
-            | tar xz -C "$RUNNER_TEMP" actionlint
-          "$RUNNER_TEMP/actionlint"
+        run: uvx 'pyflakes==4.1.0' test scripts
       - name: Check shell scripts with shellcheck
         if: hashFiles('**/*.sh') != ''
         run: |
-          curl -fsSL https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz \
-            | tar xJ -C "$RUNNER_TEMP"
           find . -name '*.sh' -not -path './.git/*' -print0 \
-            | xargs -0 "$RUNNER_TEMP/shellcheck-v0.11.0/shellcheck"
+            | xargs -0 uvx --from 'shellcheck-py==0.11.0.1' shellcheck
+      - name: Check workflows with actionlint
+        run: uv run --no-project --with 'shellcheck-py==0.11.0.1' --with 'actionlint-py==1.7.12.25' actionlint
 
   # Each push to main that passes becomes a release (DESIGN.md §16): a patch
   # bump unless a commit since the last tag has a "Release: minor" or
