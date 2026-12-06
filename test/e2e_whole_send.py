@@ -22,10 +22,20 @@ FAIL: no end within the deadline (the pre-fix behaviour: the failed send is
       idle timeout, so even a healthy keep-alive connection stays open).
       If every drained byte forms complete replies, the window never filled
       and the run does not prove the mechanism (the script says so).
+
+--refuse trips refuse() instead of the normal whole-reply path: it pipelines
+          requests whose Host the firmware's strict mode rejects (rebind.invalid),
+          so each is answered by http::refuse() with a 421 whole reply. The
+          test firmware must have strict mode on (test/hardware enables it for
+          this); the script first confirms a bad Host draws a 421, then floods
+          exactly as above. This is the reproduction for
+          http-refuse-ignores-send: before the fix a failed 421 send left the
+          session open, after it the connection ends.
+
 Standard library only.
 
 Usage:
-  python3 test/e2e_whole_send.py http://<board-ip>/api [deadline-seconds]
+  python3 test/e2e_whole_send.py [--refuse] http://<board-ip>/api [deadline-seconds]
 """
 import http.client
 import json
@@ -84,11 +94,14 @@ def parse_replies(buf):
 
 
 def main():
-    if len(sys.argv) < 2:
+    argv = sys.argv[1:]
+    refuse = '--refuse' in argv
+    argv = [a for a in argv if a != '--refuse']
+    if not argv:
         print(__doc__)
         return 2
-    base = sys.argv[1].rstrip('/')
-    deadline = float(sys.argv[2]) if len(sys.argv) > 2 else 300.0
+    base = argv[0].rstrip('/')
+    deadline = float(argv[1]) if len(argv) > 1 else 300.0
     p = urllib.parse.urlparse(base)
     host, port = p.hostname, p.port or 80
     path = (p.path.rstrip('/') + '/system/heap') or '/system/heap'
@@ -109,7 +122,25 @@ def main():
     print(f'setup: {path} -> {r.status}, Content-Length={length} (whole path)')
     up_before = uptime_ms(host, port)
 
-    req = f'GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: keep-alive\r\n\r\n'.encode()
+    # --refuse pipelines requests whose Host the firmware's strict mode
+    # rejects, so each is answered by refuse() (421): the whole reply whose
+    # failed send this script's mechanism must close. Confirm first that
+    # refuse() is reachable, or the run would prove nothing. The host the
+    # test firmware's allowHost turns down is rebind.invalid (network.cpp).
+    host_hdr = host
+    if refuse:
+        probe = f'GET {path} HTTP/1.1\r\nHost: rebind.invalid\r\nConnection: close\r\n\r\n'.encode()
+        ps = socket.create_connection((host, port), timeout=10)
+        ps.sendall(probe)
+        head = ps.recv(256)
+        ps.close()
+        if not head.startswith(b'HTTP/1.1 421'):
+            print(f'setup: Host: rebind.invalid did not draw a 421 (got {head[:40]!r}): refuse() unreachable, aborting')
+            return 2
+        print('setup: Host: rebind.invalid -> 421 (refuse() reachable)')
+        host_hdr = 'rebind.invalid'
+
+    req = f'GET {path} HTTP/1.1\r\nHost: {host_hdr}\r\nConnection: keep-alive\r\n\r\n'.encode()
     s = socket.create_connection((host, port), timeout=10)
     # Best-effort cap on the receive buffer; the kernel may autotune it up to
     # a few MB, which only means more pipelined requests are needed.

@@ -415,6 +415,16 @@ void startNetwork(tesser::Api& api) {
         g_http->enableCors();
         g_http->enableWebSocket("/ws");
         g_http->setToken("test-token");
+        // Strict mode narrowed to the Host check, so test/e2e_whole_send.py
+        // --refuse can trip refuse(): a request whose Host is the rebinding
+        // name below is refused with 421. The board's own host passes, and the
+        // Origin and JSON-body checks are off, so the other e2e scripts are
+        // unaffected.
+        tesser::HttpServer::StrictOptions strict;
+        strict.jsonBodies = false;
+        strict.checkOrigin = false;
+        strict.allowHost = [](std::string_view host) { return host != "rebind.invalid"; };
+        g_http->strict(strict);
         printf("HTTP err=%d url=http://%s/api/\n", int(g_http->begin(80, "/api")), g_ip);
         // <name>.local, and a _tesser._tcp service for TesserUI's bridge.
         printf("MDNS %d\n", int(g_http->advertise(name, name)));
