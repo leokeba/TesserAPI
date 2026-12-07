@@ -4,11 +4,14 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <deque>
 #include <functional>
 #include <map>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "core_cases.h"
@@ -1209,6 +1212,61 @@ TEST(udp_worker_sleeps_as_long_as_it_may) {
     WorkerPair idle;
     CHECK_EQ(idle.link.nextDelayMs(), UdpLink::kMaxDelayMs);
     CHECK_EQ(idle.link.nextDelayMs(250), 250u);
+}
+
+TEST(udp_worker_serves_while_the_api_is_used) {
+    // On target UdpTransport's worker task runs the link (packet(), tick())
+    // on its own, while the application task uses the served API: requests
+    // reach the device's tree from the worker, sets and reads go on meanwhile.
+    // The suite drove the worker and the API from one thread only (the Net
+    // fixture is synchronous; udp_worker_sleeps_when_idle above). Here one
+    // thread does the worker's work — delivering, ticking, and issuing
+    // requests into the served tree — while another reads and sets that tree
+    // under ThreadSanitizer: no race between the link's state and the API's.
+    int x = 0;  // declared first: destroyed last, the tree holds its reference
+    WorkerPair p;
+    p.device.api.value("x", x);
+    p.server.setName("s");
+    p.link.setName("c");
+    p.server.advertise();
+    p.link.advertise();
+    p.link.mountPeers(p.client.object("peers"));
+    tesser::Api& served = p.device.api;
+    std::atomic<bool> workerDone{false};
+    std::atomic<int> answered{0};
+    std::atomic<int> workerBad{0};
+    std::atomic<int> mainBad{0};
+    std::thread worker([&] {
+        for (int i = 0; i < 10; i++) {
+            Result r;
+            p.link.endpoint().request(ip(20), tesser::Op::Get, "/x", std::string_view(), capture(r));
+            p.net.advance(200);  // the worker's work: deliver, tick, answer
+            if (r.calls == 1 && r.status == Status::Ok) {
+                answered++;
+            } else {
+                workerBad++;
+            }
+        }
+        workerDone = true;
+    });
+    // The application's task meanwhile: sets and reads of the served tree,
+    // each set answered by its own get (only this thread writes /x). Bounded
+    // by the worker finishing, and by 5 s should the worker hang.
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    for (int k = 1; !workerDone.load() && std::chrono::steady_clock::now() < deadline; k++) {
+        cases::Resp sr = cases::request(served, tesser::Op::Set, "/x", std::to_string(k).c_str());
+        if (sr.status != Status::Ok) {
+            mainBad++;
+            continue;
+        }
+        cases::Resp gr = cases::get(served, "/x");
+        if (gr.body != std::to_string(k)) mainBad++;
+    }
+    worker.join();
+    CHECK(workerDone.load());
+    CHECK_EQ(answered.load(), 10);  // every request answered, on a clean net
+    CHECK_EQ(workerBad.load(), 0);
+    CHECK_EQ(mainBad.load(), 0);
 }
 
 // One WorkerPair a test: two links and their trees are about 3.6 KB of a test's
