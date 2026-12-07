@@ -240,4 +240,82 @@ TEST(heap_envelopes) {
     });
 }
 
+// File sessions straight to a local file node (docs/DESIGN.md section
+// 10.1.1): an upload and a download of a text file over the line, as a
+// client sends them. The client's envelopes and parsing are exempt; what the
+// device does with each chunk is what the heap limit watches.
+struct FileSessions {
+    cases::Device d;
+    std::string big;
+    std::string got;
+    cases::Lines out;
+    tesser::LineTransport line{d.api, [this](const char* p, size_t n) { out.add(p, n); }};
+    FileSessions() {
+        for (int i = 0; i < 3000; i++) big += char('a' + i % 26);
+        d.api.file("big")
+            .maxSize(100000)
+            .text([this] {
+                    HeapExempt app;  // the application's copy
+                    return big;
+                },
+                [this](std::string_view text, tesser::JsonWriter&) {
+                    HeapExempt app;  // the application's copy
+                    got.assign(text.data(), text.size());
+                    return tesser::Check::ok();
+                });
+    }
+    std::string ask(const std::string& envelope) {
+        bool exempt = tesser::testing::heapExempt();
+        tesser::testing::setHeapExempt(true);
+        out.out.clear();
+        std::string l = envelope + "\n";
+        tesser::testing::setHeapExempt(false);
+        line.feed(l.data(), l.size());
+        tesser::testing::setHeapExempt(true);
+        std::string reply = out.out.size() == 1 ? out.out[0] : "<" + std::to_string(out.out.size()) + " lines>";
+        tesser::testing::setHeapExempt(exempt);
+        return reply;
+    }
+    std::string uploadAll(const char* path, const std::string& data, size_t chunk) {
+        HeapExempt client;
+        std::string r;
+        size_t at = 0;
+        do {
+            size_t n = data.size() - at < chunk ? data.size() - at : chunk;
+            std::string env = "{\"id\":1,\"op\":\"upload\",\"path\":\"" + std::string(path) + "\",\"offset\":" +
+                              std::to_string(at) + ",\"data\":\"" + file_envelope_cases::b64(data.substr(at, n)) + "\"";
+            if (at == 0) env += ",\"size\":" + std::to_string(data.size());
+            r = ask(env + "}");
+            at += n;
+            if (r.find("\"status\":\"ok\"") == std::string::npos) return r;
+        } while (at < data.size());
+        return r;
+    }
+    std::string downloadAll(const char* path, size_t length) {
+        HeapExempt client;
+        std::string received;
+        for (int i = 0; i < 100; i++) {
+            std::string r = ask("{\"id\":1,\"op\":\"download\",\"path\":\"" + std::string(path) + "\",\"offset\":" +
+                                std::to_string(received.size()) + ",\"length\":" + std::to_string(length) + "}");
+            JsonDocument doc;
+            deserializeJson(doc, r);
+            if (doc["status"] != "ok") return r;
+            if (doc["body"]["offset"].as<size_t>() != received.size()) return "bad offset: " + r;
+            std::vector<uint8_t> bytes;
+            if (!tesser::detail::base64Decode(doc["body"]["data"].as<const char*>(), bytes)) return "bad base64: " + r;
+            received.append(bytes.begin(), bytes.end());
+            if (doc["body"]["end"] == true) return received;
+        }
+        return "no end";
+    }
+};
+
+TEST(heap_file_sessions) {
+    sweep<FileSessions>([](FileSessions& f) {
+        bool up = f.uploadAll("/big", f.big, 2880).find("\"status\":\"ok\"") != std::string::npos;
+        bool down = f.downloadAll("/big", 100000) == f.big;
+        return up && f.got == f.big && down;
+    });
+}
+
 }  // namespace heap_cases
