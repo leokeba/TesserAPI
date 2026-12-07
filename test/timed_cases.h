@@ -4,7 +4,11 @@
 // order, several in flight.
 #pragma once
 
+#include <atomic>
+#include <chrono>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "core_cases.h"
@@ -122,6 +126,86 @@ TEST(timed_set_checked_then_scheduled) {
     CHECK(api.hasScheduler());
     api.setScheduler(nullptr);
     CHECK(!api.hasScheduler());
+}
+
+TEST(timed_sets_and_clock_from_two_threads) {
+    // On a device the scheduler is the clock's: a timed set is checked under
+    // the API lock and handed to the scheduler (Handler::timedSet), the
+    // device holds the write, and its clock task applies it later with
+    // applyTimed() while requests go on meanwhile. The suite ran both ends
+    // from one thread (timed_set_checked_then_scheduled above). Here one
+    // thread issues timed sets while another applies what the scheduler
+    // recorded, under ThreadSanitizer: no race on the handover, the tree or
+    // the writes' copies (a TimedWrite is a copy of everything, client
+    // included).
+    //
+    // Lock order: the scheduler runs under the API lock and takes the
+    // scheduler's own mutex; the clock copies the pending writes out under
+    // that mutex and releases it before applyTimed() takes the API lock, so
+    // the mutex is never held while the API lock is taken (the reverse of
+    // the scheduler's order).
+    cases::Device d;
+    tesser::Api& api = d.api;
+    constexpr int kSets = 24;
+    std::vector<int> values(kSets, 0);     // the tree's values, by reference
+    std::vector<std::string> names(kSets); // the API keeps the name's pointer:
+                                           // they must outlive it (node.h)
+    for (int i = 0; i < kSets; i++) {
+        names[i] = "v" + std::to_string(i);
+        api.object("s").value(names[i].c_str(), values[i]);
+    }
+    std::vector<tesser::TimedWrite> pending;
+    std::mutex schedMutex;
+    api.setScheduler([&pending, &schedMutex](tesser::TimedWrite&& w) {
+        std::lock_guard<std::mutex> guard(schedMutex);
+        pending.push_back(std::move(w));
+        return Status::Ok;
+    });
+    std::atomic<bool> issued{false};
+    std::atomic<int> applied{0};
+    std::atomic<int> bad{0};
+    std::atomic<bool> clockTimedOut{false};
+    auto pendingLeft = [&] {  // under the mutex: the scheduler writes it
+        std::lock_guard<std::mutex> guard(schedMutex);
+        return !pending.empty();
+    };
+    std::thread clock([&] {
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while ((!issued.load() || pendingLeft()) && std::chrono::steady_clock::now() < deadline) {
+            std::vector<tesser::TimedWrite> batch;
+            {
+                std::lock_guard<std::mutex> guard(schedMutex);
+                batch.swap(pending);
+            }
+            for (const tesser::TimedWrite& w : batch) {
+                // Outside the mutex: applyTimed() takes the API lock.
+                if (api.applyTimed(w) == Status::Ok) {
+                    applied++;
+                } else {
+                    bad++;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (pendingLeft()) clockTimedOut = true;
+    });
+    for (int i = 0; i < kSets; i++) {
+        std::string path = "/s/v" + std::to_string(i);
+        std::string body = std::to_string(i + 1);
+        Resp r = cases::request(api, Op::Set, path.c_str(), body.c_str(),
+                                at(static_cast<uint64_t>(1000) + static_cast<uint64_t>(i)));
+        if (r.status != Status::Ok) bad++;
+    }
+    issued = true;
+    clock.join();
+    CHECK(!clockTimedOut.load());
+    CHECK_EQ(applied.load(), kSets);  // every write applied, once
+    for (int i = 0; i < kSets; i++) {
+        std::string path = "/s/v" + std::to_string(i);
+        CHECK_EQ(cases::get(api, path.c_str()).body, std::to_string(i + 1));
+    }
+    CHECK_EQ(bad.load(), 0);
+    api.setScheduler(nullptr);
 }
 
 // A timed set is checked on arrival (checkSet): like a plain set it takes
