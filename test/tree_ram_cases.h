@@ -22,6 +22,13 @@ using tesser::testing::heapUsed;
         CHECK_EQ(heapUsed() - before, size_t(want)); \
     } while (0)
 
+// Access levels live in the node itself (docs/DESIGN.md section 13.1): they
+// fit the node's existing padding, so declaring one never grows a node and
+// never costs a metadata block. Node's size is what every node costs; a
+// change to it must re-measure the rows below.
+static_assert(sizeof(tesser::Node) == 40,
+              "Node changed size: re-measure what a node costs (docs/DESIGN.md section 15)");
+
 TEST(tree_ram_value) {
     using namespace tesser;
     Api api;
@@ -29,6 +36,7 @@ TEST(tree_ram_value) {
     int brightness = 128;
     // A value bound to a variable, and what each modifier adds to it.
     PIN_BYTES(48, api.value("v_bare", i));
+    PIN_BYTES(48, api.value("v_access", i).readAccess(Access::Admin).writeAccess(Access::Admin));
     PIN_BYTES(88, api.value("v_watch", i).watch());
     PIN_BYTES(88, api.value("v_validate", i).validate([](int) { return Check::ok(); }));
     // One metadata block holds the validator and the watch hash together.

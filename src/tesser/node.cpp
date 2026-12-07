@@ -266,9 +266,8 @@ void Node::addHint(const char* key, UiHint::Kind kind, const char* str, float nu
 
 void Node::setAccess(Access read, Access write) {
     touch();
-    if (!meta_) meta_ = NodeMeta::grow(nullptr, NodeMeta::Field(0));
-    meta_->read_ = read;
-    meta_->write_ = write;
+    readAccess_ = read;
+    writeAccess_ = write;
 }
 
 void Node::setRange(double min, double max) {

@@ -59,8 +59,6 @@ struct UiHint {
 // through the accessors; nodes edit it.
 class alignas(sizeof(void*)) NodeMeta {
 public:
-    Access readAccess() const { return read_; }
-    Access writeAccess() const { return write_; }
     // Null (0 for the step) when not set.
     const char* doc() const { return pointer(kDoc); }
     const char* label() const { return pointer(kLabel); }
@@ -111,8 +109,6 @@ private:
     static NodeMeta* grow(NodeMeta* old, Field f);
     static void destroy(NodeMeta* m);
 
-    Access read_ = Access::Public;
-    Access write_ = Access::Public;
     uint8_t present_ = 0;  // Field bits
     uint8_t count_ = 0;    // hints
 };
@@ -195,7 +191,8 @@ class Node {
 public:
     // A node without a name is temporary: part of a list element or
     // prototype, or an array element, built for one request.
-    Node(const char* name, NodeType type) : name_(name), type_(type) {
+    Node(const char* name, NodeType type)
+        : name_(name), type_(type), readAccess_(Access::Public), writeAccess_(Access::Public) {
         if (!name) flags_ |= kTemporary;
     }
     virtual ~Node();
@@ -211,9 +208,10 @@ public:
     bool backedUp() const { return !(flags_ & kNoBackup); }
     bool watched() const { return flags_ & kWatch; }
     // Levels this node itself requires (docs/DESIGN.md section 13); a node
-    // also requires its ancestors'.
-    Access readAccess() const { return meta_ ? meta_->readAccess() : Access::Public; }
-    Access writeAccess() const { return meta_ ? meta_->writeAccess() : Access::Public; }
+    // also requires its ancestors'. They live in the node itself, in bits of
+    // its own padding: declaring one costs no allocation.
+    Access readAccess() const { return readAccess_; }
+    Access writeAccess() const { return writeAccess_; }
 
     // Marks this node (for an object: every value below it) as changed, so
     // subscribers get it on the next Api::poll(). Writes through the API do
@@ -265,6 +263,9 @@ protected:
     NodeMeta* meta_ = nullptr;
     NodeType type_;
     uint8_t flags_ = 0;
+    // The access levels: two bits each, in the padding before generation_.
+    Access readAccess_ : 2;
+    Access writeAccess_ : 2;
     std::atomic<uint32_t> generation_{0};
 };
 

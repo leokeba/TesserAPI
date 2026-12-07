@@ -398,7 +398,7 @@ TEST(schema_metadata_any_order) {
     CHECK_EQ(tesser::declarationErrors(), errors + 1);
     CHECK_EQ(w.meta()->hintCount(), size_t(16));
     CHECK_EQ(w.meta()->hint("k15").num, 15.0f);
-    CHECK(w.meta()->writeAccess() == tesser::Access::Admin);  // the header moves with the block
+    CHECK(w.writeAccess() == tesser::Access::Admin);  // the level lives in the node itself
 }
 
 // ---- set ---------------------------------------------------------------

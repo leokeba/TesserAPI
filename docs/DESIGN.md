@@ -955,7 +955,7 @@ api.authenticate([](std::string_view token, const tesser::Client& client) { retu
 - **Reads** (get, subscribe) of a node the client can't read are `unauthorized`. Inside a read of a parent, such nodes are **left out**: of values, of schemas, of `keys` and shapes (naming one is `unauthorized`), of change notifications, and of events. A client never learns what it can't read.
 - **Writes** (set, actions, patches) need the write level of every node they touch; a patch touching one node the client can't write is refused whole, before anything is applied, like any validation error.
 - **Schema:** a node whose own write level isn't `public` says so with `"access": "user"` or `"admin"`, so a user interface can disable what its client can't change. Renderers inherit it down the subtree. Schemas differ by level (hidden nodes), so `schemaHash()`, computed with full access, is the admin's.
-- **Cost:** two bytes in the node's optional metadata, only for nodes that declare a level. Without any, everything is `public` and nothing is filtered.
+- **Cost:** nothing on the heap: the two levels live in the node itself, in bits of its own padding, whether or not a level is declared. Without any, everything is `public` and nothing is filtered.
 
 **A client's level** (`Client::level()`) comes from its transport:
 - A transport that knows levels sets `Client::access`.
