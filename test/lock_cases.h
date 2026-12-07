@@ -216,6 +216,54 @@ TEST(lock_background_work) {
     CHECK(!tesser::background(nullptr));
 }
 
+TEST(lock_background_concurrent) {
+    // The suite drove tesser::background() from a single thread
+    // (lock_background_work above), but a device queues work off the API
+    // lock from several threads at once: two requests deferring slow
+    // actions, a save running while another request polls. The background
+    // task runs those jobs while the API lock is held elsewhere, and the
+    // jobs answer through their Pending. Four threads defer and wait for
+    // their replies while a fifth client reads the tree, under
+    // ThreadSanitizer: no race on the jobs queue, the Pending replies or
+    // the API's nodes; the jobs still run without the API lock.
+    Api api;
+    int x = 1;
+    api.value("x", x);
+    std::atomic<bool> lockFree{true};
+    api.action("slow", [&](tesser::Call& call) {
+        tesser::Pending p = call.defer();
+        CHECK(tesser::background([&api, &lockFree, p]() mutable {
+            if (api.mutex().heldByMe()) lockFree = false;  // the work runs off the lock
+            p.reply(7);
+        }));
+    });
+    constexpr int kThreads = 4;
+    constexpr int kPer = 8;
+    std::atomic<int> bad{0};
+    auto run = [&](int) {
+        tesser::LocalClient c(api);
+        for (int i = 0; i < kPer; i++) {
+            std::string got;
+            c.set("/slow", "null", [&](Status s, JsonVariantConst v) {
+                got = std::string(tesser::toString(s)) + v.as<std::string>();
+            });
+            // Bounded: the reply comes from the background task's Pending.
+            for (int t = 0; t < 500 && got.empty(); t++) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                c.process();
+            }
+            if (got != "ok7") bad++;
+        }
+    };
+    std::vector<std::thread> threads;
+    for (int i = 0; i < kThreads; i++) threads.emplace_back(run, i);
+    CHECK_EQ(cases::get(api, "/x").body, "1");  // the API isn't held for long
+    for (auto& t : threads) t.join();
+    CHECK_EQ(bad.load(), 0);
+    CHECK(lockFree.load());
+    CHECK(!tesser::background(nullptr));
+}
+
 TEST(lock_remote_node_destroyed_during_its_tick) {
     // A remote node destroyed while its endpoint's process() calls it from
     // another task: the destructor waits for the call to end.
