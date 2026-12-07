@@ -1,0 +1,112 @@
+// What one node of the tree costs on the heap, pinned per declaration
+// (docs/DESIGN.md sections 7.1 and 15). Each row is the bytes a declaration
+// adds, measured with the same hook the memory cases use, so a layout change
+// either keeps a number or updates it here in the same commit, with the
+// measurement that motivated it. Host numbers (64-bit); the 32-bit target
+// figures are in DESIGN.md, computed from the same layout.
+#pragma once
+
+#include "check.h"
+#include "core_cases.h"
+#include "tesser/testing/heap_limit.h"
+
+namespace tree_ram_cases {
+
+using tesser::testing::heapUsed;
+
+// Runs `expr` and checks the heap moved exactly `want` bytes.
+#define PIN_BYTES(want, expr)                        \
+    do {                                             \
+        size_t before = heapUsed();                  \
+        expr;                                        \
+        CHECK_EQ(heapUsed() - before, size_t(want)); \
+    } while (0)
+
+TEST(tree_ram_value) {
+    using namespace tesser;
+    Api api;
+    int i = 0;
+    int brightness = 128;
+    // A value bound to a variable, and what each modifier adds to it.
+    PIN_BYTES(48, api.value("v_bare", i));
+    PIN_BYTES(88, api.value("v_watch", i).watch());
+    PIN_BYTES(88, api.value("v_validate", i).validate([](int) { return Check::ok(); }));
+    // One metadata block holds the validator and the watch hash together.
+    PIN_BYTES(88, api.value("v_watch_validate", i).watch().validate([](int) { return Check::ok(); }));
+    PIN_BYTES(88, api.value("v_access_watch", i).readAccess(Access::Admin).writeAccess(Access::Admin).watch());
+    // The annotated value of a typical /sys node, all at once: node, then one
+    // metadata block (doc, label, unit, step, range, two hints, the validator
+    // and the watch hash), nothing else.
+    PIN_BYTES(176, api.value("v_everything", brightness)
+                       .doc("PWM duty")
+                       .label("Brightness")
+                       .unit("%")
+                       .step(5)
+                       .range(0, 255)
+                       .ui("widget", "knob")
+                       .ui("advanced")
+                       .readAccess(Access::Admin)
+                       .writeAccess(Access::Admin)
+                       .persist()
+                       .watch()
+                       .validate([](int v) { return v >= 0 ? Check::ok() : Check::fail(Status::InvalidValue, "neg"); }));
+}
+
+TEST(tree_ram_enum_names) {
+    using namespace tesser;
+    Api api;
+    enum Mode : int { kA, kB, kC };
+    Mode m = kA;
+    static const char* const kNames[] = {"a", "b", "c"};
+    // A braced list is copied (3 pointers here); a static array is kept.
+    // The names themselves are literals either way, in flash.
+    PIN_BYTES(88, api.value("e_braced", m, {"a", "b", "c"}));
+    PIN_BYTES(64, api.value("e_static", m, kNames));
+}
+
+TEST(tree_ram_object) {
+    using namespace tesser;
+    Api api;
+    PIN_BYTES(56, api.object("o_bare"));
+    PIN_BYTES(128, api.object("o_annotated").label("O2").ui("icon", "info").ui("group", "Device").ui("summary", "state"));
+    // An event under an object: the object's own bytes are above.
+    Object& btn = api.object("btn");
+    PIN_BYTES(56, btn.event("pressed"));
+}
+
+TEST(tree_ram_action) {
+    using namespace tesser;
+    Api api;
+    int i = 0;
+    int brightness = 128;
+    // The node holds the callable inline when it fits (8 bytes of captures);
+    // a bigger capture list goes on the heap with it.
+    PIN_BYTES(96, api.action("a_empty", [] {}));
+    PIN_BYTES(96, api.action("a_one", [&i] { i++; }));
+    PIN_BYTES(112, api.action("a_two", [&i, &brightness] { i += brightness; }));
+}
+
+TEST(tree_ram_list_array_file) {
+    using namespace tesser;
+    Api api;
+    std::vector<std::string> items = {"one", "two"};
+    std::vector<int> numbers = {1, 2, 3};
+    // One node whatever the length; elements are built per request.
+    PIN_BYTES(88, api.list("items", items, [](Object& o, std::string& s) { o.value("name", s); }));
+    PIN_BYTES(112, api.list("items2", items, [](Object& o, std::string& s) { o.value("name", s); }).label("Items").doc("A list"));
+    PIN_BYTES(56, api.array("numbers", numbers));
+    PIN_BYTES(88, api.array("numbers2", numbers).range(0, 9).label("Numbers"));
+    PIN_BYTES(112, api.file("blob"));
+    PIN_BYTES(192, api.file("notes")
+                       .text([] { return std::string("x"); },
+                             [](std::string_view t, JsonWriter& w) {
+                                 (void)t;
+                                 w.null();
+                                 return Check::ok();
+                             })
+                       .maxSize(1024)
+                       .contentType("text/plain")
+                       .accept(".txt"));
+}
+
+}  // namespace tree_ram_cases

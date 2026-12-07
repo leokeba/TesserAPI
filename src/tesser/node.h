@@ -54,8 +54,9 @@ struct UiHint {
 
 // Optional per-node metadata, allocated only when a modifier needs it: one
 // block holding just the fields the node has (a 4-byte header, then a slot
-// of pointer size per field, the range's two doubles, the hints), so a label
-// costs 8 bytes on 32-bit targets. Read through the accessors; nodes edit it.
+// of pointer size per field, the validator and watch hash inline, the range's
+// two doubles, the hints), so a label costs 8 bytes on 32-bit targets. Read
+// through the accessors; nodes edit it.
 class alignas(sizeof(void*)) NodeMeta {
 public:
     Access readAccess() const { return read_; }
@@ -84,7 +85,7 @@ private:
         kLabel = 2,
         kUnit = 4,
         kStep = 8,
-        kExtra = 16,
+        kExtra = 16,  // the validator and the watch hash, in the block's own slots
         kRange = 32,
         kHints = 64,  // a slot of 2-bit kinds, then a key and a value per hint
     };
@@ -104,7 +105,7 @@ private:
     Slot* slot(Field f) const { return reinterpret_cast<Slot*>(const_cast<NodeMeta*>(this) + 1) + offset(f); }
     const char* pointer(Field f) const { return present_ & f ? static_cast<const char*>(*slot(f)) : nullptr; }
     double bound(size_t i) const;
-    Extra* extra() const { return present_ & kExtra ? static_cast<Extra*>(*slot(kExtra)) : nullptr; }
+    Extra* extra() const { return present_ & kExtra ? reinterpret_cast<Extra*>(slot(kExtra)) : nullptr; }
     // A copy of `old` (which may be null) with room for `f` (or one more
     // hint); `old` is freed.
     static NodeMeta* grow(NodeMeta* old, Field f);

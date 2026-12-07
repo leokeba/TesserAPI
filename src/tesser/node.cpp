@@ -91,6 +91,7 @@ Node::~Node() { NodeMeta::destroy(meta_); }
 
 size_t NodeMeta::slotsOf(Field f, size_t hints) {
     switch (f) {
+        case kExtra: return (sizeof(Extra) + sizeof(Slot) - 1) / sizeof(Slot);
         case kRange: return (2 * sizeof(double) + sizeof(Slot) - 1) / sizeof(Slot);
         case kHints: return 1 + 2 * hints;
         default: return 1;
@@ -175,7 +176,7 @@ NodeMeta* NodeMeta::grow(NodeMeta* old, Field f) {
 
 void NodeMeta::destroy(NodeMeta* m) {
     if (!m) return;
-    delete m->extra();
+    if (Extra* e = m->extra()) e->~Extra();  // the Extra lives in the block's slots
     ::operator delete(m);
 }
 
@@ -186,9 +187,9 @@ NodeMeta::Slot* Node::metaSlot(NodeMeta::Field f) {
 }
 
 NodeMeta::Extra& Node::editExtra() {
-    NodeMeta::Slot* s = metaSlot(NodeMeta::kExtra);
-    if (!*s) *s = new NodeMeta::Extra();
-    return *static_cast<NodeMeta::Extra*>(*s);
+    // The Extra lives in the metadata block's own slots, zeroed by grow(): a
+    // watched or validated node costs one allocation for both, not two.
+    return *reinterpret_cast<NodeMeta::Extra*>(metaSlot(NodeMeta::kExtra));
 }
 
 void Node::setDoc(const char* text) {

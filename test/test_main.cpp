@@ -31,6 +31,7 @@
 #include "budget_cases.h"
 #include "lock_cases.h"
 #include "heap_cases.h"
+#include "tree_ram_cases.h"
 #include "caps_cases.h"
 #include "remote_unit_cases.h"
 #include "timed_cases.h"
