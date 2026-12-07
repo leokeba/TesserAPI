@@ -264,6 +264,73 @@ TEST(lock_background_concurrent) {
     CHECK(!tesser::background(nullptr));
 }
 
+TEST(lock_queued_replies_from_several_threads) {
+    // Scenario: queued mode is the host's async-httpd-reply pattern: the
+    // handler enqueues the request with its reply detached and returns;
+    // poll() runs it and the reply goes out later, off the API lock — and an
+    // action that defers hands its reply to the background task
+    // (QueuedReply::detach, "the detached reply changes hands"). The suite
+    // ran queued mode from one thread only (queued_reparse_nesting,
+    // deep_reply_too_large). Here four threads enqueue at once — half
+    // deferred actions whose replies change hands to the background task,
+    // half plain queued sets — while every thread polls and processes, under
+    // ThreadSanitizer: no race on the queue, the detached replies or the
+    // handover.
+    Api api;
+    int x = 1;
+    api.value("x", x);
+    api.action("defer", [&](tesser::Call& call) {
+        tesser::Pending p = call.defer();
+        CHECK(tesser::background([p]() mutable { p.reply(7); }));
+    });
+    api.config().queued = true;
+    constexpr int kThreads = 4;
+    constexpr int kPer = 6;
+    std::atomic<int> bad{0};
+    auto run = [&](int) {
+        tesser::LocalClient c(api);
+        // Replies issued and not answered yet. One runs a request another
+        // thread queued and answers it, and the background task answers the
+        // deferred ones, so a reply can land late: its callback keeps the
+        // result alive until it lands (a stack-local would die with the
+        // iteration), and the callback runs on this thread's process().
+        int pending = 0;
+        for (int i = 0; i < kPer; i++) {
+            bool deferred = (i % 2) == 0;
+            auto got = std::make_shared<std::string>();
+            auto done = std::make_shared<std::atomic<bool>>(false);
+            c.set(deferred ? "/defer" : "/x", deferred ? "null" : "2",
+                  [&, got, done](Status s, JsonVariantConst v) {
+                      *got = std::string(tesser::toString(s)) + v.as<std::string>();
+                      done->store(true);
+                      pending--;
+                  });
+            pending++;
+            // Bounded wait: 2 s is far beyond the milliseconds a reply takes;
+            // a wait that runs out fails the case rather than hang it.
+            auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while (!done->load() && std::chrono::steady_clock::now() < deadline) {
+                api.poll(5);
+                c.process();
+            }
+            if (!done->load() || *got != (deferred ? "ok7" : "ok2")) bad++;
+        }
+        // Whatever lands after a deadline: let it out before the client goes,
+        // so it never answers into nothing.
+        for (int t = 0; t < 100 && pending > 0; t++) {
+            api.poll(5);
+            c.process();
+        }
+    };
+    std::vector<std::thread> threads;
+    for (int i = 0; i < kThreads; i++) threads.emplace_back(run, i);
+    for (auto& t : threads) t.join();
+    CHECK_EQ(bad.load(), 0);
+    CHECK_EQ(api.queuedRequests(), 0u);
+    CHECK_EQ(x, 2);
+    CHECK(!tesser::background(nullptr));
+}
+
 TEST(lock_remote_node_destroyed_during_its_tick) {
     // A remote node destroyed while its endpoint's process() calls it from
     // another task: the destructor waits for the call to end.
