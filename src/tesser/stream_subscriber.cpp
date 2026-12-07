@@ -144,20 +144,37 @@ Status StreamSubscriber::open(Request request, Reply& error) {
     if (std::shared_ptr<OpenState> later = reply.later) {
         // A remote node's snapshot: wait for it, as a forwarded get does.
         bool answered = later->done.take(api_.config().deferTimeoutMs);
-        MutexGuard guard(later->mutex);
-        if (!answered && !later->ended) {
-            later->abandoned = true;
+        // The state's mutex is released before dropSubscriber() and the
+        // error's writing: a late answer's end() takes it under the API lock
+        // (and the upstream cache's lock), so holding it while the API lock
+        // is wanted inverts those orders — a potential deadlock, seen by
+        // TSan's lock-order graph in test_stream_remote_open_refused. The
+        // result is read under the mutex, then acted on without it.
+        bool timeout = false;
+        Status st = Status::Internal;
+        std::string body;
+        {
+            MutexGuard guard(later->mutex);
+            if (!answered && !later->ended) {
+                later->abandoned = true;
+                timeout = true;
+            } else {
+                st = later->status;
+                if (st != Status::Ok) body = later->body;
+            }
+        }
+        if (timeout) {
             writeError(error, Status::Timeout, Reason::NoAnswer, request.path, "the remote node didn't answer");
             open_ = false;
             api_.dropSubscriber(this);  // the waiting subscription, answered with nothing
             return Status::Timeout;
         }
-        if (later->status == Status::Ok) return Status::Ok;
-        error.begin(later->status).write(later->body.data(), later->body.size());
+        if (st == Status::Ok) return Status::Ok;
+        error.begin(st).write(body.data(), body.size());
         error.end();
         open_ = false;
         api_.dropSubscriber(this);
-        return later->status;
+        return st;
     }
     if (!reply.ended) writeError(reply, Status::Internal, request.path, "no reply");
     if (reply.status == Status::Ok) return Status::Ok;
