@@ -89,6 +89,40 @@ def udp_advance(ms):
     return b"\x01" + ms.to_bytes(2, "little")
 
 
+# HTTP file-transfer records (test/fuzz/fuzz_http_transfer.cpp): an upload or
+# a download driven as HttpServer drives FileTransfer -- the body announced
+# (Content-Length) and split into the plan's writes (or reads), with the
+# endings a request can meet: finish, cut short, cancel, the client gone, a
+# takeover of the path, the sink failing.
+HT_WRITE, HT_WRITE_ALL, HT_FINISH, HT_CANCEL, HT_VANISH, HT_TAKEOVER, HT_READ, HT_ARM = range(1, 9)
+
+
+def ht_write(n):
+    return bytes([HT_WRITE]) + n.to_bytes(2, "little")
+
+
+def ht_read(cap):
+    return bytes([HT_READ, cap - 1])
+
+
+def ht_arm(when):
+    return bytes([HT_ARM]) + when.to_bytes(2, "little")
+
+
+def ht_plan(steps):
+    # The op bytes alone, or the step's bytes: joined as they are.
+    return b"".join(bytes([s]) if isinstance(s, int) else s for s in steps)
+
+
+def ht_upload(node, level, slash, size, name, body, plan):
+    return (bytes([ord("U"), node, level, slash]) + size.to_bytes(4, "little") +
+            bytes([len(name)]) + name + len(body).to_bytes(2, "little") + body + ht_plan(plan))
+
+
+def ht_download(node, level, slash, name, plan):
+    return bytes([ord("D"), node, level, slash, len(name)]) + name + ht_plan(plan)
+
+
 def main():
     out = pathlib.Path(sys.argv[1])
     sets = {k: set() for k in ("json", "request", "transfer", "http")}
@@ -187,6 +221,47 @@ def main():
                     b""),
     }
     sets["udp"] = udp
+    # HTTP file-transfer records (test/fuzz/fuzz_http_transfer.cpp): the
+    # uploads and downloads below, over the fixture's file nodes.
+    fw = b"\x01\x02\x03\x04\x05\x06\x07\x08"
+    sets["http_transfer"] = {
+        # a whole upload, and one a byte at a time
+        ht_upload(0, 2, 0, 8, b"fw.bin", fw, [HT_WRITE_ALL, HT_FINISH]),
+        ht_upload(0, 2, 0, 4, b"a.bin", b"\xaa\xbb\xcc\xdd", [ht_write(1)] * 4 + [HT_FINISH]),
+        # cut short, more than announced, the client gone mid-body
+        ht_upload(0, 2, 0, 8, b"fw.bin", b"\x01\x01\x01\x01", [HT_WRITE_ALL, HT_FINISH]),
+        ht_upload(0, 2, 0, 4, b"fw.bin", b"\x02" * 8, [HT_WRITE_ALL, HT_FINISH]),
+        ht_upload(0, 2, 0, 64, b"big.bin", bytes(range(64)), [ht_write(32), HT_VANISH]),
+        # a takeover while open (busy), then the rest and the finish; and one
+        # after the transfer ended: the path is free again
+        ht_upload(0, 2, 0, 8, b"fw.bin", fw, [ht_write(4), HT_TAKEOVER, ht_write(4), HT_FINISH]),
+        ht_upload(0, 2, 0, 8, b"fw.bin", fw, [HT_WRITE_ALL, HT_FINISH, HT_TAKEOVER]),
+        # the sink fails: mid-write, and at the finish
+        ht_upload(0, 2, 0, 8, b"fw.bin", fw, [ht_write(4), ht_arm(1), ht_write(4), HT_FINISH]),
+        ht_upload(0, 2, 0, 4, b"fw.bin", b"\x03\x03\x03\x03", [HT_WRITE_ALL, ht_arm(0xFFFF), HT_FINISH]),
+        # refused opens: too small, too large, not admin, a text file
+        ht_upload(0, 2, 0, 2, b"fw.bin", b"\x04", [HT_WRITE_ALL, HT_FINISH]),
+        ht_upload(0, 2, 0, 100, b"fw.bin", b"\x05", [HT_FINISH]),
+        ht_upload(0, 0, 0, 8, b"fw.bin", fw, [HT_WRITE_ALL]),
+        ht_upload(2, 2, 0, 4, b"c.txt", b"{}", [HT_WRITE_ALL, HT_FINISH]),
+        # an upload that ends, then its image downloaded in pieces; one gone
+        # away mid-way; one taken over
+        ht_upload(0, 2, 0, 8, b"fw.bin", fw, [HT_WRITE_ALL, HT_FINISH]),
+        ht_download(1, 0, 0, b"", [ht_read(3), ht_read(3), ht_read(3), ht_read(255), ht_read(5)]),
+        ht_upload(0, 2, 0, 8, b"fw.bin", fw, [HT_WRITE_ALL, HT_FINISH]),
+        ht_download(1, 0, 0, b"", [ht_read(4), HT_VANISH]),
+        ht_upload(0, 2, 0, 8, b"fw.bin", fw, [HT_WRITE_ALL, HT_FINISH]),
+        ht_download(1, 0, 0, b"x", [ht_read(2), HT_TAKEOVER, ht_read(200)]),
+        # a trailing slash is the same path; a plan-less record leaves the
+        # transfer open until the record ends
+        ht_upload(0, 1, 1, 8, b"s.bin", fw, [ht_write(4)]),
+        ht_upload(0, 2, 0, 8, b"fw.bin", b"", []),
+        # calls after the transfer ended, a record kind unknown, and a record
+        # cut off mid-way (the input ends where the client did)
+        ht_upload(0, 2, 0, 2, b"fw.bin", b"", [ht_write(2), HT_FINISH, HT_CANCEL]),
+        b"\x58" + b"noise",
+        ht_upload(0, 2, 0, 8, b"fw.bin", fw, [HT_WRITE_ALL])[:12],
+    }
     for kind, seeds in sets.items():
         d = out / kind
         d.mkdir(parents=True, exist_ok=True)
