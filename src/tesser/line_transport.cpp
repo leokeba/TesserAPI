@@ -44,20 +44,23 @@ bool growLine(std::string& s) {
     return true;
 }
 
-}  // namespace
-
-// The id at the start of the line, if it is still there.
-EnvelopeId LineTransport::keptId() const {
+// The id at the start of a line, if it is still there.
+EnvelopeId lineId(std::string_view line) {
     EnvelopeId id;
-    size_t brace = line_.find('{');
+    size_t brace = line.find('{');
     std::string_view raw;
-    if (brace != std::string::npos && jsonMember(std::string_view(line_).substr(brace), "id", raw) &&
+    if (brace != std::string_view::npos && jsonMember(line.substr(brace), "id", raw) &&
         raw.size() <= EnvelopeId::kMax) {
         memcpy(id.json, raw.data(), raw.size());
         id.length = raw.size();
     }
     return id;
 }
+
+}  // namespace
+
+// The id at the start of the line, if it is still there.
+EnvelopeId LineTransport::keptId() const { return lineId(line_); }
 
 void LineTransport::lineDamaged() { damaged_ = true; }
 
@@ -217,12 +220,34 @@ bool LineTransport::send(const std::string& message, bool mayDrop) {
         }
         // A notification that would take more than 2 KB waiting is dropped
         // (its subscriber is told "overflow" next), unless it would wait
-        // alone; a deferred reply always waits.
-        if (mayDrop && ((!waiting_.empty() && waiting_.size() + message.size() > 2048) ||
-                        !growFor(waiting_, waiting_.size() + message.size() + 1)))
+        // alone. A deferred reply waits too, but the heap says how much of
+        // it: waiting_ is never grown unchecked (the 2026-12-08 soak
+        // aborted there, report §3).
+        if (mayDrop && !waiting_.empty() && waiting_.size() + message.size() > 2048)
             return false;
-        waiting_ += message;
-        waiting_ += '\n';
+        if (growFor(waiting_, waiting_.size() + message.size() + 1)) {
+            waiting_ += message;
+            waiting_ += '\n';
+        } else if (mayDrop) {
+            return false;
+        } else {
+            // The heap can't hold the deferred reply: the client's call ends
+            // busy (low_memory) under its id, as the line's own refusals do
+            // (feed()'s damaged and discarding paths). Built under this lock
+            // -- outputMutex_ is not recursive -- so the reply's end appends
+            // to waiting_ itself, not through send(). If even the refusal
+            // won't fit, it is dropped and counted with the line's other
+            // drops.
+            EnvelopeReply refusal(lineId(message), 0, [this](const std::string& m) {
+                if (growFor(waiting_, waiting_.size() + m.size() + 1)) {
+                    waiting_ += m;
+                    waiting_ += '\n';
+                } else {
+                    overflows_++;
+                }
+            });
+            writeError(refusal, Status::Busy, Reason::LowMemory, std::string_view(), "not enough memory for the reply");
+        }
         wake = !streaming_;  // else the reply's end writes it
     }
     if (wake && wake_) wake_();

@@ -13,6 +13,7 @@
 
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "relay_cases.h"
 #include "remote_cases.h"
@@ -26,6 +27,7 @@
 
 namespace heap_cases {
 
+using datagram_cases::addr;
 using tesser::Status;
 using tesser::testing::HeapExempt;
 using tesser::testing::HeapLimit;
@@ -316,6 +318,121 @@ TEST(heap_file_sessions) {
         bool down = f.downloadAll("/big", 100000) == f.big;
         return up && f.got == f.big && down;
     });
+}
+
+// The gateway's abort (2026-12-08 fragmentation soak, report §3): a relayed
+// peer reply arrived while the line streamed another reply, and waited in
+// LineTransport::waiting_ with plain string growth — "a deferred reply
+// always waits" (line_transport.cpp's send()) — so it never went through
+// the growFor() check notifications get, and operator new(12739) aborted
+// the process. The line must check the room for what it waits: without it,
+// the client's call ends busy (low_memory) under its id, or the reply is
+// dropped and counted — never an abort.
+//
+// A gateway rig whose line delivers the device's held-back answer from
+// within its own output, as the answer — arriving on the link's task — does
+// on target while the line streams a reply. The device itself answered
+// before the stream (its api lock, as on target, is the device's own and
+// not held by the gateway's line).
+struct Deferred : remote_cases::Rig {
+    std::string devSmall = std::string(2000, 's');   // the device's small value, relayed
+    std::string devBig = std::string(8000, 'x');     // the device's large value, relayed
+    std::string streamBig = std::string(3000, 'y');  // the gateway's value, streamed
+    cases::Lines out;
+    tesser::LineTransport wire;
+    std::vector<std::string> held;  // the device's answers, held back for the stream
+    bool pump = false;
+    Deferred()
+        : wire(gateway, [this](const char* d, size_t n) {
+              out.add(d, n);
+              if (pump && !held.empty()) {
+                  for (const auto& h : held) gatewayEnd.receive(addr(2), h.data(), h.size(), true);
+                  held.clear();
+                  gatewayEnd.process();
+              }
+          }) {
+        device.api.value("small", devSmall);
+        device.api.value("big", devBig);
+        gateway.value("stream", streamBig);
+        device.api.config().maxResponse = 12288;
+        gateway.config().maxResponse = 12288;
+    }
+    void feed(const std::string& envelope) {  // the client's own memory is exempt
+        HeapExempt client;
+        std::string l = envelope + "\n";
+        wire.feed(l.data(), l.size());
+    }
+    // A request is forwarded to the device and answered; its reply waits in
+    // the link, held back for the stream.
+    void askAndHold(const std::string& envelope) {
+        feed(envelope);
+        while (!net.frames.empty()) {  // the forwarded request goes to the device
+            auto f = net.frames.front();
+            net.frames.pop_front();
+            deviceEnd.receive(f.from, f.text.data(), f.text.size(), f.delivery == tesser::Delivery::Reliable);
+        }
+        deviceEnd.process();  // the device answers
+        while (!net.frames.empty()) {
+            auto f = net.frames.front();
+            net.frames.pop_front();
+            HeapExempt link;  // the link's buffer, as Net's are
+            held.push_back(f.text);
+        }
+    }
+};
+
+// Scenario: a client asks the gateway's line for two remote values (the
+// gateway forwards them to the device; their replies wait); while the line
+// streams a local reply, the device's answers are relayed in, and the
+// deferred replies wait in the line's buffer. With a heap holding the
+// relayed replies but not the line's copy of the large one, the large
+// call must end busy (low_memory) and the process must go on.
+TEST(heap_deferred_reply_needs_room) {
+    // The mechanism, before the heap limit: the relays wait in the line's
+    // buffer while the reply streams, and go out after it — had they been
+    // written straight out (the line idle), they would land inside the
+    // streamed reply instead.
+    Deferred d;
+    d.askAndHold("{\"id\":1,\"op\":\"get\",\"path\":\"/kitchen/small\"}");
+    d.askAndHold("{\"id\":2,\"op\":\"get\",\"path\":\"/kitchen/big\"}");
+    d.pump = true;
+    d.feed("{\"id\":3,\"op\":\"get\",\"path\":\"/stream\"}");
+    d.pump = false;
+    CHECK_EQ(d.out.out.size(), 3u);
+    if (d.out.out.size() == 3) {
+        CHECK_EQ(d.out.out[0].substr(0, 25), "{\"id\":3,\"status\":\"ok\",\"bo");
+        CHECK_EQ(d.out.out[1].substr(0, 25), "{\"id\":1,\"status\":\"ok\",\"bo");
+        CHECK_EQ(d.out.out[2].substr(0, 25), "{\"id\":2,\"status\":\"ok\",\"bo");
+        CHECK_EQ(d.out.out[0].size(), 3032u);  // {"id":3,...,"body":"<3000>"}
+        CHECK_EQ(d.out.out[1].size(), 2032u);  // {"id":1,...,"body":"<2000>"}
+        CHECK_EQ(d.out.out[2].size(), 8032u);  // {"id":2,...,"body":"<8000>"}
+    }
+
+    // The heap, then: the small relay queues, and the heap holds the large
+    // relayed reply but not the line's copy of it. The large call ends busy
+    // (low_memory) under its id; the small one and the stream go through.
+    // (Floor's probe is the free heap the library sees. The host has no
+    // heap limit here, so before the fix the unguarded waiting_ append
+    // takes the reply and the case fails on the checks below — on target
+    // the same append aborted the process, report §3.)
+    Deferred m;
+    {
+        memory_cases::Floor floor(2048, 19000);
+        m.askAndHold("{\"id\":1,\"op\":\"get\",\"path\":\"/kitchen/small\"}");
+        m.askAndHold("{\"id\":2,\"op\":\"get\",\"path\":\"/kitchen/big\"}");
+        m.pump = true;
+        m.feed("{\"id\":3,\"op\":\"get\",\"path\":\"/stream\"}");
+        m.pump = false;
+        CHECK_EQ(m.out.out.size(), 3u);
+        if (m.out.out.size() == 3) {
+            CHECK_EQ(m.out.out[0].substr(0, 25), "{\"id\":3,\"status\":\"ok\",\"bo");
+            CHECK_EQ(m.out.out[1].substr(0, 25), "{\"id\":1,\"status\":\"ok\",\"bo");
+            CHECK(m.out.out[2].find("\"status\":\"busy\"") != std::string::npos);
+            CHECK(m.out.out[2].find("\"reason\":\"low_memory\"") != std::string::npos);
+            CHECK(m.out.out[2].find("not enough memory for the reply") != std::string::npos);
+            CHECK(m.out.out[2].find('x') == std::string::npos);  // not the relayed value
+        }
+    }
 }
 
 }  // namespace heap_cases

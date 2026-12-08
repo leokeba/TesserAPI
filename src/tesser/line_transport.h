@@ -83,7 +83,9 @@ private:
     Access level() const;
     Client client() const;  // for the token check
     // A whole message (a notification, `mayDrop`, or a deferred reply):
-    // waits in `waiting_` while a reply streams. False if dropped.
+    // waits in `waiting_` while a reply streams, if the heap can hold it. A
+    // notification that can't is dropped (false); a deferred reply that can't
+    // ends its call busy (low_memory) under its id.
     bool send(const std::string& message, bool mayDrop);
     bool sendPiece(const char* data, size_t len, bool first, bool final);
 
