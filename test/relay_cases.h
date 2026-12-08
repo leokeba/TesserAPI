@@ -1070,6 +1070,53 @@ TEST(relay_owned_reply_relays_a_large_body) {
     CHECK_EQ(gateway.pending(), 0);
 }
 
+// A queued line (queueOutput(), as Bluetooth's) is written by its own task
+// only, with flush(): a relayed reply on a free line waits for it like any
+// whole message, rather than being written in the task that relays it, where
+// it could block under the API lock or interleave with a flush() writing
+// outside the line's lock.
+TEST(relay_owned_reply_waits_for_a_queued_line) {
+    cases::Device device;
+    datagram_cases::Net net;
+    tesser::Api gateway;
+    tesser::DatagramEndpoint deviceEnd(&device.api, tesser::TransportKind::NowTP, net.sender(addr(2)), net.clockFn());
+    tesser::DatagramEndpoint gatewayEnd(&gateway, tesser::TransportKind::NowTP, net.sender(addr(1)), net.clockFn());
+    gateway.remote("kitchen", gatewayEnd, addr(2));
+    cases::Lines lines;
+    tesser::LineTransport line(gateway, [&lines](const char* d, size_t n) { lines.add(d, n); });
+    int woken = 0;
+    line.queueOutput([&woken] { woken++; });
+    net.nodes = {{addr(1), &gatewayEnd}, {addr(2), &deviceEnd}};
+    std::string small(500, 's');
+    device.api.value("small", small);
+    std::string direct = cases::get(device.api, "/small").body;
+    auto deliver = [&] {
+        while (!net.frames.empty()) {
+            auto f = net.frames.front();
+            net.frames.pop_front();
+            for (auto& n : net.nodes) {
+                if (n.first == f.to) {
+                    n.second->receive(f.from, f.text.data(), f.text.size(), f.delivery == tesser::Delivery::Reliable);
+                }
+            }
+        }
+    };
+    lines.out.clear();
+    std::string req = "{\"id\":4,\"op\":\"get\",\"path\":\"/kitchen/small\"}\n";
+    line.feed(req.data(), req.size());  // forwarded to the device
+    deliver();
+    deviceEnd.process();  // the device answers
+    deliver();
+    gatewayEnd.process();  // the gateway relays it: queued, not written here
+    CHECK(lines.out.empty());
+    CHECK(woken > 0);
+    line.flush();  // the line's own task writes it
+    CHECK_EQ(lines.out.size(), 1u);
+    if (!lines.out.empty()) {
+        CHECK_EQ(lines.out[0], "{\"id\":4,\"status\":\"ok\",\"body\":" + direct + "}");
+    }
+}
+
 // The line busy when a relayed reply ends: a streamed reply is in progress
 // (LineTransport::streaming_) when the gateway relays a peer's "ok" body. The
 // owned body waits in the line's queue as it is -- moved, not copied -- and goes

@@ -241,15 +241,18 @@ bool LineTransport::sendParts(std::string_view head, OwnedBody& body) {
     bool wake = false;
     {
         MutexGuard guard(outputMutex_);
-        if (!streaming_ && pending_.empty()) {
-            // The line is free: the three parts go straight out, the body
-            // from the received buffer, no copy (docs/DESIGN.md section 15).
+        if (!streaming_ && pending_.empty() && !wake_) {
+            // The line is free and written in the caller's task: the three
+            // parts go straight out, the body from the received buffer, no
+            // copy (docs/DESIGN.md section 15). A queued line (queueOutput(),
+            // Bluetooth) is written by its own task only, so the buffer waits
+            // for its flush() as below, as send() does.
             output_(head.data(), head.size());
             output_(body.body().data(), body.body().size());
             output_("}\n", 2);
             return true;
         }
-        // The line is busy: the buffer waits as it is -- moved, not copied --
+        // The line is busy or queued: the buffer waits as it is -- moved, not copied --
         // if the heap can hold it; a buffer it can't ends the call busy
         // (low_memory) under its id, never an abort (the 2026-12-08 soak,
         // report §3). Built under this lock -- outputMutex_ is not recursive
