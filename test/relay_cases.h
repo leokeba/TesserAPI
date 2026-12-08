@@ -833,15 +833,18 @@ TEST(relay_stray_chunk_after_idle_takeover) {
     Rig& r = *t.rig;
     tesser::Client admin;
     admin.authenticated = true;
-    r.gateway.config().transferIdleMs = 1;
-    r.device.api.config().transferIdleMs = 1;
+    // Wide enough that no step below is idle when a thread wakes late (1 ms
+    // failed about once in 500 runs, on whichever write came after a slow
+    // wake-up), short enough to wait out.
+    r.gateway.config().transferIdleMs = 50;
+    r.device.api.config().transferIdleMs = 50;
     FileTransfer f(r.gateway, FileTransfer::Remotes::Wait);
     tesser::StringReply reply;
     CHECK(f.openUpload("/dev/big", admin, 3000, reply) == FileTransfer::Open::Ok);
     CHECK(f.write(reinterpret_cast<const uint8_t*>(r.big.data()), 1500, reply));
     // Let the relay go idle past the window: a transfer to the same node takes it over.
     uint32_t t0 = tesser::millis32();
-    while (tesser::millis32() - t0 < 10) {
+    while (tesser::millis32() - t0 < 100) {
     }
     FileTransfer g(r.gateway, FileTransfer::Remotes::Wait);
     tesser::StringReply reply2;
