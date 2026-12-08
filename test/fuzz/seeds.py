@@ -145,6 +145,13 @@ def main():
                               type=2),
                     udp_dgram(1, b"", type=2, flags=1),
                     udp_dgram(2, b"", type=2, flags=2)),
+        # an advertisement, then a request to the mounted peer's path: it goes
+        # out as a call to the peer, and the peer's answer comes back
+        udp_records(udp_dgram(0, b'{"name":"peer","schema":"deadbeef","id":"aabbccddeeff","v":1,"max":16384}',
+                              type=2),
+                    b"\x02",
+                    udp_dgram(1, '{"id":4,"op":"get","path":"/peer"}'.encode(), flags=1),
+                    udp_advance(100), b"\x02"),
         # the side channel: a datagram, one from this session's nonce (looped
         # back, dropped), one too short to carry a header
         udp_records(udp_side(1, b"\x01\x02\x03\x04"),

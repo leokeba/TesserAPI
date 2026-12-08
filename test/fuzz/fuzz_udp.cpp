@@ -115,7 +115,15 @@ struct Session {
             sideHeard++;
             sideRxUs = rxUs;
         });
+        link->setName("fuzz");
+        const uint8_t mac[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0x42};
+        link->setDeviceId(mac);
         link->start(kLinkNonce);
+        // Advertising, and mounting what announces itself: the calls and
+        // forwarding a mounted peer's paths reach, and the discovery the
+        // input's advertisements drive.
+        link->advertise();
+        link->mountPeers(api);
     }
 
     // A datagram from `from`, the arrival time the adapter reads off the µs
