@@ -337,7 +337,10 @@ void UpstreamCache::refreshMirror(RemoteContext node, const RemoteRoute& cur, ui
     // heap 2 KB below its floor (DEVKIT-V3 mirroring DEVKIT-R1).
     bool sent = cur.endpoint->requestRaw(
         cur.peer, Op::Subscribe, node.remotePath(), JsonVariantConst(),
-        [node](std::string_view text) {
+        [node](OwnedBody body) {
+            // The reply's body, a view into the received buffer (valid for
+            // this call; parsed synchronously below).
+            std::string_view text = body.body();
             UpstreamCache& c = node.upstream();
             c.subscribing_ = false;
             // A document takes up to about three times its text in small

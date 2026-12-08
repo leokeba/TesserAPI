@@ -524,20 +524,19 @@ void RemoteNode::forward(Api& api, const Request& request, std::string_view rest
         detail::writeMapped(*to, s, body, localBase, remoteBase);
         call->finish();
     };
-    // An "ok" body goes on as the remote wrote it: parsed and rewritten, a
-    // large one would be on the heap twice.
-    auto raw = [call, okPath](std::string_view json) {
+    // An "ok" body goes on as the remote wrote it: the received buffer is
+    // handed over, not copied, and the reply ends with it in parts (docs/
+    // DESIGN.md section 15). Parsed and rewritten, a large one would be on
+    // the heap twice.
+    auto raw = [call, okPath](OwnedBody body) {
         Reply* to = call->take();
         if (!to) return;
-        Sink& out = to->begin(Status::Ok);
-        if (!out.write(json.data(), json.size()) && to->rollback()) {
+        if (!to->endOwned(body)) {
             if (to->outOfMemory()) {
                 writeError(*to, Status::Busy, Reason::LowMemory, okPath, "not enough memory for the response");
             } else {
                 writeError(*to, Status::TooLarge, okPath, "response too large");
             }
-        } else {
-            to->end();
         }
         call->finish();
     };

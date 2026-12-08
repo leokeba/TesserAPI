@@ -370,6 +370,8 @@ void EnvelopeReply::sendOwned(SendOwned send, size_t slack) {
     slack_ = slack;
 }
 
+void EnvelopeReply::parts(Parts send) { parts_ = std::move(send); }
+
 void EnvelopeReply::stream(Fragment fragment, size_t chunk, size_t window) {
     fragment_ = std::move(fragment);
     chunk_ = chunk ? chunk : 1;
@@ -462,6 +464,38 @@ void EnvelopeReply::end() {
     buf_.shrink_to_fit();
 }
 
+bool EnvelopeReply::endOwned(OwnedBody& body) {
+    if (parts_) {
+        // The heap can hold the body it relays: the received buffer's bytes,
+        // re-reserved now that the message's own reservation went with the
+        // message, as one contiguous block with headroom -- the largest-block
+        // term growFor() used when the body was copied. A heap that can't hold
+        // it refuses here (low_memory) rather than risk the abort the soak saw
+        // (report §3); the caller then answers busy, "not enough memory for the
+        // response". The reservation is only a check: it is released at once.
+        size_t bytes = body.body().size();
+        Reservation room = memoryBudget().reserve(bytes + 1024, 0, true, true, mallocPool(bytes + 1024));
+        if (!room) {
+            lowMemory_ = true;
+            return false;
+        }
+        // A line: the head (from the id, as begin() builds it), the body
+        // taken from the buffer, and the "}" go as separate parts, unjoined,
+        // so the body is not copied (docs/DESIGN.md section 15). The raw path
+        // only ever carries an "ok".
+        std::string head;
+        head += '{';
+        if (id_.length) {
+            head += "\"id\":";
+            head.append(id_.json, id_.length);
+            head += ',';
+        }
+        head += "\"status\":\"ok\",\"body\":";
+        return parts_(head, body);
+    }
+    return Reply::endOwned(body);
+}
+
 bool EnvelopeReply::rollback() {
     if (flushed_) return false;
     buf_.clear();
@@ -475,6 +509,7 @@ Reply* EnvelopeReply::detach() {
     auto* r = new EnvelopeReply(id_, limit_, send_);
     r->owned_ = owned_;
     r->slack_ = slack_;
+    r->parts_ = parts_;  // the line's parts path survives the detach
     r->detached_ = true;
     return r;
 }

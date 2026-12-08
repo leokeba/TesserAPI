@@ -174,8 +174,9 @@ public:
     bool broadcast(const PeerAddress& to, std::string_view path, Op op, std::string_view bodyJson,
                    BroadcastHandler onReply, uint32_t windowMs, const void* owner);
     // An "ok" reply to a requestRaw() call: false if it isn't one, for
-    // handle() to parse it.
-    bool takeRaw(const PeerAddress& from, std::string_view text);
+    // handle() to parse it. Takes the message so a raw call's received buffer
+    // can be handed over instead of copied (docs/DESIGN.md section 15).
+    bool takeRaw(const PeerAddress& from, Incoming& msg);
     void handleResponse(JsonObjectConst envelope, const PeerAddress& from);
 
     void cancel(const void* owner);

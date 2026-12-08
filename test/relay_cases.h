@@ -1013,4 +1013,172 @@ TEST(relay_envelopes_on_the_wire) {
     CHECK_EQ(sent.at(2), "\"op\":\"download@user\",\"path\":\"/big\",\"length\":1,\"v\":2}");
 }
 
+// A gateway relays a large "ok" body from a peer over a line. The received
+// buffer is handed over, not copied (docs/DESIGN.md section 15), so the heap
+// only needs one block for the body itself: with a 40 KB largest free block
+// the 30 KB body goes out whole, byte for byte. The old path copied the body
+// into the reply's buffer and then into the line's wait queue, needing about
+// twice it -- here ~61 KB -- and answered busy (low_memory); on target the
+// unchecked append aborted the process (gateway-fragmentation-soak report
+// section 3). Fails before the owned relay (busy/low_memory), passes after.
+TEST(relay_owned_reply_relays_a_large_body) {
+    // A rig of its own: the gateway's incoming queue must hold the whole 30 KB
+    // answer (the default per-peer 16 KB would refuse it queue_full before the
+    // relay ever sees it), so its Options are raised.
+    cases::Device device;
+    datagram_cases::Net net;
+    tesser::Api gateway;
+    tesser::DatagramEndpoint::Options gopts;
+    gopts.queueBytes = 65536;
+    gopts.queueBytesPerPeer = 65536;
+    tesser::DatagramEndpoint deviceEnd(&device.api, tesser::TransportKind::NowTP, net.sender(addr(2)), net.clockFn());
+    tesser::DatagramEndpoint gatewayEnd(&gateway, tesser::TransportKind::NowTP, net.sender(addr(1)), net.clockFn(),
+                                        gopts);
+    gateway.remote("kitchen", gatewayEnd, addr(2));  // mounts the device at /kitchen
+    cases::Lines lines;
+    tesser::LineTransport line(gateway, [&lines](const char* d, size_t n) { lines.add(d, n); });
+    net.nodes = {{addr(1), &gatewayEnd}, {addr(2), &deviceEnd}};
+
+    device.api.config().maxResponse = 65536;  // the body is over the 8 KB default
+    gateway.config().maxResponse = 65536;
+    std::string big(30000, 'x');
+    device.api.value("big", big);
+    std::string direct = cases::get(device.api, "/big").body;
+    auto deliver = [&] {
+        while (!net.frames.empty()) {
+            auto f = net.frames.front();
+            net.frames.pop_front();
+            for (auto& n : net.nodes) {
+                if (n.first == f.to) {
+                    n.second->receive(f.from, f.text.data(), f.text.size(), f.delivery == tesser::Delivery::Reliable);
+                }
+            }
+        }
+    };
+    lines.out.clear();
+    std::string req = "{\"id\":7,\"op\":\"get\",\"path\":\"/kitchen/big\"}\n";
+    line.feed(req.data(), req.size());  // forwarded to the device
+    deliver();
+    deviceEnd.process();  // the device answers with the 30 KB body
+    memory_cases::Heap heap(40000);  // a 40 KB largest free block, as the card's
+    deliver();
+    gatewayEnd.process();  // the gateway relays it
+    CHECK_EQ(lines.out.size(), 1u);
+    if (!lines.out.empty()) {
+        CHECK_EQ(lines.out[0], "{\"id\":7,\"status\":\"ok\",\"body\":" + direct + "}");
+    }
+    CHECK_EQ(gateway.pending(), 0);
+}
+
+// The line busy when a relayed reply ends: a streamed reply is in progress
+// (LineTransport::streaming_) when the gateway relays a peer's "ok" body. The
+// owned body waits in the line's queue as it is -- moved, not copied -- and goes
+// out whole and in order after the stream, with no allocation the size of the
+// body (counted with the heap hooks, as the memory cases do). The old path
+// copied the body into the reply's buffer and then into the line's wait queue --
+// an allocation the size of the body here; the owned relay moves it. The case
+// fails on a build that copies the owned buffer into the queue, and passes on
+// the fixed one.
+namespace {
+
+struct BusyLineRig {
+    cases::Device device;
+    std::string devSmall = std::string(2000, 's');
+    std::string devBig = std::string(8000, 'x');
+    std::string streamBig = std::string(3000, 'y');
+    datagram_cases::Net net;
+    tesser::Api gateway;
+    tesser::DatagramEndpoint deviceEnd;
+    tesser::DatagramEndpoint gatewayEnd;
+    cases::Lines lines;
+    tesser::LineTransport wire;
+    std::vector<std::string> held;  // the device's answers, held back for the stream
+    bool pump = false;
+    bool relaySeen = false;
+    size_t relayGrowth = 0;  // what operator new held at the relay's peak
+
+    BusyLineRig()
+        : deviceEnd(&device.api, tesser::TransportKind::NowTP, net.sender(addr(2)), net.clockFn()),
+          gatewayEnd(&gateway, tesser::TransportKind::NowTP, net.sender(addr(1)), net.clockFn()),
+          wire(gateway, [this](const char* d, size_t n) {
+              lines.add(d, n);
+              if (pump && !held.empty()) {
+                  // The link hands each answer over as its own buffer, as
+                  // receiveOwned() does on target: malloc'd, so the heap hooks
+                  // count the relay, not the hand-over.
+                  for (const std::string& h : held) {
+                      char* buf = static_cast<char*>(malloc(h.size()));
+                      memcpy(buf, h.data(), h.size());
+                      gatewayEnd.receiveOwned(addr(2), buf, h.size(), true);
+                  }
+                  held.clear();
+                  // What the relay holds, at its peak: nothing the size of a body.
+                  size_t base = tesser::testing::heapUsed();
+                  tesser::testing::resetHeapPeak();
+                  gatewayEnd.process();
+                  relayGrowth = tesser::testing::heapPeak() - base;
+                  relaySeen = true;
+              }
+          }) {
+        device.api.value("small", devSmall);
+        device.api.value("big", devBig);
+        gateway.value("stream", streamBig);
+        device.api.config().maxResponse = 12288;
+        gateway.config().maxResponse = 12288;
+        gateway.remote("kitchen", gatewayEnd, addr(2));
+        net.nodes = {{addr(1), &gatewayEnd}, {addr(2), &deviceEnd}};
+    }
+
+    void feed(const std::string& envelope) {
+        std::string l = envelope + "\n";
+        wire.feed(l.data(), l.size());
+    }
+
+    // A request is forwarded to the device and answered; its reply is held
+    // back, to be relayed while the line streams.
+    void askAndHold(const std::string& envelope) {
+        feed(envelope);
+        while (!net.frames.empty()) {  // the forwarded request goes to the device
+            auto f = net.frames.front();
+            net.frames.pop_front();
+            deviceEnd.receive(f.from, f.text.data(), f.text.size(), f.delivery == tesser::Delivery::Reliable);
+        }
+        deviceEnd.process();  // the device answers
+        while (!net.frames.empty()) {
+            auto f = net.frames.front();
+            net.frames.pop_front();
+            held.push_back(f.text);
+        }
+    }
+};
+
+}  // namespace
+
+TEST(relay_owned_reply_busy_line_waits_without_copying) {
+    BusyLineRig b;
+    std::string smallBody = cases::get(b.device.api, "/small").body;
+    std::string bigBody = cases::get(b.device.api, "/big").body;
+    std::string streamBody = cases::get(b.gateway, "/stream").body;
+
+    b.askAndHold("{\"id\":1,\"op\":\"get\",\"path\":\"/kitchen/small\"}");
+    b.askAndHold("{\"id\":2,\"op\":\"get\",\"path\":\"/kitchen/big\"}");
+    b.pump = true;
+    b.feed("{\"id\":3,\"op\":\"get\",\"path\":\"/stream\"}");
+    b.pump = false;
+
+    // The relay went through, and held nothing the size of the 8 KB body: the
+    // owned buffer waited in the line's queue as it is, moved not copied.
+    CHECK(b.relaySeen);
+    CHECK(b.relayGrowth < size_t(4000));  // the 8 KB body waits un-copied: ~200 B held
+
+    // The stream went out first; the two relayed replies followed, whole and in
+    // order -- not interleaved into the stream.
+    CHECK_EQ(b.lines.out.size(), 3u);
+    if (b.lines.out.size() == 3) {
+        CHECK_EQ(b.lines.out[0], "{\"id\":3,\"status\":\"ok\",\"body\":" + streamBody + "}");
+        CHECK_EQ(b.lines.out[1], "{\"id\":1,\"status\":\"ok\",\"body\":" + smallBody + "}");
+        CHECK_EQ(b.lines.out[2], "{\"id\":2,\"status\":\"ok\",\"body\":" + bigBody + "}");
+    }
+}
+
 }  // namespace relay_cases

@@ -247,7 +247,9 @@ private:
             return step->file->build(*step, id, out);
         }
         void operator()(Status s, JsonVariantConst body) const { step->file->replied(step, s, body); }
-        void operator()(std::string_view body) const { step->file->repliedRaw(step, body); }
+        // The raw "ok" reply: the body is a view into the received buffer,
+        // which lives for this call (repliedRaw parses it synchronously).
+        void operator()(OwnedBody body) const { step->file->repliedRaw(step, body.body()); }
     };
 
     std::shared_ptr<Step> newStep(Stage stage) {

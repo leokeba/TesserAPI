@@ -10,6 +10,7 @@
 
 #include <ArduinoJson.h>
 
+#include "tesser/bytes.h"
 #include "tesser/sink.h"
 #include "tesser/status.h"
 
@@ -193,6 +194,19 @@ public:
     virtual ~Reply() = default;
     virtual Sink& begin(Status status) = 0;
     virtual void end() = 0;
+    // Ends the reply with a body the reply takes over instead of copying
+    // (docs/DESIGN.md section 15): the envelope's head, the owned body, and
+    // the closing "}" go as separate parts, unjoined. The default writes the
+    // body to the sink and ends, as begin()/write()/end() do; a transport
+    // that can send from the buffer as it is overrides it. False when the
+    // body did not fit and the reply was rolled back -- the core then answers
+    // an error under the call's id.
+    virtual bool endOwned(OwnedBody& body) {
+        Sink& out = begin(Status::Ok);
+        if (!out.write(body.body().data(), body.body().size()) && rollback()) return false;
+        end();
+        return true;
+    }
     // Discards everything written since begin() so the core can start over
     // with an error. Only buffered replies can do this.
     virtual bool rollback() { return false; }

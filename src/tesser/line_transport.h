@@ -4,6 +4,7 @@
 
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "tesser/envelope.h"
 #include "tesser/file_session.h"
@@ -83,21 +84,45 @@ private:
     Access level() const;
     Client client() const;  // for the token check
     // A whole message (a notification, `mayDrop`, or a deferred reply):
-    // waits in `waiting_` while a reply streams, if the heap can hold it. A
+    // waits in `pending_` while a reply streams, if the heap can hold it. A
     // notification that can't is dropped (false); a deferred reply that can't
     // ends its call busy (low_memory) under its id.
     bool send(const std::string& message, bool mayDrop);
     bool sendPiece(const char* data, size_t len, bool first, bool final);
+    // A relayed reply's owned body, as the EnvelopeReply's parts path hands
+    // it: `head` ({"id":...,"status":"ok","body":), the body taken from the
+    // received buffer, and the closing "}". Written from the buffer when the
+    // line is free; when it is busy the buffer is queued as it is (no copy)
+    // and written at the next flush, in order with the other waiting messages.
+    // A buffer the heap can't hold ends the call busy (low_memory), never an
+    // abort (docs/DESIGN.md section 15).
+    bool sendParts(std::string_view head, OwnedBody& body);
+    // One waiting message: a plain one (`text`, without its '\n'), or a
+    // relayed reply's owned body (`head` + `body`, written as head+body+"}").
+    struct Pending {
+        std::string text;
+        std::string head;
+        OwnedBody body;
+        bool owned = false;
+    };
+    // Writes one waiting message to output_ (under the lock, or from the
+    // swapped-out vector in flush()).
+    void writePending(const Pending& p);
+    // The heap can hold `bytes` and a copy further down, as growFor() checks
+    // a buffer's growth; false refuses rather than risks the abort.
+    static bool roomFor(size_t bytes);
+    // Bytes waiting in pending_ (for a notification's 2 KB overflow rule).
+    size_t pendingBytes() const;
 
     Api& api_;
     Output output_;
     std::string line_;
     // Held only briefly: a streamed reply sets streaming_ and writes its
     // pieces without it (and without the API lock, docs/DESIGN.md section
-    // 9); whole messages wait in waiting_ meanwhile, written after its end.
+    // 9); whole messages wait in pending_ meanwhile, written after its end.
     Mutex outputMutex_{kRankLeaf, "line output"};
     bool streaming_ = false;
-    std::string waiting_;
+    std::vector<Pending> pending_;  // ordered: plain messages and owned bodies
     std::function<void()> wake_;  // queueOutput()
     bool discarding_ = false;
     bool starved_ = false;  // discarding_ because the heap couldn't hold the line

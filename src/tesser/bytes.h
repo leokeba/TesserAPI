@@ -82,4 +82,75 @@ private:
 // byte accountant, like growFor() for strings (docs/DESIGN.md section 15).
 bool growFor(Bytes& b, size_t need);
 
+// A message a relay takes over instead of copying (docs/DESIGN.md section
+// 15): the buffer the link reassembled it in -- malloc()ed (NowTP's
+// receiveOwned()) or a string (the host tests' receive()) -- and where the
+// "body" value sits inside it. Move-only; frees what it holds. A raw
+// handler (DatagramEndpoint::RawHandler) is handed one so the relay keeps
+// the peer's buffer after the handler returns, and a line writes its body
+// from it without a second whole copy.
+class OwnedBody {
+public:
+    OwnedBody() = default;
+    OwnedBody(OwnedBody&& o) noexcept
+        : text_(std::move(o.text_)),
+          owned_(o.owned_),
+          ownedLen_(o.ownedLen_),
+          body_(o.body_),
+          hasBody_(o.hasBody_) {
+        o.owned_ = nullptr;
+        o.ownedLen_ = 0;
+    }
+    OwnedBody& operator=(OwnedBody&& o) noexcept {
+        if (this != &o) {
+            free(owned_);
+            text_ = std::move(o.text_);
+            owned_ = o.owned_;
+            ownedLen_ = o.ownedLen_;
+            body_ = o.body_;
+            hasBody_ = o.hasBody_;
+            o.owned_ = nullptr;
+            o.ownedLen_ = 0;
+        }
+        return *this;
+    }
+    OwnedBody(const OwnedBody&) = delete;
+    OwnedBody& operator=(const OwnedBody&) = delete;
+    ~OwnedBody() { free(owned_); }
+
+    // The whole message, as the link reassembled it.
+    std::string_view view() const {
+        return owned_ ? std::string_view(owned_, ownedLen_) : std::string_view(text_);
+    }
+    // The "body" value within it; "null" when the reply had none. A view
+    // into view(): valid while this lives.
+    std::string_view body() const { return hasBody_ ? body_ : std::string_view("null"); }
+    bool empty() const { return view().empty(); }
+
+    // Takes the buffer over. setBody() locates the body value (a span of
+    // the buffer); call it once the buffer is in.
+    void setString(std::string&& s) {
+        free(owned_);
+        owned_ = nullptr;
+        ownedLen_ = 0;
+        text_ = std::move(s);
+    }
+    void setOwned(char* p, size_t len) {
+        text_.clear();
+        owned_ = p;
+        ownedLen_ = len;
+    }
+    void setBody(std::string_view body) {
+        body_ = body;
+        hasBody_ = true;
+    }
+
+private:
+    std::string text_;
+    char* owned_ = nullptr;
+    size_t ownedLen_ = 0;
+    std::string_view body_;
+    bool hasBody_ = false;
+};
+
 }  // namespace tesser

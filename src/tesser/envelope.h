@@ -148,9 +148,18 @@ public:
     // docs/DESIGN.md section 15). Kept by a detached copy.
     using SendOwned = std::function<void(Bytes& message)>;
     void sendOwned(SendOwned send, size_t slack);
+    // Sends an "ok" reply whose body the reply owns, in parts -- the head
+    // (built from the id), the body taken from the buffer, and the closing
+    // "}" -- without joining them, so a large body is not copied (docs/
+    // DESIGN.md section 15). `head` and `body` are valid only for the call;
+    // a transport that queues it takes the OwnedBody over. False if it could
+    // not be sent. Set by a line; copied by detach().
+    using Parts = std::function<bool(std::string_view head, OwnedBody& body)>;
+    void parts(Parts send);
 
     Sink& begin(Status status) override;
     void end() override;
+    bool endOwned(OwnedBody& body) override;
     bool rollback() override;
     Reply* detach() override;
     void release() override;
@@ -176,6 +185,7 @@ private:
     EnvelopeId id_;
     size_t limit_;
     Send send_;
+    Parts parts_;
     std::string buf_;
     SendOwned owned_;
     size_t slack_ = 0;

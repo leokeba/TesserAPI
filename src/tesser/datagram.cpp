@@ -404,7 +404,7 @@ __attribute__((noinline)) void DatagramEndpoint::handleNotification(JsonObjectCo
 }
 
 void DatagramEndpoint::handle(Incoming& msg) {
-    if (calls_.takeRaw(msg.from, msg.view())) return;
+    if (calls_.takeRaw(msg.from, msg)) return;
     // Parsed, a large message takes about as much again: only above the
     // heap floor (dropped otherwise, like a lost datagram).
     std::string_view text = msg.view();

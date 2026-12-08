@@ -144,6 +144,9 @@ void LineTransport::handleLine() {
     // is heap the next request may need.
     reply.stream([this](const char* data, size_t len, bool first, bool final) { return sendPiece(data, len, first, final); },
                  512, 1024);
+    // A relayed reply's owned body goes out in parts from the received
+    // buffer, not copied (docs/DESIGN.md section 15); detach() keeps it.
+    reply.parts([this](std::string_view h, OwnedBody& b) { return sendParts(h, b); });
     if (call.failed(reply)) return;
     if (call.kind == EnvelopeCall::Kind::Auth) {
         Token token(*this);
@@ -201,10 +204,75 @@ bool LineTransport::sendPiece(const char* data, size_t len, bool first, bool fin
         if (output_) output_("\n", 1);
         streaming_ = false;
         // What came meanwhile, in order.
-        if (output_ && !waiting_.empty()) output_(waiting_.data(), waiting_.size());
-        waiting_.clear();
-        waiting_.shrink_to_fit();
+        for (const Pending& p : pending_) writePending(p);
+        pending_.clear();
     }
+    return true;
+}
+
+void LineTransport::writePending(const Pending& p) {
+    if (!output_) return;
+    if (p.owned) {
+        output_(p.head.data(), p.head.size());
+        output_(p.body.body().data(), p.body.body().size());
+        output_("}\n", 2);
+    } else {
+        output_(p.text.data(), p.text.size());
+        output_("\n", 1);
+    }
+}
+
+// The heap can hold `bytes` and a copy further down, and the floor left to
+// everything else (as growFor() checks a buffer's growth, docs/DESIGN.md
+// section 15). The reservation is only a check: it is released at once.
+bool LineTransport::roomFor(size_t bytes) {
+    Reservation held = memoryBudget().reserve(bytes + bytes + 1024, 0, false, true, Pool::Internal);
+    return static_cast<bool>(held);
+}
+
+size_t LineTransport::pendingBytes() const {
+    size_t n = 0;
+    for (const Pending& p : pending_) n += p.owned ? p.head.size() + p.body.body().size() : p.text.size();
+    return n;
+}
+
+bool LineTransport::sendParts(std::string_view head, OwnedBody& body) {
+    if (!output_) return true;
+    bool wake = false;
+    {
+        MutexGuard guard(outputMutex_);
+        if (!streaming_ && pending_.empty()) {
+            // The line is free: the three parts go straight out, the body
+            // from the received buffer, no copy (docs/DESIGN.md section 15).
+            output_(head.data(), head.size());
+            output_(body.body().data(), body.body().size());
+            output_("}\n", 2);
+            return true;
+        }
+        // The line is busy: the buffer waits as it is -- moved, not copied --
+        // if the heap can hold it; a buffer it can't ends the call busy
+        // (low_memory) under its id, never an abort (the 2026-12-08 soak,
+        // report §3). Built under this lock -- outputMutex_ is not recursive
+        // -- so the refusal's end appends to pending_ itself.
+        if (roomFor(body.body().size() + head.size() + 2)) {
+            Pending p;
+            p.head.assign(head.data(), head.size());
+            p.body = std::move(body);
+            p.owned = true;
+            pending_.push_back(std::move(p));
+        } else {
+            EnvelopeReply refusal(lineId(head), 0, [this](const std::string& m) {
+                if (roomFor(m.size() + 1)) {
+                    pending_.push_back(Pending{m, std::string(), OwnedBody(), false});
+                } else {
+                    overflows_++;
+                }
+            });
+            writeError(refusal, Status::Busy, Reason::LowMemory, std::string_view(), "not enough memory for the reply");
+        }
+        wake = !streaming_;  // else the reply's end writes it
+    }
+    if (wake && wake_) wake_();
     return true;
 }
 
@@ -213,7 +281,7 @@ bool LineTransport::send(const std::string& message, bool mayDrop) {
     bool wake = false;
     {
         MutexGuard guard(outputMutex_);
-        if (!streaming_ && !wake_) {
+        if (!streaming_ && pending_.empty() && !wake_) {
             output_(message.data(), message.size());
             output_("\n", 1);
             return true;
@@ -221,13 +289,12 @@ bool LineTransport::send(const std::string& message, bool mayDrop) {
         // A notification that would take more than 2 KB waiting is dropped
         // (its subscriber is told "overflow" next), unless it would wait
         // alone. A deferred reply waits too, but the heap says how much of
-        // it: waiting_ is never grown unchecked (the 2026-12-08 soak
-        // aborted there, report §3).
-        if (mayDrop && !waiting_.empty() && waiting_.size() + message.size() > 2048)
+        // it: nothing is held unchecked (the 2026-12-08 soak aborted there,
+        // report §3).
+        if (mayDrop && !pending_.empty() && pendingBytes() + message.size() > 2048)
             return false;
-        if (growFor(waiting_, waiting_.size() + message.size() + 1)) {
-            waiting_ += message;
-            waiting_ += '\n';
+        if (roomFor(message.size() + 1)) {
+            pending_.push_back(Pending{message, std::string(), OwnedBody(), false});
         } else if (mayDrop) {
             return false;
         } else {
@@ -235,13 +302,12 @@ bool LineTransport::send(const std::string& message, bool mayDrop) {
             // busy (low_memory) under its id, as the line's own refusals do
             // (feed()'s damaged and discarding paths). Built under this lock
             // -- outputMutex_ is not recursive -- so the reply's end appends
-            // to waiting_ itself, not through send(). If even the refusal
+            // to pending_ itself, not through send(). If even the refusal
             // won't fit, it is dropped and counted with the line's other
             // drops.
             EnvelopeReply refusal(lineId(message), 0, [this](const std::string& m) {
-                if (growFor(waiting_, waiting_.size() + m.size() + 1)) {
-                    waiting_ += m;
-                    waiting_ += '\n';
+                if (roomFor(m.size() + 1)) {
+                    pending_.push_back(Pending{m, std::string(), OwnedBody(), false});
                 } else {
                     overflows_++;
                 }
@@ -255,15 +321,15 @@ bool LineTransport::send(const std::string& message, bool mayDrop) {
 }
 
 void LineTransport::flush() {
-    std::string out;
+    std::vector<Pending> out;
     {
         MutexGuard guard(outputMutex_);
-        if (streaming_ || waiting_.empty()) return;
-        out.swap(waiting_);
+        if (streaming_ || pending_.empty()) return;
+        out.swap(pending_);
     }
     // Without the lock: only this task writes meanwhile (a reply it streams
     // comes after), and other tasks' messages wait for the next flush().
-    if (output_) output_(out.data(), out.size());
+    for (const Pending& p : out) writePending(p);
 }
 
 }  // namespace tesser

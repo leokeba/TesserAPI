@@ -112,8 +112,11 @@ struct DatagramTypes {
         uint32_t tooLarge = 0;   // requests larger than their peer takes, not sent (peerLimit())
     };
 
-    // An "ok" reply's body as the peer's JSON text, unparsed.
-    using RawHandler = std::function<void(std::string_view bodyJson)>;
+    // An "ok" reply, as the peer sent it: the received buffer taken over
+    // (not a view into it, which dies with the message), and where its "body"
+    // value is. The relay keeps the buffer and sends the body from it without
+    // a second whole copy (docs/DESIGN.md section 15).
+    using RawHandler = std::function<void(OwnedBody body)>;
     // A link that sends from a malloc()ed buffer it takes over (setOwnedSend()).
     using OwnedSendFn = std::function<bool(const PeerAddress& to, Bytes message, Delivery delivery)>;
 

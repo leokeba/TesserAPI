@@ -135,7 +135,8 @@ private:
 namespace detail {
 
 // An "ok" reply to a requestRaw() call: its body goes as the peer wrote it.
-bool CallTable::takeRaw(const PeerAddress& from, std::string_view text) {
+bool CallTable::takeRaw(const PeerAddress& from, Incoming& msg) {
+    std::string_view text = msg.view();
     {
         // At most maxCalls: cheaper than parsing every reply twice.
         MutexGuard guard(ep_.mutex_);
@@ -169,9 +170,20 @@ bool CallTable::takeRaw(const PeerAddress& from, std::string_view text) {
         }
     }
     if (!raw) return false;
-    std::string_view body;
-    if (!jsonMember(text, "body", body)) body = "null";
-    raw(body);
+    // Hand the received buffer over instead of a view into it: it dies with
+    // msg, and the relay keeps it to send the body from without copying
+    // (docs/DESIGN.md section 15). The body is where jsonMember says; with
+    // no "body" member the OwnedBody answers "null", as before.
+    OwnedBody body;
+    if (msg.owned) {
+        body.setOwned(msg.owned.release(), msg.ownedLen);
+        msg.ownedLen = 0;
+    } else {
+        body.setString(std::move(msg.text));
+    }
+    std::string_view span;
+    if (jsonMember(body.view(), "body", span)) body.setBody(span);
+    raw(std::move(body));
     return true;
 }
 
