@@ -1,10 +1,11 @@
 // Datagrams as a peer on the UDP link sends them (docs/DESIGN.md section
 // 10.7), kept stateful: the input is a sequence of records -- datagrams from
-// several fake addresses, the clock moving between them -- into one UdpLink,
-// so fragments meet their siblings, the duplicate windows see ids arrive in
-// order and out of it, and the endpoint's queue, calls and timed sets pile
-// up across records. What goes out is checked: every datagram a well-formed
-// header, every reassembled message JSON. The probe -- one reliable set, then
+// several fake addresses, the clock moving between them, the session
+// restarting, side datagrams sent -- into one UdpLink, so fragments meet
+// their siblings, the duplicate windows see ids arrive in order and out of
+// it, and the endpoint's queue, calls and timed sets pile up across records.
+// What goes out is checked: every datagram a well-formed header, every
+// reassembled message JSON. The probe -- one reliable set, then
 // the same datagram again -- must be delivered exactly once, whatever the
 // input did before (T-API 2 and 3 were bugs in the window there).
 #include "fuzz_common.h"
@@ -86,6 +87,8 @@ struct Session {
     bool on = false;                     // /lamp/on's storage
     tesser::Api api;
     uint32_t clock = 1000;               // ms, as UdpTransport's worker sees it
+    uint32_t nonce = kLinkNonce;         // the running session's, as start() took it
+    size_t restarts = 0;                 // start() called again: a new nonce each time
     std::vector<Sent> sent;
     size_t sideHeard = 0;                // side datagrams onSide() got
     uint64_t sideRxUs = 0;               // the last one's arrival time
@@ -123,9 +126,9 @@ struct Session {
 
     // Whether a datagram is a side one the link must hand to onSide(): its
     // magic, a version it speaks, and not this session's own nonce.
-    static bool isSide(const uint8_t* data, size_t len) {
+    bool isSide(const uint8_t* data, size_t len) const {
         return len >= kSideHeader && data[0] == kSideMagic && (data[1] >> 4) == kVersion &&
-               read32(data + 2) != kLinkNonce;
+               read32(data + 2) != nonce;
     }
 
     // Ticks until the link is quiet, the clock moving to each deadline.
@@ -167,6 +170,12 @@ struct Session {
         std::vector<OutMessage> messages;
         for (const Sent& d : sent) {
             const std::vector<uint8_t>& b = d.data;
+            if (!b.empty() && b[0] == kSideMagic) {  // the side channel's own header, no message to reassemble
+                if (b.size() < kSideHeader || (b[1] >> 4) != kVersion) {
+                    fuzz::fail("a side datagram sent has no well-formed header", std::string(b.begin(), b.end()));
+                }
+                continue;
+            }
             if (b.size() < kHeader || b[0] != kMagic || (b[1] >> 4) != kVersion) {
                 fuzz::fail("a datagram sent has no well-formed header", std::string(b.begin(), b.end()));
             }
@@ -244,7 +253,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
             size_t sideHeardBefore = s.sideHeard;
             s.feed(peerAddress(addr), &data[i], len);
             i += len;
-            if (Session::isSide(&data[i - len], len)) {
+            if (s.isSide(&data[i - len], len)) {
                 if (s.sideHeard != sideHeardBefore + 1) {
                     fuzz::fail("a side datagram was not handed to onSide()", std::to_string(len));
                 }
@@ -263,6 +272,42 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         } else if (kind == 3) {  // the worker asks when to wake next
             if (s.link->nextDelayMs() > UdpLink::kMaxDelayMs) {
                 fuzz::fail("nextDelayMs() went past its own maximum", std::to_string(s.link->nextDelayMs()));
+            }
+        } else if (kind == 4) {  // the session restarts: a new nonce, the peers gone.
+            // The nonce is the harness's, one above the last: a nonce the
+            // input could reuse would let two sessions' message ids collide
+            // in the checks below, and the probe's own nonce stay unique.
+            s.link->stop();
+            s.nonce = kLinkNonce + uint32_t(++s.restarts);
+            s.link->start(s.nonce);
+        } else if (kind == 5) {  // the node sends a side datagram
+            if (i + 3 > size) break;
+            size_t addr = data[i++] % kAddrCount;
+            size_t len = read16(&data[i]);
+            i += 2;
+            if (len > size - i) len = size - i;
+            size_t sentBefore = s.sent.size();
+            uint64_t sentUs = 0;
+            bool ok = s.link->sendSide(peerAddress(addr), &data[i], len, &sentUs);
+            i += len;
+            if (ok) {
+                if (s.sent.size() != sentBefore + 1) {
+                    fuzz::fail("sendSide() went out as no datagram", std::to_string(len));
+                }
+                const std::vector<uint8_t>& b = s.sent.back().data;
+                if (b.size() < kSideHeader || b[0] != kSideMagic || (b[1] >> 4) != kVersion ||
+                    read32(&b[2]) != s.nonce) {
+                    fuzz::fail("sendSide()'s datagram has no side header", std::string(b.begin(), b.end()));
+                }
+                if (memcmp(&b[kSideHeader], &data[i - len], len) != 0) {
+                    fuzz::fail("sendSide()'s datagram does not carry the payload", std::to_string(len));
+                }
+                if (sentUs != uint64_t(s.clock) * 1000) {
+                    fuzz::fail("sendSide()'s time is not the clock's",
+                               std::to_string(sentUs) + " vs " + std::to_string(uint64_t(s.clock) * 1000));
+                }
+            } else if (s.sent.size() != sentBefore) {
+                fuzz::fail("a sendSide() the link refused still went out", std::to_string(len));
             }
         } else {
             break;  // nothing after an unknown record

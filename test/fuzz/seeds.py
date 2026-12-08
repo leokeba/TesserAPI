@@ -160,6 +160,17 @@ def main():
                     udp_dgram(2, frag[24:].encode(), flags=3, count=2, chunk=24, length=len(frag), index=1),
                     udp_dgram(3, set1.encode(), flags=5, msg_id=4),
                     b"\x02", udp_advance(200), b"\x02", b"\x03"),
+        # a session that restarts mid-way (a new nonce, the peers gone), and
+        # a side datagram after it
+        udp_records(udp_dgram(0, get1.encode(), flags=1, msg_id=1),
+                    b"\x04",
+                    udp_dgram(1, set1.encode(), flags=1, msg_id=2),
+                    udp_side(0, b"\x07"),
+                    udp_advance(50), b"\x02"),
+        # the node's own side datagrams: one that goes, one too long to send
+        udp_records(b"\x05" + bytes([2]) + (5).to_bytes(2, "little") + b"clock",
+                    udp_advance(10),
+                    b"\x05" + bytes([3]) + (2000).to_bytes(2, "little") + b"x" * 2000),
         # malformed: too short, an unknown type, no fragments, too many, no chunk
         udp_records(udp_dgram(0, b"short"),
                     udp_dgram(1, b"", type=3),
