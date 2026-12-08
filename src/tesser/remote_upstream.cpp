@@ -385,11 +385,11 @@ void UpstreamCache::rerouted(RemoteContext node, const RemoteRoute& from, uint32
     }
 }
 
-bool UpstreamCache::notified(RemoteContext node, std::string_view rest, Access level, std::string_view op,
-                             JsonObjectConst envelope) {
+bool UpstreamCache::notified(RemoteContext node, const DatagramEndpoint& by, const PeerAddress& from,
+                             std::string_view rest, Access level, std::string_view op, JsonObjectConst envelope) {
     bool forMirror = mirror_ && level == mirrorLevel_;
     if (op == "change") {
-        if (!forMirror || !rest.empty()) return relayChange(node, rest, level, envelope["body"]);
+        if (!forMirror || !rest.empty()) return relayChange(node, by, from, rest, level, envelope["body"]);
         {
             MutexGuard guard(mutex_);
             // Merged, the change takes about twice its text more in the
@@ -598,10 +598,23 @@ bool UpstreamCache::send(RemoteContext node, const std::string& rest, Access lev
     q.exclude = spec.exclude;
     q.depth = spec.depth;
     q.ceiling = level;  // the remote filters as for these subscribers
-    return r.endpoint->request(
+    bool sent = r.endpoint->request(
         r.peer, Op::Subscribe, path, std::string_view(),
         [node, rest, level](Status s, JsonVariantConst body) { node.upstream().answered(node, rest, level, s, body); },
         q, node.timeoutMs(), &node.node());
+    if (sent) {
+        // The route the subscription now lives on: relayChange() takes its
+        // notifications from here only, so a change reaching by both routes
+        // while a switch settles is relayed once (docs/DESIGN.md section
+        // 14.3). Not on a refusal: the old route's subscription may still be
+        // the one the device holds.
+        MutexGuard guard(mutex_);
+        if (Upstream* u = find(rest, level)) {
+            u->routeE = r.endpoint;
+            u->routeP = r.peer;
+        }
+    }
+    return sent;
 }
 
 void UpstreamCache::answered(RemoteContext node, const std::string& rest, Access level, Status s,
@@ -718,13 +731,21 @@ void UpstreamCache::answered(RemoteContext node, const std::string& rest, Access
     }
 }
 
-bool UpstreamCache::relayChange(RemoteContext node, std::string_view rest, Access level, JsonVariantConst patch) {
+bool UpstreamCache::relayChange(RemoteContext node, const DatagramEndpoint& by, const PeerAddress& from,
+                                std::string_view rest, Access level, JsonVariantConst patch) {
     Api* api = node.api();
     if (!api) return false;
     MutexGuard apiGuard(api->mutex());
     MutexGuard guard(mutex_);
     Upstream* u = find(rest, level);
     if (!u || !u->ready) return false;
+    // Its subscription lives on one route: a change from another one is the
+    // same change arriving twice while a switch settles -- the device held
+    // both subscriptions for a moment, and both routes' notifications pass
+    // the route-in-use test as it moves (docs/DESIGN.md section 14.3: taken
+    // from the route in use only, so a change isn't delivered twice). The
+    // copy already holds the first one's; renew() takes the state again.
+    if (u->routeE && (u->routeE != &by || u->routeP != from)) return true;
     // Only within the budget (docs/DESIGN.md section 15): else the change
     // isn't relayed, and the subscription is renewed soon, its subscribers
     // getting the whole state if it differs.

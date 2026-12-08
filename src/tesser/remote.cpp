@@ -482,7 +482,7 @@ bool RemoteNode::handleNotification(const DatagramEndpoint& by, const PeerAddres
     if (envelope["as"].is<const char*>() && !parseAccess(envelope["as"].as<const char*>(), level)) return false;
     std::string_view op(envelope["op"] | "");
     detail::UpstreamCache* u = upstreamIf();
-    return u && u->notified(*this, rest, level, op, envelope);
+    return u && u->notified(*this, by, from, rest, level, op, envelope);
 }
 
 void RemoteNode::forward(Api& api, const Request& request, std::string_view rest, std::string_view base,

@@ -293,6 +293,61 @@ TEST(remote_upstream_rerouted) {
     CHECK_EQ(client.last(), "{\"op\":\"change\",\"path\":\"/kitchen/lamp\",\"body\":{\"brightness\":50}}");
 }
 
+TEST(remote_change_mid_failback_relayed_once) {
+    // A change made mid-failback is relayed once (docs/DESIGN.md section
+    // 14.3, "Subscriptions follow"): the preferred route comes back while the
+    // device still holds its old subscription (rerouted()'s Unsubscribe on the
+    // other route not applied yet, or the peer loss not out), so one change on
+    // the device notifies on both routes. The gateway takes notifications from
+    // the route in use only — but a frame that re-onlines the preferred route
+    // is markOnline'd (datagram.cpp) before its own notification is checked
+    // (RemoteNode::handleNotification, remote.cpp), so the route-in-use test
+    // can accept both frames and relay the change twice.
+    //
+    // The existing rerouted tests quiesce (net.run()) before changing again,
+    // so they don't hit this window: this one schedules the change while both
+    // routes still carry the device's subscription and the gateway is still
+    // switching back to UDP.
+    TwoRoutes r;
+    subscription_cases::FakeSubscriber client;
+    CHECK_EQ(subscribeWaiting(r, &client, "/kitchen/lamp"), "{\"on\":false,\"brightness\":128,\"label\":\"desk\"}");
+    // Fail over to NowTP: the UDP route goes down, nothing flows it, and the
+    // device's subscription on it is still there.
+    r.kitchen.setRouteOnline(&r.gatewayUdp, addr(4), false, r.net.clock);
+    r.net.setLinkDown(addr(3), addr(4), true);
+    r.net.run();
+    CHECK(r.kitchen.endpoint() == &r.gatewayEnd);
+    CHECK_EQ(r.device.api.subscriptionCount(), 2u);
+    // Failback: the link comes back, but the gateway's UDP route stays
+    // offline until a frame from the device re-onlines it (setRouteOnline
+    // from Mounter::markOnline, as in production, where the preferred route
+    // comes back when it is heard again). The device still holds both
+    // subscriptions; the gateway has not observed any switch yet.
+    r.net.setLinkDown(addr(3), addr(4), false);
+
+    // The change made mid-failback: the device notifies on both routes, and
+    // the gateway takes both -- the NowTP one while NowTP is the route in
+    // use, then the UDP frame's markOnline re-onlines the preferred route
+    // before its own handleNotification is checked (datagram.cpp precedes
+    // remote.cpp), so the route-in-use test passes for it too.
+    cases::set(r.device.api, "/lamp/on", "true");
+    r.device.api.poll(1000);
+    r.net.run();
+
+    // One change, one relay (docs/DESIGN.md section 14.3), and the switch
+    // settles: the device is left with the one subscription on the route in
+    // use, which carries the next change.
+    CHECK_EQ(client.messages.size(), 1u);
+    CHECK_EQ(client.last(), "{\"op\":\"change\",\"path\":\"/kitchen/lamp\",\"body\":{\"on\":true}}");
+    CHECK(r.kitchen.endpoint() == &r.gatewayUdp);
+    CHECK_EQ(r.device.api.subscriptionCount(), 1u);
+    cases::set(r.device.api, "/lamp/brightness", "50");
+    r.device.api.poll(2000);
+    r.net.run();
+    CHECK_EQ(client.messages.size(), 2u);
+    CHECK_EQ(client.last(), "{\"op\":\"change\",\"path\":\"/kitchen/lamp\",\"body\":{\"brightness\":50}}");
+}
+
 TEST(remote_mirror_rerouted) {
     // A mirrored node re-mirrors on the new route at once, and drops the old
     // subscription when it switches back (docs/DESIGN.md section 14.3).

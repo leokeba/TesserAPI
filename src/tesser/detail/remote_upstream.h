@@ -110,9 +110,10 @@ public:
     // one.
     void rerouted(RemoteContext node, const RemoteRoute& from, uint32_t nowMs);
     // A "change" or "event" (`op`) from the peer for `rest` below the node,
-    // from a subscription at `level`: false if it isn't for the node.
-    bool notified(RemoteContext node, std::string_view rest, Access level, std::string_view op,
-                  JsonObjectConst envelope);
+    // from a subscription at `level`, reached by `from` on `by`: false if it
+    // isn't for the node.
+    bool notified(RemoteContext node, const DatagramEndpoint& by, const PeerAddress& from, std::string_view rest,
+                  Access level, std::string_view op, JsonObjectConst envelope);
 
 private:
     // One subscription to the remote node, shared by local subscribers at
@@ -129,6 +130,8 @@ private:
         UpstreamSpec spec;      // what the subscribers need now
         UpstreamSpec sent;      // what the request in flight (or the last) asked for
         UpstreamSpec copySpec;  // what `copy` holds
+        const DatagramEndpoint* routeE = nullptr;  // the route its subscription is on
+        PeerAddress routeP;                        // the device's address on it
     };
     // Under mutex_.
     Upstream* find(std::string_view rest, Access level);
@@ -136,7 +139,8 @@ private:
     UpstreamSpec wanted(RemoteContext node, const std::string& local, Access level, const Subscription* extra);
     bool send(RemoteContext node, const std::string& rest, Access level, uint32_t interval, bool renew);
     void answered(RemoteContext node, const std::string& rest, Access level, Status status, JsonVariantConst body);
-    bool relayChange(RemoteContext node, std::string_view rest, Access level, JsonVariantConst patch);
+    bool relayChange(RemoteContext node, const DatagramEndpoint& by, const PeerAddress& from, std::string_view rest,
+                     Access level, JsonVariantConst patch);
 
     bool mirror_ = false;
     Access mirrorLevel_ = Access::Public;
