@@ -9,7 +9,7 @@ set(TESSER_FUZZ_FLAGS -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-
                       -fno-omit-frame-pointer -g)
 target_compile_options(tesser_core PRIVATE ${TESSER_FUZZ_FLAGS})
 
-foreach(name json request transfer http)
+foreach(name json request transfer http udp)
     add_executable(fuzz_${name} fuzz_${name}.cpp)
     target_link_libraries(fuzz_${name} PRIVATE tesser_core)
     target_include_directories(fuzz_${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
