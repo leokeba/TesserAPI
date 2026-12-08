@@ -348,6 +348,37 @@ TEST(remote_change_mid_failback_relayed_once) {
     CHECK_EQ(client.last(), "{\"op\":\"change\",\"path\":\"/kitchen/lamp\",\"body\":{\"brightness\":50}}");
 }
 
+TEST(remote_event_mid_failback_delivered_once) {
+    // An event fired mid-failback is delivered once: the same window as
+    // remote_change_mid_failback_relayed_once, on the "event" branch of
+    // UpstreamCache::notified() -- the device notifies on both routes while
+    // it holds both subscriptions, and emitEvent() runs for each frame the
+    // gateway's route-in-use test lets through as it moves (docs/DESIGN.md
+    // section 14.3: an event isn't delivered twice).
+    TwoRoutes r;
+    subscription_cases::FakeSubscriber client;
+    tesser::Query q;
+    q.changes = false;  // events only
+    q.snapshot = false;
+    subscribeWaiting(r, &client, "/kitchen", q);
+    // Fail over to NowTP, then bring the link back without re-onlining the
+    // gateway's UDP route: it comes back when the device's frame re-onlines
+    // it, and the device still holds both subscriptions.
+    r.kitchen.setRouteOnline(&r.gatewayUdp, addr(4), false, r.net.clock);
+    r.net.setLinkDown(addr(3), addr(4), true);
+    r.net.run();
+    CHECK_EQ(r.device.api.subscriptionCount(), 2u);
+    r.net.setLinkDown(addr(3), addr(4), false);
+    // The event mid-failback: notified on both routes.
+    r.pressed.emit(5);
+    r.device.api.poll(1000);
+    r.net.run();
+    // One event, one delivery (docs/DESIGN.md section 14.3).
+    CHECK_EQ(client.messages.size(), 1u);
+    if (!client.messages.empty())
+        CHECK_EQ(client.last(), "{\"op\":\"event\",\"path\":\"/kitchen/button/pressed\",\"body\":5}");
+}
+
 TEST(remote_mirror_rerouted) {
     // A mirrored node re-mirrors on the new route at once, and drops the old
     // subscription when it switches back (docs/DESIGN.md section 14.3).

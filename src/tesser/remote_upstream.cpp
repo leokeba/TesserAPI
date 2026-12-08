@@ -411,6 +411,22 @@ bool UpstreamCache::notified(RemoteContext node, const DatagramEndpoint& by, con
     }
     if (op == "event") {
         if (!forMirror && count() == 0) return false;
+        // The subscriptions this event is relayed for live on one route:
+        // while a switch settles the device notifies on both, and both frames
+        // pass the route-in-use test as it moves (as for a change above, and
+        // docs/DESIGN.md section 14.3: an event isn't delivered twice). A
+        // level with no subscription of its own -- the mirror's alone -- keeps
+        // what the route-in-use test let through.
+        {
+            MutexGuard guard(mutex_);
+            bool anyAtLevel = false, onRoute = false;
+            for (const auto& u : upstreams_) {
+                if (u->level != level || !u->ready) continue;
+                anyAtLevel = true;
+                if (u->routeE == &by && u->routeP == from) onRoute = true;
+            }
+            if (anyAtLevel && !onRoute) return true;
+        }
         std::string local;
         if (!node.findLocalPath(local)) return true;
         local.append(rest.data(), rest.size());
