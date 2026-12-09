@@ -113,6 +113,7 @@ struct Defaults {
     ~Defaults() {
         RemoteNode::setDefaultRouteOrder({});
         RemoteNode::onStateChange(nullptr);
+        RemoteNode::onAccess(nullptr);
     }
 };
 
@@ -245,6 +246,35 @@ TEST(route_hooks_per_api_access) {
     r.run();
     CHECK_EQ(r.level, 3);
     CHECK(heard.empty());
+}
+
+TEST(route_defaults_reset_access_hook) {
+    // ~Defaults() also takes out the process-wide onAccess hook (DESIGN.md
+    // section 14.3: one of them, replaced by the next caller), so a case
+    // that registers one doesn't leak it into the next case's token answers.
+    Rig r;
+    r.dev.object("out").writeAccess(tesser::Access::Admin);
+    r.dev.authenticate([](std::string_view t) {
+        return t == "good" ? tesser::Access::Admin : tesser::Access::Public;
+    });
+    RemoteNode& n = r.node();
+    int calls = 0;
+    {
+        Defaults d;
+        RemoteNode::onAccess([&](RemoteNode&, Status, tesser::Access) { calls++; });
+        n.setToken("good");
+        CHECK_EQ(n.stream("/out", "{\"level\":1}"), Status::Ok);
+        r.run();
+        CHECK_EQ(r.level, 1);
+        CHECK_EQ(calls, 1);  // the answer to the presented token is heard
+    }  // the Defaults goes away: the hook must be reset with it
+    r.devUdp.stop();
+    r.devUdp.start(0x4321);  // a new nonce: the token is presented again
+    r.run();
+    CHECK_EQ(n.stream("/out", "{\"level\":2}"), Status::Ok);
+    r.run();
+    CHECK_EQ(r.level, 2);
+    CHECK_EQ(calls, 1);  // no second answer reaches the old handler
 }
 
 TEST(route_failover_and_back) {
@@ -769,7 +799,6 @@ TEST(route_tokens) {
     write(7);
     CHECK_EQ(r.level, 7);
     CHECK_EQ(n.streamStats().failed, 2u);
-    RemoteNode::onAccess(nullptr);
 
     // A large request to a device that took the token isn't kept to go
     // again: if the device forgot the token unseen, it answers
