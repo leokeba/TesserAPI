@@ -301,7 +301,13 @@ public:
     // Starts NimBLE (the controller and the host task), the service under
     // this device name, advertising, and the task that handles requests,
     // under the API lock. One transport per firmware; one client at a time.
-    esp_err_t begin(const char* name, uint32_t stackSize = 6144, UBaseType_t priority = 5);
+    // The request task's default stack is its measured peak under a client
+    // reading the schema and the whole tree (4304 bytes: the census
+    // high-water of an ESP32 with NimBLE, a bleak client's three rounds of
+    // a 44.5 KB schema and a 7.3 KB tree, 2026-12-09), at
+    // max(peak + 1 KB, peak x 1.25); before that it was 6144 by guess, and
+    // the RAM census's 612 bytes had no client connected.
+    esp_err_t begin(const char* name, uint32_t stackSize = 5380, UBaseType_t priority = 5);
     // Stops NimBLE and gives its memory back (the host, the controller, the
     // request task: about 45 KB on an ESP32); a connected client is dropped
     // as by a disconnection. begin() starts it again. Doesn't wait for the
