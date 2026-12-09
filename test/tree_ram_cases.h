@@ -150,14 +150,14 @@ TEST(tree_ram_meta_allocations) {
     // The node, then its metadata block: one block whatever it holds...
     PIN_ALLOCS(1, api.value("m_bare", i));
     PIN_ALLOCS(2, api.value("m_label", i).label("Label"));
-    // ...allocated again for each field it gains, and twice for the first
-    // hint (the kinds slot, then the hint): five blocks made, four freed.
+    // ...allocated again for each field it gains (a hint is one, the first
+    // with the kinds slot): four blocks made, three freed.
     ValueNode* typical = nullptr;
-    PIN_ALLOCS(6, typical = &api.value("m_typical", i).doc("A description").label("Label").ui("widget", "slider").ui("advanced"));
+    PIN_ALLOCS(5, typical = &api.value("m_typical", i).doc("A description").label("Label").ui("widget", "slider").ui("advanced"));
     // Replacing a hint, or adding the validator next to a watch's hash,
     // reuses the block.
     PIN_ALLOCS(0, typical->ui("widget", "knob"));
-    PIN_ALLOCS(10, api.value("m_everything", brightness)
+    PIN_ALLOCS(9, api.value("m_everything", brightness)
                       .doc("PWM duty")
                       .label("Brightness")
                       .unit("%")
@@ -167,7 +167,7 @@ TEST(tree_ram_meta_allocations) {
                       .ui("advanced")
                       .watch()
                       .validate([](int v) { return v >= 0 ? Check::ok() : Check::fail(Status::InvalidValue, "neg"); }));
-    PIN_ALLOCS(6, api.object("m_object").label("O").ui("icon", "info").ui("group", "Device").ui("summary", "state"));
+    PIN_ALLOCS(5, api.object("m_object").label("O").ui("icon", "info").ui("group", "Device").ui("summary", "state"));
 }
 
 }  // namespace tree_ram_cases

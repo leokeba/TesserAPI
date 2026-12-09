@@ -154,9 +154,15 @@ NodeMeta* NodeMeta::grow(NodeMeta* old, Field f) {
     size_t added = 0;
     if (!f) {
         // the header alone
-    } else if (f == kHints && (header.present_ & kHints)) {
-        at += slotsOf(kHints, header.count_);  // after the last hint
-        added = 2;
+    } else if (f == kHints) {
+        // One more hint: the first comes with the kinds slot, in one grow.
+        if (header.present_ & kHints) {
+            at += slotsOf(kHints, header.count_);  // after the last hint
+            added = 2;
+        } else {
+            header.present_ |= kHints;
+            added = slotsOf(kHints, 1);
+        }
         header.count_++;
     } else {
         header.present_ |= f;
@@ -239,11 +245,9 @@ void Node::addHint(const char* key, UiHint::Kind kind, const char* str, float nu
                      static_cast<unsigned>(NodeMeta::kMaxHints));
             return;
         }
-        metaSlot(NodeMeta::kHints);
-        if (meta_->count_ == count) meta_ = NodeMeta::grow(meta_, NodeMeta::kHints);
-    } else {
-        touch();
+        meta_ = NodeMeta::grow(meta_, NodeMeta::kHints);
     }
+    touch();
     NodeMeta::Slot* at = meta_->slot(NodeMeta::kHints);
     uint32_t kinds;
     memcpy(&kinds, at, sizeof(kinds));

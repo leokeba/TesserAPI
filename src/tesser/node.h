@@ -104,8 +104,8 @@ private:
     const char* pointer(Field f) const { return present_ & f ? static_cast<const char*>(*slot(f)) : nullptr; }
     double bound(size_t i) const;
     Extra* extra() const { return present_ & kExtra ? reinterpret_cast<Extra*>(slot(kExtra)) : nullptr; }
-    // A copy of `old` (which may be null) with room for `f` (or one more
-    // hint); `old` is freed.
+    // A copy of `old` (which may be null) with room for `f` (for kHints,
+    // one more hint, counted); `old` is freed.
     static NodeMeta* grow(NodeMeta* old, Field f);
     static void destroy(NodeMeta* m);
 
