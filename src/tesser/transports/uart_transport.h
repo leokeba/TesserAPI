@@ -23,6 +23,15 @@ public:
     // while flash writes stall the UART interrupt, or the buffer full) are
     // noticed: the line is answered busy (line_overrun) rather than parsed,
     // and overruns() counts them. A driver installed elsewhere gives no events.
+    // The stack stays at the original 6144. At idle it uses about 636 B (the
+    // 2026-12-06/07 census), but the transfers suite's settings restore — which
+    // applies the whole settings tree in this task — overflowed a 4608 B build:
+    // the canary caught it (core dump, task tesser_uart, backtrace smashed; the
+    // dump's ELF has since been overwritten, so its exact used-at-panic count
+    // can't be re-derived). The same restore on 6144 B does not crash across
+    // the suites and the 2026-12-07 nightly, so the deep path is board-state
+    // dependent and its true peak stays unmeasured from outside; 6144 is the
+    // size those runs have carried without overflow.
     esp_err_t begin(uint32_t stackSize = 6144, UBaseType_t priority = 5, int rxBuffer = 2048);
     void end();
 

@@ -281,8 +281,10 @@ bool UdpTransport::begin(uint16_t port, Tasks tasks, uint32_t stackSize, UBaseTy
         });
         ownHook_ = true;
     }
+    // The receive task's stack: the 2026-12-06/07 TesserKIT census peaked it
+    // at 1888 B under the e2e suites. 1888 + 1 KB, more than its 25%.
     if ((worker && !workTask_) ||
-        xTaskCreate(&UdpTransport::receiveEntry, "tesser_udp_rx", 4096, this, priority + 1, &receiveTask_) != pdPASS) {
+        xTaskCreate(&UdpTransport::receiveEntry, "tesser_udp_rx", 2912, this, priority + 1, &receiveTask_) != pdPASS) {
         receiveTask_ = nullptr;
         running_ = false;
         link_.stop();
