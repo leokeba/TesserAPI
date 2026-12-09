@@ -107,28 +107,16 @@ public:
     }
 
     void write(std::vector<uint8_t> data, Done done) override {
-        bool room = true;
         {
             MutexGuard guard(mutex_);
-            // Grown to its exact need, within the byte budget (docs/DESIGN.md
-            // section 15); else the chunk is refused, for the client to send
-            // again.
-            size_t need = pending_.size() + data.size();
+            // Relayed uploads are serialized: a second chunk is refused
+            // transfer_busy while one is in flight, so pending_ is empty here
+            // and the chunk is taken over, not copied.
             if (pending_.empty()) {
                 pending_ = std::move(data);  // taken over, not copied
                 data.clear();
-            } else if (need > pending_.capacity()) {
-                Reservation growth = memoryBudget().reserve(need, 0, true, true, mallocPool(need));
-                room = static_cast<bool>(growth);
-                if (room) pending_.reserve(need);
             }
-            if (room) pending_.insert(pending_.end(), data.begin(), data.end());
-        }
-        if (!room) {
-            dropPending();
-            JsonDocument error;
-            lowMemory(error);
-            return done(Status::Busy, error.as<JsonVariantConst>());
+            pending_.insert(pending_.end(), data.begin(), data.end());
         }
         pump(std::move(done));
     }
@@ -578,11 +566,6 @@ private:
         size_t half = part / 2 / 3 * 3;  // whole base64 groups
         limit_ = half > kMinPart ? half : kMinPart;
         return true;
-    }
-
-    void dropPending() {
-        MutexGuard guard(mutex_);
-        pending_.clear();
     }
 
     void lowMemory(JsonDocument& error) const {
