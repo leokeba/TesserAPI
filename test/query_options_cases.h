@@ -107,9 +107,12 @@ TEST(query_options_takes_the_boundaries) {
 // next '=', so a bare flag (?sub, without '=') swallows the pair behind it:
 // its value never reaches any lookup. The flag itself still reads (flagParam
 // scans the raw query), but a valued parameter after a bare one is lost.
-// This is the splitter's behaviour, which readQuery() inherits; a client
-// that means both sends sub=1. Pinned here so a change in the host copy
-// (or a fix that parses the query itself) shows up.
+// This is the splitter's behaviour, which readQuery() inherits, and it bites
+// a real client: TesserUI sends the bare form followed by its options
+// (web/src/client/http.ts builds "?sub&depth=D&keys=K&interval=100"), so the
+// node subscribes with the default depth instead of the one asked. Pinned
+// here so a change in the host copy (or the fix -- proposed card
+// query-bare-flag-swallows-pair -- that parses the pairs itself) shows up.
 TEST(query_options_a_bare_flag_swallows_the_next_pair) {
     Parsed p;
     CHECK(parses("sub&interval=250", p));
