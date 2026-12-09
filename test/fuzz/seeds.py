@@ -153,6 +153,26 @@ def main():
     sets["request"].add('{"op":"get","path":"/nets/home","depth":1,"keys":"ssid"}')
     sets["http"].update(["a%20b+c%zz%4", "fw%C3%A9.bin\0dev.local:8080\0http://DEV.local:8080",
                          "x\0[fe80::1]:80\0http://[fe80::1]"])
+    # Query strings for the query's decisions (test/fuzz/fuzz_http_query.cpp):
+    # every parameter a client can send, in the forms worth starting from.
+    sets["http_query"] = {
+        "depth=3", "depth=0", "depth=255", "depth=-1", "depth=256", "depth=abc", "depth=",
+        "depth=12345678901234567890", "DEPTH=7",
+        "keys=a,b", "keys=", "keys=a%2Cb", "exclude=c", "exclude=",
+        "view=value", "view=schema", "view=hash", "view=info", "view=bogus",
+        "sub", "sub=1", "sub=0", "sub=true", "sub=false", "sub=", "sub=maybe",
+        "a=1&sub&b=2", "sub&interval=250",
+        "interval=250", "interval=0", "interval=-5", "interval=x", "interval=",
+        "changes=true", "changes=false", "changes=maybe",
+        "events=toast", "events=true", "events=false", "events=1", "events=0", "events=",
+        "snapshot=false", "snapshot=true", "remotes=false", "remotes=off",
+        "persist=false", "persist=yes",
+        "at=17", "at=0", "at=x", "at=12345678901234567890123",
+        "shape=%7B%22a%22:1%7D", "shape=", "filename=a%20b.bin", "filename=",
+        "filename=%C3%A9.bin", "keys=%00", "%", "%zz", "&&", "=",
+        "depth=3&keys=a,b&exclude=c&view=hash&interval=250&changes=false&events=toast"
+        "&snapshot=false&remotes=false&persist=false&at=17&shape=%7B%7D&filename=f.bin&sub",
+    }
     # UDP link records (test/fuzz/fuzz_udp.cpp): the header's wire format is
     # udp_link.cpp's; the envelopes are the tests' string literals' shape.
     get1 = '{"id":1,"op":"get","path":"/lamp"}'
