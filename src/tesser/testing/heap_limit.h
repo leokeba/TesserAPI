@@ -38,6 +38,7 @@ namespace testing {
 inline size_t heapUsed() { return 0; }
 inline size_t heapPeak() { return 0; }
 inline void resetHeapPeak() {}
+inline size_t heapAllocations() { return 0; }
 inline void setHeapLimit(size_t) {}
 inline size_t heapLimit() { return 0; }
 inline size_t heapLeft() { return SIZE_MAX; }
@@ -52,6 +53,10 @@ inline bool heapExempt() { return false; }
 size_t heapUsed();
 size_t heapPeak();
 void resetHeapPeak();
+// How many counted allocations operator new has made since the program
+// started (never decreases): a declaration's churn is the difference across
+// it minus the blocks it keeps.
+size_t heapAllocations();
 // The most operator new may hold; 0, the default, for no limit.
 void setHeapLimit(size_t bytes);
 size_t heapLimit();
@@ -129,6 +134,7 @@ constexpr size_t kHeader = alignof(max_align_t) > 2 * sizeof(size_t) ? alignof(m
 
 inline std::atomic<size_t> g_used{0};
 inline std::atomic<size_t> g_peak{0};
+inline std::atomic<size_t> g_allocations{0};
 inline std::atomic<size_t> g_limit{0};
 inline std::atomic<Exceeded> g_hook{nullptr};
 inline thread_local bool g_exempt = false;
@@ -168,6 +174,7 @@ inline void* allocate(size_t n, bool nothrow) {
         if (nothrow) return nullptr;
         abort();
     }
+    g_allocations.fetch_add(1);
     static_cast<size_t*>(p)[0] = n;
     static_cast<size_t*>(p)[1] = 1;  // counted
     return static_cast<char*>(p) + kHeader;
@@ -186,6 +193,7 @@ inline void release(void* p) {
 size_t heapUsed() { return heap_limit_detail::g_used.load(); }
 size_t heapPeak() { return heap_limit_detail::g_peak.load(); }
 void resetHeapPeak() { heap_limit_detail::g_peak = heap_limit_detail::g_used.load(); }
+size_t heapAllocations() { return heap_limit_detail::g_allocations.load(); }
 void setHeapLimit(size_t bytes) { heap_limit_detail::g_limit = bytes; }
 size_t heapLimit() { return heap_limit_detail::g_limit.load(); }
 size_t heapLeft() {

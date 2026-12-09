@@ -130,6 +130,46 @@ TEST(tree_ram_list_array_file) {
                        .accept(".txt"));
 }
 
+// How many blocks a declaration allocates, kept or not. A modifier that adds
+// a metadata field grows the node's block (allocate, copy, free), so an
+// annotated node churns one transient block per field after the first
+// (docs/DESIGN.md section 7.1). This pins that churn, so a change to how
+// the block grows says here what it saves; the bytes kept are the rows above.
+#define PIN_ALLOCS(want, expr)                                                   \
+    do {                                                                         \
+        size_t before = tesser::testing::heapAllocations();                      \
+        expr;                                                                    \
+        CHECK_EQ(tesser::testing::heapAllocations() - before, size_t(want));     \
+    } while (0)
+
+TEST(tree_ram_meta_allocations) {
+    using namespace tesser;
+    Api api;
+    int i = 0;
+    int brightness = 128;
+    // The node, then its metadata block: one block whatever it holds...
+    PIN_ALLOCS(1, api.value("m_bare", i));
+    PIN_ALLOCS(2, api.value("m_label", i).label("Label"));
+    // ...allocated again for each field it gains, and twice for the first
+    // hint (the kinds slot, then the hint): five blocks made, four freed.
+    ValueNode* typical = nullptr;
+    PIN_ALLOCS(6, typical = &api.value("m_typical", i).doc("A description").label("Label").ui("widget", "slider").ui("advanced"));
+    // Replacing a hint, or adding the validator next to a watch's hash,
+    // reuses the block.
+    PIN_ALLOCS(0, typical->ui("widget", "knob"));
+    PIN_ALLOCS(10, api.value("m_everything", brightness)
+                      .doc("PWM duty")
+                      .label("Brightness")
+                      .unit("%")
+                      .step(5)
+                      .range(0, 255)
+                      .ui("widget", "knob")
+                      .ui("advanced")
+                      .watch()
+                      .validate([](int v) { return v >= 0 ? Check::ok() : Check::fail(Status::InvalidValue, "neg"); }));
+    PIN_ALLOCS(6, api.object("m_object").label("O").ui("icon", "info").ui("group", "Device").ui("summary", "state"));
+}
+
 }  // namespace tree_ram_cases
 
 #endif  // 64-bit host
