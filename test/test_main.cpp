@@ -30,6 +30,7 @@
 #include "link_failure_cases.h"
 #include "budget_cases.h"
 #include "lock_cases.h"
+#include "query_options_cases.h"
 #include "heap_cases.h"
 #include "tree_ram_cases.h"
 #include "caps_cases.h"

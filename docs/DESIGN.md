@@ -1327,7 +1327,8 @@ Every transport of envelopes sorts them out the same way (`envelope.cpp`): `read
 
 `HttpServer` keeps one class across a file per concern, with what they share in `transports/http_internal.h`:
 - `http_server.cpp`: the server's life, and the dispatch of a request, with its response (`HttpReply`).
-- `http_request.cpp`: reading a request (query, headers, token, client address) and the strict mode.
+- `http_request.cpp`: reading a request (headers, token, client address) and the strict mode. It reads the query string and hands ESP-IDF's splitter to `query_options.cpp`.
+- `query_options.cpp` (`parseQueryOptions`, beside the transports rather than in them): what a query string says into a Request's query options and text (§10.2) -- depth, keys, exclude, view, the streamed subscription and its options, persist, at, shape, filename. Platform-independent, so host-tested and fuzzed: ESP's `readQuery()` drives it with ESP-IDF's `httpd_query_key_value`, and the host cases and the fuzz harness with a copy of the splitter (`test/query_split.h`). It builds with the transport (one unity unit), so the move costs no flash.
 - `http_websocket.cpp`, `http_streams.cpp`: the connections that outlive a request (§10.5, §11).
 - `http_async.cpp`: what outlives a request's handler: deferred replies, and requests and relayed transfers on tasks of their own (§10.2, §14).
 - `http_files.cpp`: file nodes, raw bytes both ways.
@@ -1338,7 +1339,7 @@ A request (§5) runs in one `detail::Handler` (`detail/api_handler.h`), which `a
 - `api_render.cpp`: reading: values, schemas, hashes, and subscribing.
 - `api_patch.cpp`: writing: a patch validated whole, then applied, and `*` fanning it out.
 
-On ESP-IDF, each of these two groups builds as one unit (CMake's `UNITY_BUILD_MODE GROUP`), for code size only: apart, `-Os` inlines differently in each (about 1.1 KB more for HTTP on the full image), and `Handler` loses the internal linkage that lets a function with one caller be inlined (about 180 B, and larger frames in the recursive walkers, §15). Each file still compiles alone, as Arduino's builds do, with those costs. What can be tested off target is in `http_checks.cpp`.
+On ESP-IDF, each of these two groups builds as one unit (CMake's `UNITY_BUILD_MODE GROUP`), for code size only: apart, `-Os` inlines differently in each (about 1.1 KB more for HTTP on the full image), and `Handler` loses the internal linkage that lets a function with one caller be inlined (about 180 B, and larger frames in the recursive walkers, §15). Each file still compiles alone, as Arduino's builds do, with those costs. What can be tested off target is in `http_checks.cpp` and `query_options.cpp`.
 
 The Bluetooth transport (§10.6) is a header that `TesserAPI.h` doesn't include, so that only the firmware using it compiles a BLE stack. On ESP-IDF, its source compiles to nothing unless NimBLE is enabled.
 

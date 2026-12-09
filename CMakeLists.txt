@@ -32,7 +32,8 @@ set(TESSER_CORE_SRCS
     src/tesser/remote_upstream.cpp
     src/tesser/client.cpp
     src/tesser/file.cpp
-    src/tesser/http_checks.cpp)
+    src/tesser/http_checks.cpp
+    src/tesser/query_options.cpp)
 
 if(ESP_PLATFORM)
     # The UART driver moved out of "driver" in ESP-IDF 5.3.
@@ -85,6 +86,10 @@ if(ESP_PLATFORM)
     set(TESSER_HTTP_UNIT http_server http_request http_websocket http_streams http_async http_files http_mdns)
     list(TRANSFORM TESSER_HTTP_UNIT PREPEND src/tesser/transports/)
     list(TRANSFORM TESSER_HTTP_UNIT APPEND .cpp)
+    # The query's decisions live apart (host-tested and fuzzed, query_options.cpp)
+    # but build with the transport that drives them: one unit, so the move costs
+    # no flash.
+    list(APPEND TESSER_HTTP_UNIT src/tesser/query_options.cpp)
     set_source_files_properties(${TESSER_HTTP_UNIT} PROPERTIES UNITY_GROUP http)
     set_source_files_properties(src/tesser/api.cpp src/tesser/api_resolve.cpp src/tesser/api_render.cpp
                                 src/tesser/api_patch.cpp src/tesser/api_writers.cpp PROPERTIES UNITY_GROUP api)

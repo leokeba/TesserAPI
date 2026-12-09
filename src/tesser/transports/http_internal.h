@@ -19,6 +19,7 @@
 #include "tesser/file.h"
 #include "tesser/file_session.h"
 #include "tesser/http_checks.h"
+#include "tesser/query_options.h"
 #include "tesser/stream_subscriber.h"
 #include "tesser/transports/http_server.h"
 
@@ -53,11 +54,9 @@ int recvBody(httpd_req_t* req, char* buf, size_t len);
 bool drain(httpd_req_t* req, size_t left);
 bool sendAll(httpd_req_t* req, const char* data, size_t len);
 const char* statusLine(Status s);
-// What a request's query says beyond Query's members, which point into it.
-struct QueryText {
-    std::string keys, exclude, shape, filename, eventHint;
-    bool sub = false;
-};
+// What a request's query says beyond Query's members, which point into it
+// (query_options.h): the same type, named here as the transports use it.
+using QueryText = ::tesser::QueryText;
 // Reads the query string into `request`: false, with the error answered, if
 // it can't. `query` must outlive the request.
 bool readQuery(httpd_req_t* req, Request& request, QueryText& query, Reply& reply, std::string_view path);
