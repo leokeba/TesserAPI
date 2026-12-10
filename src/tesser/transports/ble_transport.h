@@ -1,5 +1,10 @@
 #pragma once
 
+// 32-bit length audit (2026-12-10): the inbox check adds a write's length
+// (at most BLE_ATT_ATTR_MAX_LEN, from the stack) to a bounded size; MTU
+// pieces are uint16_t, and the (uint16_t) casts are of values the MTU
+// bounds. Safe.
+//
 // JSON envelopes over Bluetooth LE, one per line, as on a serial port
 // (docs/DESIGN.md section 10.6). The service is the Nordic UART Service: a
 // client writes lines to RX and receives replies and notifications on TX,

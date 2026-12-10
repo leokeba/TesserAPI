@@ -3,6 +3,38 @@
 // What the parts of HttpServer share (docs/DESIGN.md section 16): one server,
 // in a file per concern, http_server.cpp holding its life and the dispatch of
 // requests.
+//
+// 32-bit length audit (2026-12-10): the wire-length arithmetic of the HTTP
+// transports (http_request, http_files, http_websocket, http_server,
+// http_streams, http_async, http_mdns) was checked for wraps at 32 bits,
+// under the rule: compute wide (in uint64_t), or compare a > limit - b;
+// never let a wire value truncate into size_t. Findings and verdicts:
+//
+// - ESP-IDF's httpd_parse.c assigns a request's 64-bit Content-Length to
+//   content_len (size_t) truncated mod 2^32, except values whose low 32
+//   bits are 0xFFFFFFFF, whose (int) cast maps them to 0. So content_len
+//   is never SIZE_MAX, and the content_len + 1 of the body's reservation
+//   (http_server.cpp) cannot wrap; every read is bounded by the truncated
+//   value, and the bytes a truncated body leaves behind go to the next
+//   request's parse. The truncation is ESP-IDF's, upstream of this code.
+// - Chunked request bodies: httpd decodes none (content_len stays 0 and
+//   httpd_req_recv returns 0); a handler sees an empty body, and the
+//   unread chunk bytes poison the next request's parse. Not this code's
+//   arithmetic; noted for the day chunked uploads matter.
+// - httpd_ws.c assigns a frame's 64-bit wire length to frame.len (size_t)
+//   without a check, so on a 32-bit target a 2^32 - 1 wire length arrives
+//   as SIZE_MAX. http::admitWsFrame() (http_checks.h, host-tested) refuses
+//   it and computes the frame's room (len + 1) wide of the wrap, where the
+//   inline frame.len + 1 used to reserve nothing and then allocate 4 GB —
+//   an abort — when maxRequestBody is SIZE_MAX.
+// - The rest is safe: recvBody/drain/sendAll and the file loops subtract an
+//   n checked > 0 from a size_t; readQuery's malloc(queryLen + 1),
+//   requestToken's lengths and header()'s are bounded by httpd's URI,
+//   header and token limits; sendFile's remainder is uint64_t against the
+//   file's int64_t size, checked; the send paths narrow size_t to
+//   httpd_ws_frame_t's len only on values a successful reservation bounds
+//   below the heap; http_streams' chunk length is an snprintf count plus a
+//   heap-bounded piece, and its socket send length a reserved chunk's.
 
 #if defined(ESP_PLATFORM)
 

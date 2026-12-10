@@ -2,6 +2,10 @@
 
 // ESP-IDF only: JSON envelopes over a UART, one per line. On Arduino, use
 // StreamTransport with Serial instead.
+//
+// 32-bit length audit (2026-12-10): reads are capped at the 128-byte buffer,
+// and every uart_read_bytes count is checked > 0 before its size_t cast.
+// Safe.
 #if defined(ESP_PLATFORM) && !defined(ARDUINO)
 
 #include "driver/uart.h"

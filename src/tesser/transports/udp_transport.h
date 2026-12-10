@@ -3,6 +3,10 @@
 // UDP transport: TesserAPI between nodes and clients on a LAN (Ethernet or
 // Wi-Fi), with discovery and broadcast writes. lwIP sockets, so ESP-IDF and
 // Arduino-ESP32 3.x alike. See docs/DESIGN.md section 10.7.
+//
+// 32-bit length audit (2026-12-10): the receive buffer is fragmentSize + 20
+// (uint16_t plus 20, no wrap); every recvfrom count is checked > 0 before
+// its size_t cast. Safe.
 
 #if defined(ESP_PLATFORM)
 

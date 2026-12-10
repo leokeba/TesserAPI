@@ -3,6 +3,10 @@
 // NowTP (ESP-NOW) transport. Compiled when NowTP is available: the ESP-IDF
 // component sets TESSER_HAVE_NOWTP when a "nowtp" component is in the build;
 // Arduino and PlatformIO detect <NowTP.h>. See docs/DESIGN.md section 10.3.
+//
+// 32-bit length audit (2026-12-10): lengths are NowTP's Message sizes
+// (reassembled, bounded by its max message) and std::string sizes bounded
+// by a reservation before the send. Safe.
 #if defined(ESP_PLATFORM) && !defined(TESSER_HAVE_NOWTP) && defined(__has_include)
 #if __has_include(<NowTP.h>)
 #define TESSER_HAVE_NOWTP 1
