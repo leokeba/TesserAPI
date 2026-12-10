@@ -1,10 +1,9 @@
 // What ESP's readQuery() decides of an HTTP query string
-// (src/tesser/query_options.cpp, docs/DESIGN.md section 10.2), driven by a
-// host copy of ESP-IDF's splitter (test/query_split.h): depth, keys,
-// exclude, view, the streamed subscription (?sub, and its interval, changes,
-// events hint and snapshot), remotes, persist, at, shape and filename. The
-// real splitter is ESP-IDF's httpd_query_key_value; this feeds it whatever a
-// client can put between the '?' and the end of the request line.
+// (src/tesser/query_options.cpp, docs/DESIGN.md section 10.2), through its
+// splitter (queryLookup): depth, keys, exclude, view, the streamed
+// subscription (?sub, and its interval, changes, events hint and snapshot),
+// remotes, persist, at, shape and filename. This feeds it whatever a client
+// can put between the '?' and the end of the request line.
 //
 // The input is the query string itself; the harness NUL-terminates it, as
 // the request line is a C string on the target.
@@ -12,7 +11,6 @@
 
 #include <string.h>
 
-#include "query_split.h"
 #include "tesser/query_options.h"
 
 namespace {
@@ -21,7 +19,7 @@ using tesser::parseQueryOptions;
 using tesser::Query;
 using tesser::QueryText;
 using tesser::Request;
-using tesser::test::httpdLookup;
+using tesser::queryLookup;
 using tesser::View;
 
 // What a parse left behind: every field the query can set.
@@ -53,7 +51,7 @@ Snapshot snapshot(const Request& request, const QueryText& text) {
 void check(const std::string& query) {
     Request request;
     QueryText text;
-    bool ok = parseQueryOptions(query.c_str(), httpdLookup(query.c_str()), request, text);
+    bool ok = parseQueryOptions(query.c_str(), queryLookup(query.c_str()), request, text);
     Snapshot a = snapshot(request, text);
 
     // A query that parses leaves depth alone or within its limit. A refused
@@ -73,7 +71,7 @@ void check(const std::string& query) {
     // The same query parses the same way twice.
     Request again;
     QueryText againText;
-    bool againOk = parseQueryOptions(query.c_str(), httpdLookup(query.c_str()), again, againText);
+    bool againOk = parseQueryOptions(query.c_str(), queryLookup(query.c_str()), again, againText);
     if (againOk != ok || !same(snapshot(again, againText), a)) {
         fuzz::fail("parse is not deterministic", query);
     }

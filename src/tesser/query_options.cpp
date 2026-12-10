@@ -2,6 +2,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "tesser/http_checks.h"
 
@@ -62,18 +63,11 @@ void uint64Param(const QueryLookup& lookup, const char* key, uint64_t& out, bool
 }
 
 // A flag that may come bare (?sub) or with a boolean value (?sub=1).
-bool flagParam(const char* query, const QueryLookup& lookup, const char* key, bool& bad) {
-    size_t keyLen = strlen(key);
-    for (const char* p = query; p && *p;) {
-        const char* amp = strchr(p, '&');
-        size_t n = amp ? static_cast<size_t>(amp - p) : strlen(p);
-        if (n == keyLen && memcmp(p, key, keyLen) == 0) return true;
-        p = amp ? amp + 1 : nullptr;
-    }
+bool flagParam(const QueryLookup& lookup, const char* key, bool& bad) {
     char buf[8];
     size_t len = 0;
     if (!queryParam(lookup, key, buf, sizeof(buf), len, bad)) return false;
-    if (len == 0) return true;  // ?sub=
+    if (len == 0) return true;  // ?sub or ?sub=
     bool on = false;
     boolParam(lookup, key, on, bad);
     return on;
@@ -91,6 +85,31 @@ bool textParam(const QueryLookup& lookup, const char* key, size_t room, std::str
 }
 
 }  // namespace
+
+QueryValue queryValue(const char* query, const char* key, char* buf, size_t cap) {
+    if (!key || !buf || !cap) return QueryValue::Truncated;
+    size_t keyLen = strlen(key);
+    for (const char* p = query; p && *p;) {
+        const char* amp = strchr(p, '&');
+        const char* end = amp ? amp : p + strlen(p);
+        const char* eq = static_cast<const char*>(memchr(p, '=', static_cast<size_t>(end - p)));
+        const char* keyEnd = eq ? eq : end;
+        if (static_cast<size_t>(keyEnd - p) == keyLen && strncasecmp(p, key, keyLen) == 0) {
+            const char* v = eq ? eq + 1 : end;
+            size_t len = static_cast<size_t>(end - v);
+            if (len >= cap) return QueryValue::Truncated;
+            memcpy(buf, v, len);
+            buf[len] = '\0';
+            return QueryValue::Found;
+        }
+        p = amp ? amp + 1 : nullptr;
+    }
+    return QueryValue::NotFound;
+}
+
+QueryLookup queryLookup(const char* query) {
+    return [query](const char* key, char* buf, size_t cap) { return queryValue(query, key, buf, cap); };
+}
 
 bool parseQueryOptions(const char* query, const QueryLookup& lookup, Request& request, QueryText& text) {
     if (!query) return true;
@@ -113,7 +132,7 @@ bool parseQueryOptions(const char* query, const QueryLookup& lookup, Request& re
         bad = true;
     }
     // A streamed subscription (?sub, sub=1 or sub=true) and its options.
-    text.sub = flagParam(query, lookup, "sub", bad);
+    text.sub = flagParam(lookup, "sub", bad);
     if (queryParam(lookup, "interval", value, sizeof(value), len, bad)) {
         char* end = nullptr;
         unsigned long ms = strtoul(value, &end, 10);

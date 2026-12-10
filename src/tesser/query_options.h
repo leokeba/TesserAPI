@@ -5,9 +5,8 @@
 // the streamed subscription (?sub, and its interval, changes, events hint
 // and snapshot), remotes, persist, at, shape and filename. Platform-
 // independent, so they are host-tested and fuzzed; a transport supplies the
-// key/value lookup. ESP's readQuery() (transports/http_request.cpp) wraps
-// ESP-IDF's httpd_query_key_value; the host tests and the fuzz harness use
-// a copy of it (test/query_split.h).
+// key/value lookup: queryLookup() below, for ESP's readQuery()
+// (transports/http_request.cpp), the host tests and the fuzz harness.
 
 #include <stddef.h>
 
@@ -30,6 +29,15 @@ struct QueryText {
 // returned (longer than buf, or refused).
 enum class QueryValue { Found, NotFound, Truncated };
 using QueryLookup = std::function<QueryValue(const char* key, char* buf, size_t cap)>;
+
+// `key`'s value in `query` (NUL-terminated; null reads as empty): the query
+// is &-separated pairs, each key=value or a bare key (a flag, whose value is
+// empty); keys match without case and the first occurrence wins. Unlike
+// ESP-IDF's httpd_query_key_value, whose scan for '=' runs past a bare key
+// into the next pair, so "?sub&depth=2" lost its depth.
+QueryValue queryValue(const char* query, const char* key, char* buf, size_t cap);
+// A lookup over `query`, which must outlive it.
+QueryLookup queryLookup(const char* query);
 
 // Reads `query` (NUL-terminated, or null when there is none) into `request`
 // and `text` through `lookup`: false when a parameter is present but invalid
