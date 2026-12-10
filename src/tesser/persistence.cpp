@@ -299,7 +299,13 @@ void Api::captureDefaults() {
         defaults_.emplace_back(n, hashOf(*n));
         added = true;
     }
-    if (added) std::sort(defaults_.begin(), defaults_.end());
+    if (added) {
+        std::sort(defaults_.begin(), defaults_.end());
+        // Give back the slack emplace_back's doubling keeps. vector::shrink_to_fit()
+        // is a no-op under -fno-exceptions (libstdc++ copies-and-swaps only inside a
+        // try/catch), so do that copy-and-swap here: a vector of exactly size(), in.
+        std::vector<std::pair<const Node*, uint32_t>>(defaults_).swap(defaults_);
+    }
 }
 
 bool Api::atDefault(const Node& n) const {

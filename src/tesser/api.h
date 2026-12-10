@@ -386,6 +386,11 @@ public:
     // a schema under it.
     uint32_t schemaHash();
 
+    // Host tests only: the room the persisted defaults' vector holds.
+    // captureDefaults() gives back the slack emplace_back's doubling keeps
+    // (docs/DESIGN.md section 12); a test pins that it equals the entry count.
+    size_t defaultsCapacity() const { return defaults_.capacity(); }
+
     // A request copied out of the transport's buffers, with its detached reply.
     struct QueuedRequest {
         Request request;

@@ -441,6 +441,27 @@ TEST(persist_sparse_defaults) {
     CHECK_EQ(storage.records.count("config"), 0u);
 }
 
+// captureDefaults() records each persisted default with emplace_back, which
+// doubles the vector's capacity and keeps it: for TesserKIT's /sys that is a
+// 2048 B block (128 pairs of node pointer and hash) on the 64-bit host for
+// fewer entries, and on ESP32 up to ~0.5 KB of a 1 KB block sits unused.
+// persistence() now gives the slack back, so the vector holds exactly its
+// entries (docs/DESIGN.md section 12: 8 bytes per persisted value, no more).
+TEST(persist_defaults_have_no_slack) {
+    MemoryStorage storage;
+    int a = 1, b = 2, c = 3, d = 4, e = 5;
+    Api api;
+    api.value("a", a).persist();
+    api.value("b", b).persist();
+    api.value("c", c).persist();
+    api.value("d", d).persist();
+    api.value("e", e).persist();
+    api.persistence(storage);
+    // Five persisted leaves: the vector holds five, and so its capacity (it
+    // was eight before the shrink: emplace_back grew 1, 2, 4, 8).
+    CHECK_EQ(api.defaultsCapacity(), 5u);
+}
+
 // A restore gives exactly the backed-up state, whatever changed since:
 // values set back to their defaults included (docs/DESIGN.md section 12).
 TEST(persist_restore_is_exact) {
