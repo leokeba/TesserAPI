@@ -409,6 +409,7 @@ bool UpstreamCache::notified(RemoteContext node, const DatagramEndpoint& by, con
                 mergeJson(copy_.as<JsonVariant>(), envelope["body"]);
             } else {
                 copy_.set(envelope["body"]);
+                copy_.shrinkToFit();  // set() keeps the pool of the biggest state seen
                 hasCopy_ = true;
             }
         }
@@ -684,6 +685,7 @@ void UpstreamCache::answered(RemoteContext node, const std::string& rest, Access
             // exhaust a fragmented heap.
             changedCopy = !wasReady || (!reshaped && u->copy.as<JsonVariantConst>() != body);
             u->copy.set(body);
+            u->copy.shrinkToFit();  // set() keeps the pool of the biggest state seen
             u->copySpec = u->sent;
             u->ready = true;
             u->stale = false;

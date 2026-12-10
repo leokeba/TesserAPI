@@ -6,6 +6,10 @@
 #include <string>
 #include <thread>
 
+#if defined(__GLIBC__)
+#include <malloc.h>  // mallinfo2: what the C++ allocations hold (remote_copy_shrinks)
+#endif
+
 #include "core_cases.h"
 #include "datagram_cases.h"
 #include "subscription_cases.h"
@@ -235,6 +239,35 @@ TEST(remote_upstream_follows_subscribers) {
     r.net.run();
     CHECK_EQ(spec("/kitchen/lamp"), "none");
     CHECK_EQ(r.device.api.subscriptionCount(), 0u);
+}
+
+// A forwarded subscription's copy gives back its unused slot pool:
+// JsonVariant::set() grows the document's pool to the whole state and never
+// shrinks it (a pool is ARDUINOJSON_POOL_CAPACITY slots: 4096 B on the
+// 64-bit host, 1024 B on ESP32), so a lamp's three values keep the pool of
+// a much larger state (DESIGN 15: the copies are held with their
+// notifications). Measured here with the subscription and its reply: 7600 B
+// before the shrink, 3600 B after -- the 4000 B the pool gave back. The
+// subscription then holds less than the pool it used to keep: under 4096 B.
+//
+// mallinfo2() reads glibc's arena, and the pool is malloc()ed (the copies
+// take jsonAllocator(Pool::Large), malloc on the host): the numbers only
+// carry weight where glibc allocates. Under ASan (-DTESSER_SANITIZE=ON, the
+// default) the allocator is ASan's own and the arena stays empty, so the
+// check passes holding nothing and cannot fail there; run it with
+// -DTESSER_SANITIZE=OFF to see it.
+TEST(remote_copy_shrinks) {
+    Rig r;
+    subscription_cases::FakeSubscriber sub;
+#if defined(__GLIBC__)
+    size_t before = mallinfo2().uordblks;
+#endif
+    CHECK_EQ(subscribeWaiting(r, &sub, "/kitchen/lamp"), "{\"on\":false,\"brightness\":128,\"label\":\"desk\"}");
+#if defined(__GLIBC__)
+    // The copy's pool, the subscription and the reply together.
+    size_t held = mallinfo2().uordblks - before;
+    CHECK(held < 4096);
+#endif
 }
 
 // A subscriber that records which entry point each notification came through:
