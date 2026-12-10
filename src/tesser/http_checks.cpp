@@ -119,5 +119,15 @@ std::string contentDisposition(std::string_view name) {
     return d;
 }
 
+bool admitWsFrame(size_t len, size_t limit, size_t& room) {
+    if (len > limit) return false;
+    // The +1 must still fit size_t, compared wide of the add (a > limit - b)
+    // so the check itself cannot wrap at any width: len == SIZE_MAX would
+    // wrap the room to 0, reserving nothing before len bytes are allocated.
+    if (len > SIZE_MAX - 1) return false;
+    room = len + 1;
+    return true;
+}
+
 }  // namespace http
 }  // namespace tesser

@@ -1,10 +1,11 @@
 #pragma once
 
 // The header checks of HttpServer's strict mode (docs/DESIGN.md section
-// 10.2), and what it does to text: platform-independent, so they are
-// host-tested.
+// 10.2), what it does to text, and the admission of a WebSocket frame:
+// platform-independent, so they are host-tested.
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include <string>
 #include <string_view>
@@ -33,6 +34,13 @@ size_t urlDecode(char* s, size_t len, bool plusIsSpace);
 // (RFC 6266) for other names. Names may come from a file system: quotes,
 // backslashes and control bytes would break the header.
 std::string contentDisposition(std::string_view name);
+// Whether a WebSocket frame of `len` bytes may be admitted: within the body
+// limit, and with room for the +1 the frame's reservation needs. `len` is
+// httpd's, which assigns a frame's 64-bit wire length to a size_t without a
+// check (httpd_ws.c): on a 32-bit target a wire length of 2^32 - 1 arrives
+// as SIZE_MAX, where len + 1 would wrap to 0 — a reservation of nothing,
+// then an allocation of len bytes. `room` receives len + 1 when admitted.
+bool admitWsFrame(size_t len, size_t limit, size_t& room);
 
 }  // namespace http
 }  // namespace tesser

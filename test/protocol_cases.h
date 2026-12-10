@@ -338,6 +338,27 @@ TEST(protocol_http_text) {
              "attachment; filename=\"caf__ 1.txt\"; filename*=UTF-8''caf%C3%A9%201.txt");
 }
 
+TEST(protocol_ws_frame_admission) {
+    using tesser::http::admitWsFrame;
+    size_t room = 0;
+    // Within the limit: admitted, and the room is the frame plus one.
+    CHECK(admitWsFrame(0, 0, room));
+    CHECK_EQ(room, 1u);
+    CHECK(admitWsFrame(4096, 4096, room));
+    CHECK_EQ(room, 4097u);
+    CHECK(!admitWsFrame(4097, 4096, room));  // over the body limit
+    // httpd assigns a frame's 64-bit wire length to a size_t without a check
+    // (httpd_ws.c): on a 32-bit target a 2^32 - 1 wire length arrives as
+    // SIZE_MAX. The old inline frame.len + 1 wrapped it to 0 — a reservation
+    // of nothing, then a 4 GB allocation and an abort — when maxRequestBody
+    // is SIZE_MAX; the frame is refused instead, at any limit.
+    CHECK(!admitWsFrame(SIZE_MAX, SIZE_MAX, room));
+    CHECK(!admitWsFrame(SIZE_MAX, 4096, room));
+    // One below: the room is SIZE_MAX, which the byte budget then refuses.
+    CHECK(admitWsFrame(SIZE_MAX - 1, SIZE_MAX, room));
+    CHECK_EQ(room, SIZE_MAX);
+}
+
 TEST(protocol_http_strict_checks) {
     using namespace tesser::http;
     CHECK(hostName("dev.local:8080") == "dev.local");

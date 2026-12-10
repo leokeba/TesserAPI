@@ -162,7 +162,11 @@ esp_err_t HttpServer::serveWebSocket(httpd_req_t* req) {
     if (req->method == HTTP_GET) return onWebSocketHandshake(req);  // ESP-IDF before 6.1
     httpd_ws_frame_t frame = {};
     if (httpd_ws_recv_frame(req, &frame, 0) != ESP_OK) return ESP_FAIL;
-    if (frame.len > api_.config().maxRequestBody) {
+    // The frame's length is httpd's, truncated from the wire's 64-bit length
+    // without a check: admit it, and compute the room its reservation needs,
+    // wide of any wrap (http_checks, host-tested).
+    size_t need = 0;
+    if (!admitWsFrame(frame.len, api_.config().maxRequestBody, need)) {
         EnvelopeId noId;
         EnvelopeReply reply(noId, 0, WsReply{this, fd});
         writeError(reply, Status::TooLarge, std::string_view(), "message too large");
@@ -177,8 +181,10 @@ esp_err_t HttpServer::serveWebSocket(httpd_req_t* req) {
     // and the payload is read and dropped a piece at a time, so the
     // connection stays. httpd holds no bytes of it ahead: only an HTTP
     // request's parser does.
-    Reservation room = memoryBudget().reserve(frame.len + 1, 0, false, true, mallocPool(frame.len + 1));
-    if (room && frame.len + 1 > 1024 && largestFreeBlock(room.pool()) < frame.len + 1 + 256) room.release();
+    Reservation room = memoryBudget().reserve(need, 0, false, true, mallocPool(need));
+    if (room && need > 1024 &&
+        static_cast<uint64_t>(largestFreeBlock(room.pool())) < static_cast<uint64_t>(need) + 256)
+        room.release();
     if (!room) {
         EnvelopeId noId;
         EnvelopeReply reply(noId, 0, WsReply{this, fd});
