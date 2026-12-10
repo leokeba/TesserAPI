@@ -339,6 +339,7 @@ void DatagramEndpoint::dropPeer(const PeerAddress& peer, PeerLoss reason) {
                                                    : Reason::None);
     server_.dropFiles(&peer, 0);
     bool wasHeard = false;
+    bool known = false;
     PeerAddress device;
     {
         MutexGuard guard(mutex_);
@@ -357,6 +358,7 @@ void DatagramEndpoint::dropPeer(const PeerAddress& peer, PeerLoss reason) {
             k->online = false;
         }
         if (k) {
+            known = true;
             wasHeard = k->online;
             k->online = false;
             k->lossPending = false;
@@ -370,7 +372,11 @@ void DatagramEndpoint::dropPeer(const PeerAddress& peer, PeerLoss reason) {
         }
     }
     server_.dropSubscriber(peer);
-    if (wasHeard && onPeerLost_) onPeerLost_(peer, device, reason);
+    // A restart is told even when this endpoint already had the peer offline
+    // (a loss before it did): what the device held is gone, and Peers ends a
+    // grace wait on it (TesserKIT DESIGN §5.19).
+    if (onPeerLost_ && (wasHeard || (known && reason == PeerLoss::Restarted)))
+        onPeerLost_(peer, device, reason);
 }
 
 bool DatagramEndpoint::deviceOnline(const PeerAddress& device) const {
