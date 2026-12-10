@@ -129,5 +129,18 @@ bool admitWsFrame(size_t len, size_t limit, size_t& room) {
     return true;
 }
 
+bool isChunkedBody(std::string_view te) {
+    while (!te.empty()) {
+        size_t comma = te.find(',');
+        std::string_view coding = te.substr(0, comma);
+        while (!coding.empty() && (coding.back() == ' ' || coding.back() == '\t')) coding.remove_suffix(1);
+        while (!coding.empty() && (coding.front() == ' ' || coding.front() == '\t')) coding.remove_prefix(1);
+        if (equalsNoCase(coding, "chunked")) return true;
+        if (comma == std::string_view::npos) return false;
+        te.remove_prefix(comma + 1);
+    }
+    return false;
+}
+
 }  // namespace http
 }  // namespace tesser

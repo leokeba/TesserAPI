@@ -359,6 +359,37 @@ TEST(protocol_ws_frame_admission) {
     CHECK_EQ(room, SIZE_MAX);
 }
 
+TEST(protocol_http_body_framing) {
+    // A request carrying Transfer-Encoding: chunked must be refused with
+    // 501 before any body path (RFC 9112 section 6.1: a server must refuse
+    // a Transfer-Encoding it does not understand). esp_http_server (IDF 6.1)
+    // decodes chunked only on the response path; on a request an unknown
+    // length becomes content_len = 0 (httpd_parse.c:371), so a chunked
+    // upload to a file node finishes as a 0-byte file and a chunked JSON
+    // body reads as no body, while the unread chunk bytes poison the next
+    // request's parse on that connection.
+    //
+    // The extracted header check (tesser::http, http_checks) recognises a
+    // chunked body in any case, alone or among other codings; serve() then
+    // refuses with 501 and closes the connection (the length is unknown,
+    // so there is nothing to drain).
+    using tesser::http::isChunkedBody;
+    // Absent or empty: the body is read as usual.
+    CHECK(!isChunkedBody(""));
+    // Chunked, in any case, with or without surrounding whitespace.
+    CHECK(isChunkedBody("chunked"));
+    CHECK(isChunkedBody("Chunked"));
+    CHECK(isChunkedBody("CHUNKED"));
+    CHECK(isChunkedBody(" chunked "));
+    // Among other codings, on either side.
+    CHECK(isChunkedBody("gzip, chunked"));
+    CHECK(isChunkedBody("chunked, gzip"));
+    // Not chunked: not this check's refusal (other codings are out of its
+    // scope), and a coding that merely contains the word is not chunked.
+    CHECK(!isChunkedBody("gzip"));
+    CHECK(!isChunkedBody("notchunked"));
+}
+
 TEST(protocol_http_strict_checks) {
     using namespace tesser::http;
     CHECK(hostName("dev.local:8080") == "dev.local");
