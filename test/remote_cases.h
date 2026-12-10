@@ -237,6 +237,46 @@ TEST(remote_upstream_follows_subscribers) {
     CHECK_EQ(r.device.api.subscriptionCount(), 0u);
 }
 
+// A subscriber that records which entry point each notification came through:
+// notify() (a copy) or notifyOwned() (the message handed over, request.h;
+// DESIGN 15). A transport that queues it takes the hand-over.
+struct EntrySubscriber : tesser::Subscriber {
+    std::vector<std::string> messages;
+    int viaNotify = 0, viaOwned = 0;
+    bool notify(const std::string& m, tesser::Delivery) override {
+        viaNotify++;
+        tesser::testing::HeapExempt client;  // the subscriber's own (heap_cases.h)
+        messages.push_back(m);
+        return true;
+    }
+    bool notifyOwned(std::string&& m, tesser::Delivery) override {
+        viaOwned++;
+        tesser::testing::HeapExempt client;
+        messages.push_back(std::move(m));
+        return true;
+    }
+    std::string last() const { return messages.empty() ? "" : messages.back(); }
+};
+
+TEST(remote_relayed_change_hands_over) {
+    // A relayed change is built for its one subscriber and goes to that one:
+    // the gateway hands the message over (Subscriber::notifyOwned()), as the
+    // API's own change notifications do (subscription.cpp), rather than pass
+    // it by const reference for the subscriber to copy before its bytes are
+    // reserved (DESIGN 15).
+    Rig r;
+    EntrySubscriber client;
+    CHECK_EQ(subscribeWaiting(r, &client, "/kitchen/lamp"),
+             "{\"on\":false,\"brightness\":128,\"label\":\"desk\"}");
+    cases::set(r.device.api, "/lamp/on", "true");
+    r.device.api.poll(1000);
+    r.net.run();
+    CHECK_EQ(client.messages.size(), 1u);
+    CHECK_EQ(client.last(), "{\"op\":\"change\",\"path\":\"/kitchen/lamp\",\"body\":{\"on\":true}}");
+    CHECK_EQ(client.viaOwned, 1);
+    CHECK_EQ(client.viaNotify, 0);
+}
+
 // A second way to the device (UDP, preferred), for a route changing under a
 // forwarded subscription or a mirror.
 struct TwoRoutes : Rig {

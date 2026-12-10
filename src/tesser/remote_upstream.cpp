@@ -172,8 +172,11 @@ void notifyChange(Subscription& sub, const std::function<void(JsonWriter&)>& bod
     }
     m.endObject();
     // There is nothing to resend from later: "overflow" tells the client to
-    // re-read. So it is when the heap couldn't hold this one.
-    if (!m.ok() || !sub.subscriber->notify(msg, Delivery::Reliable)) sub.subscriber->missed = true;
+    // re-read. So it is when the heap couldn't hold this one. The message was
+    // built for this one subscriber and goes to it alone: it is handed over
+    // (Subscriber::notifyOwned(), DESIGN 15), as the API's own change
+    // notifications are, rather than copied before its bytes are reserved.
+    if (!m.ok() || !sub.subscriber->notifyOwned(std::move(msg), Delivery::Reliable)) sub.subscriber->missed = true;
 }
 
 }  // namespace
