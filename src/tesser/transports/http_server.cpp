@@ -321,6 +321,20 @@ esp_err_t HttpServer::serve(httpd_req_t* req, bool inWorker) {
     request.client.access = access(req, request.client);
     request.client.authenticated = request.client.access != Access::Public;
 
+    // A chunked body would read as empty: esp_http_server decodes chunked
+    // only on the response path, so the length here is 0 (httpd_parse.c)
+    // and an upload to a file node would finish as a 0-byte file, while
+    // the unread chunk bytes poison the next request's parse on this
+    // connection. Refuse it before any body path (RFC 9112 section 6.1),
+    // and close: the length is unknown, so there is nothing to drain, as
+    // for an over-limit upload's remainder (DESIGN.md section 10.2). The
+    // decision is host-tested (isChunkedBody, http_checks.h).
+    if (isChunkedBody(header(req, "Transfer-Encoding"))) {
+        refuse(req, "501 Not Implemented", Status::BadRequest, Reason::None, "the body must not be chunked",
+               corsOrigin_);
+        return ESP_FAIL;
+    }
+
     QueryText text;
     if (!readQuery(req, request, text, reply, path)) return ESP_OK;
 

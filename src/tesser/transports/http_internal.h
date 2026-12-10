@@ -18,9 +18,11 @@
 //   value, and the bytes a truncated body leaves behind go to the next
 //   request's parse. The truncation is ESP-IDF's, upstream of this code.
 // - Chunked request bodies: httpd decodes none (content_len stays 0 and
-//   httpd_req_recv returns 0); a handler sees an empty body, and the
+//   httpd_req_recv returns 0); a handler would see an empty body, and the
 //   unread chunk bytes poison the next request's parse. Not this code's
-//   arithmetic; noted for the day chunked uploads matter.
+//   arithmetic: serve() refuses a chunked body with 501 before any body
+//   path (http::isChunkedBody, http_checks.h, host-tested) and closes the
+//   connection, the length being unknown.
 // - httpd_ws.c assigns a frame's 64-bit wire length to frame.len (size_t)
 //   without a check, so on a 32-bit target a 2^32 - 1 wire length arrives
 //   as SIZE_MAX. http::admitWsFrame() (http_checks.h, host-tested) refuses
