@@ -107,16 +107,24 @@ public:
     }
 
     void write(std::vector<uint8_t> data, Done done) override {
+        bool held = false;
         {
             MutexGuard guard(mutex_);
             // Relayed uploads are serialized: a second chunk is refused
-            // transfer_busy while one is in flight, so pending_ is empty here
-            // and the chunk is taken over, not copied.
-            if (pending_.empty()) {
-                pending_ = std::move(data);  // taken over, not copied
-                data.clear();
-            }
-            pending_.insert(pending_.end(), data.begin(), data.end());
+            // transfer_busy while one is in flight (relayReady(), file.cpp),
+            // so pending_ is empty here and the chunk is taken over, not
+            // copied. Should a caller ever hand one in with a chunk still
+            // pending, it is refused the same way, not appended unbudgeted.
+            held = !pending_.empty();
+            if (!held) pending_ = std::move(data);
+        }
+        if (held) {
+            JsonDocument error;
+            error["error"] = "busy";
+            error["reason"] = toString(Reason::TransferBusy);
+            error["path"] = remoteBase_.empty() ? std::string("/") : remoteBase_;
+            error["message"] = "the last chunk is still on its way";
+            return done(Status::Busy, error.as<JsonVariantConst>());
         }
         pump(std::move(done));
     }

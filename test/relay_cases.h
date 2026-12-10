@@ -1013,6 +1013,31 @@ TEST(relay_envelopes_on_the_wire) {
     CHECK_EQ(sent.at(2), "\"op\":\"download@user\",\"path\":\"/big\",\"length\":1,\"v\":2}");
 }
 
+// A relay takes one chunk at a time: relayReady() refuses a second one
+// transfer_busy while a part is in flight, so write() always finds nothing
+// pending. Should a caller hand it one anyway, it is refused the same way
+// rather than appended to the pending bytes outside the byte budget.
+TEST(relay_write_with_a_chunk_pending_is_refused) {
+    Rig r;
+    r.dir.reset(new file_cases::Dir(r.device.api));
+    auto relay = r.dev.relayFile(r.gateway, "/files/file", "/dev/files/file");
+    Status opened = Status::Internal;
+    relay->openUpload(600, "a.bin", [&](Status s, JsonVariantConst) { opened = s; });
+    r.net.run();
+    CHECK_EQ(opened, Status::Ok);
+    relay->write(std::vector<uint8_t>(600, 'x'), [](Status, JsonVariantConst) {});  // its parts in flight
+    Status second = Status::Ok;
+    std::string reason;
+    relay->write(std::vector<uint8_t>(10, 'y'), [&](Status s, JsonVariantConst body) {
+        second = s;
+        reason = body["reason"] | "";
+    });
+    CHECK_EQ(second, Status::Busy);
+    CHECK_EQ(reason, "transfer_busy");
+    r.net.run();
+    relay->close();
+}
+
 // A gateway relays a large "ok" body from a peer over a line. The received
 // buffer is handed over, not copied (docs/DESIGN.md section 15), so the heap
 // only needs one block for the body itself: with a 40 KB largest free block
