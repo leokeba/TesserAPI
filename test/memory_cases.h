@@ -136,6 +136,33 @@ TEST(memory_growfor_exact_churn) {
     CHECK(g_largestCalls <= 10);
 }
 
+TEST(memory_growfor_reply_fits_at_9000) {
+    // The same reply at a 9,000-byte block still goes out whole: the middle
+    // capacity must not refuse what fits today (the need stays the last
+    // resort, and fits() still has the last word). At 9,000 the 1.5x growths
+    // all fit the block, so the reply grows the old way and completes.
+    Heap heap(9000);
+    Floor floor(8192, 100000);
+    cases::Resp r;
+    {
+        std::vector<int> values(300);
+        std::vector<std::string> names;
+        names.reserve(300);  // the names outlive the API, which keeps them
+        tesser::Api api;
+        for (int i = 0; i < 300; i++) {
+            values[i] = i;
+            names.push_back("v" + std::to_string(i));
+            api.value(names.back().c_str(), values[i]);
+        }
+        r = cases::request(api, tesser::Op::Get, "/");
+    }
+    printf("memory_growfor_reply_fits_at_9000: status=%d body=%u bytes\n",
+           (int)r.status, (unsigned)r.body.size());
+    CHECK_EQ(r.status, Status::Ok);
+    // The whole reply, not the busy error: the last value is there.
+    CHECK(r.body.find("\"v299\":299") != std::string::npos);
+}
+
 TEST(memory_notification_waits_for_room) {
     cases::Device d;
     std::string big(3000, 'x');
