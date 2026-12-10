@@ -4,6 +4,8 @@
 
 #include "lwip/sockets.h"
 
+#include "esp_timer.h"
+
 // WebSocket connections on HttpServer (docs/DESIGN.md section 10.5).
 
 namespace tesser {
@@ -59,6 +61,13 @@ struct WsWork {
     std::shared_ptr<const std::string> message;  // shared with other clients' frames (events)
     Reservation held;
 };
+
+// How long a frame's write waits for congestion to clear before the frame
+// fails (docs/DESIGN.md section 10.5): the socket's send timeout is 5 s per
+// send (the server's default), so this is a few of those -- long enough for
+// a burst of loss to pass while the client's window is shut, bounded so a
+// stalled client can't hold the httpd task for good.
+constexpr int64_t kWsSendWaitUs = 15000000;
 }  // namespace
 #endif
 
@@ -91,18 +100,23 @@ bool HttpServer::wsSendShared(int fd, std::shared_ptr<const std::string> message
         [](void* arg) {
             auto* w = static_cast<WsWork*>(arg);
             w->server->workRun_++;
-            bool ok = httpd_ws_get_fd_info(w->handle, w->fd) == HTTPD_WS_CLIENT_WEBSOCKET;
-            if (ok) waitForRoom(w->message->size());
-            if (ok) {
-                httpd_ws_frame_t frame = {};
-                frame.type = HTTPD_WS_TYPE_TEXT;
-                frame.final = true;
-                // httpd only reads the payload.
-                frame.payload = reinterpret_cast<uint8_t*>(const_cast<char*>(w->message->data()));
-                frame.len = w->message->size();
-                ok = httpd_ws_send_frame_async(w->handle, w->fd, &frame) == ESP_OK;
+            bool live = httpd_ws_get_fd_info(w->handle, w->fd) == HTTPD_WS_CLIENT_WEBSOCKET;
+            if (live) waitForRoom(w->message->size());
+            // Whole, or not at all: the frame is retried while the socket
+            // times out, and one that can't finish fails (below) rather than
+            // go out truncated.
+            bool ok = live && w->server->wsWriteFrame(w->fd, HTTPD_WS_TYPE_TEXT, true, false,
+                                                      w->message->data(), w->message->size());
+            if (!ok) {
+                w->server->dropWsClient(w->fd);
+                // A frame that failed mid-write must not leave the client
+                // waiting for the rest of it: the connection closes, as a
+                // failed streamed piece does (DESIGN.md section 10.1). Only
+                // when the write itself failed -- a descriptor that is no
+                // longer this client's may already serve another connection
+                // (http_streams.cpp).
+                if (live) httpd_sess_trigger_close(w->handle, w->fd);
             }
-            if (!ok) w->server->dropWsClient(w->fd);
             delete w;
         },
         work);
@@ -119,6 +133,59 @@ bool HttpServer::wsSendShared(int fd, std::shared_ptr<const std::string> message
     return false;
 #endif
 }
+
+#if CONFIG_HTTPD_WS_SUPPORT
+// Writes one frame: its header and its payload as one unbroken run of socket
+// writes, the way the stream transport writes its lines (http_streams.cpp).
+// httpd's own frame writer sends the header and the payload as two separate
+// sends and checks them only for a negative result, so a send that times out
+// mid-frame -- the socket's 5 s send timeout, while a congested client's
+// window is shut -- leaves the frame truncated on the wire, and the next
+// frame's header lands inside the previous frame's declared length: the
+// client desynchronises and must reconnect (ws-change-frame-misframed).
+// Here a timed-out send is retried for the bytes left, within kWsSendWaitUs
+// of the frame's start; a frame that cannot finish fails, and its caller
+// closes the connection rather than leave a partial frame behind
+// (docs/DESIGN.md section 10.5).
+bool HttpServer::wsWriteFrame(int fd, httpd_ws_type_t type, bool final, bool fragmented,
+                              const void* payload, size_t len) {
+    // The header httpd would build (RFC 6455, unmasked): FIN unless this is
+    // a fragment that isn't the message's end, then the length in the
+    // smallest of the three encodings.
+    uint8_t header[10];
+    size_t hlen = 2;
+    header[0] = static_cast<uint8_t>((fragmented && !final ? 0x00 : 0x80) | type);
+    if (len <= 125) {
+        header[1] = static_cast<uint8_t>(len);
+    } else if (len <= 65535) {
+        header[1] = 126;
+        header[2] = static_cast<uint8_t>(len >> 8);
+        header[3] = static_cast<uint8_t>(len & 0xFF);
+        hlen = 4;
+    } else {
+        header[1] = 127;
+        for (int i = 0; i < 8; i++) {
+            header[2 + i] = static_cast<uint8_t>(len >> (56 - 8 * i));
+        }
+        hlen = 10;
+    }
+    const int64_t deadline = esp_timer_get_time() + kWsSendWaitUs;
+    auto writeAll = [&](const char* data, size_t left) {
+        while (left) {
+            int n = httpd_socket_send(server_, fd, data, left, 0);
+            if (n > 0) {
+                data += n;
+                left -= static_cast<size_t>(n);
+            } else if (n != HTTPD_SOCK_ERR_TIMEOUT || esp_timer_get_time() >= deadline) {
+                return false;  // a hard error, or the budget is spent
+            }
+        }
+        return true;
+    };
+    return writeAll(reinterpret_cast<const char*>(header), hlen) &&
+           (len == 0 || writeAll(static_cast<const char*>(payload), len));
+}
+#endif
 
 void HttpServer::onClose(httpd_handle_t server, int fd) {
     auto* self = static_cast<HttpServer*>(httpd_get_global_user_ctx(server));
@@ -234,13 +301,8 @@ esp_err_t HttpServer::serveWebSocket(httpd_req_t* req) {
         api_, text, client, WsReply{this, fd}, ws,
         [this, req, fd](const char* data, size_t len, bool first, bool final) {
             if (first && final) return wsSend(fd, std::string(data, len));
-            httpd_ws_frame_t out = {};
-            out.type = first ? HTTPD_WS_TYPE_TEXT : HTTPD_WS_TYPE_CONTINUE;
-            out.fragmented = true;
-            out.final = final;
-            out.payload = reinterpret_cast<uint8_t*>(const_cast<char*>(data));
-            out.len = len;
-            bool ok = httpd_ws_send_frame(req, &out) == ESP_OK;
+            bool ok = wsWriteFrame(fd, first ? HTTPD_WS_TYPE_TEXT : HTTPD_WS_TYPE_CONTINUE,
+                                   final, true, data, len);
             if (!ok) {
                 // A piece that fails: nothing more goes out on this connection
                 // and it is closed (DESIGN.md section 10.1), as a chunked HTTP

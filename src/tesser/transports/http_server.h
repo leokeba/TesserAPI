@@ -155,6 +155,10 @@ private:
     bool wsSend(int fd, const std::string& message);
     bool wsSend(int fd, std::string&& message);
     bool wsSendShared(int fd, std::shared_ptr<const std::string> message);
+    // Writes one frame -- header and payload -- as one unbroken run of socket
+    // writes (http_websocket.cpp): false when the frame can't go out whole.
+    bool wsWriteFrame(int fd, httpd_ws_type_t type, bool final, bool fragmented,
+                      const void* payload, size_t len);
     Access access(httpd_req_t* req, const Client& client) const;
     std::shared_ptr<const StrictOptions> strictOptions() const;
     // The strict mode's Host and Origin checks: false, with the refusal sent,
