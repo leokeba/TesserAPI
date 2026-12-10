@@ -520,6 +520,63 @@ TEST(udp_peer_access_and_tokens) {
     CHECK_EQ(p.call(tesser::Op::Get, "/sys/secret").status, Status::Unauthorized);
 }
 
+// The bench-to-board silence (card udp-bench-silence, 2026-12-09): valid
+// TesserAPI envelopes ({"op":"get",...}, a set, and a bad op) sent as UDP
+// unicast from the bench (wlo1, 192.168.10.59/24) to devkit-2
+// (192.168.10.28:8484) got no reply within 3 s, and the board's
+// /sys/clock/writes counters stayed at 0, on both the classic and full probe
+// builds, while HTTP, WebSocket, BLE and serial to the same board worked.
+// The board's /sys/udp showed enabled, port 8484, interfaces 7, peerAccess
+// "auto": on a board without an account, auto is Access::User
+// (TesserKIT's UdpApi::effectiveAccess), and the bench's client sent no
+// token, so it is an unauthenticated peer at the User floor. A denial still
+// answers, so silence points past the access and interface filtering; this
+// is the server side of that scenario: under the board's resolved
+// configuration, every unicast envelope from the unauthenticated peer — a
+// get, a set, a bad op — gets an answer, never silence (calls == 0 after
+// the run is the host's 3 s of silence). Which layer actually drops is
+// decided by the board's and the bench's counters, in REPORT.md.
+TEST(udp_bench_unicast_get_set_badop_answered) {
+    Pair p;
+    p.dev.api.object("sys").readAccess(tesser::Access::Admin).value("secret", p.dev.level);
+    p.dev.api.object("user").writeAccess(tesser::Access::User).value("x", p.dev.gain);
+    p.dev.api.authenticate([](std::string_view token) {
+        if (token == "root") return tesser::Access::Admin;
+        return tesser::Access::Public;
+    });
+    // The board's peerAccess "auto", resolved on a board without an account.
+    p.server.endpoint().setPeerAccess(tesser::Access::User);
+
+    // The bench's get of a public path: the value, as HTTP's would give it.
+    Result r = p.call(tesser::Op::Get, "/lamp/on");
+    CHECK_EQ(r.calls, 1);
+    CHECK_EQ(r.status, Status::Ok);
+    CHECK_EQ(r.body, "false");
+    // A get above the peer's level: a denial, which still answers.
+    r = p.call(tesser::Op::Get, "/sys/secret");
+    CHECK_EQ(r.calls, 1);
+    CHECK_EQ(r.status, Status::Unauthorized);
+    // The bench's sets, at the peer's level: applied, as a write the board's
+    // /sys/clock/writes would count.
+    r = p.call(tesser::Op::Set, "/lamp/on", "true");
+    CHECK_EQ(r.calls, 1);
+    CHECK_EQ(r.status, Status::Ok);
+    CHECK(p.dev.lamp.on);
+    r = p.call(tesser::Op::Set, "/user/x", "1");
+    CHECK_EQ(r.calls, 1);
+    CHECK_EQ(r.status, Status::Ok);
+    CHECK_EQ(p.dev.gain, 1);
+    // A bad op: an error, not silence.
+    Result bad;
+    p.client.endpoint().requestFields(ip(2), "\"op\":\"frobnicate\",\"path\":\"/lamp\"", capture(bad));
+    p.net.run();
+    CHECK_EQ(bad.calls, 1);
+    CHECK_EQ(bad.status, Status::BadRequest);
+    // The server saw every envelope: its requests counter, the host of the
+    // board's received counter.
+    CHECK_EQ(p.server.endpoint().stats().requests, 5u);
+}
+
 // Api::tokensChanged(): a peer's token is checked again; a trusted peer
 // keeps its subscriptions.
 TEST(udp_tokens_changed) {
