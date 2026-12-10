@@ -1,10 +1,8 @@
-// The query's decisions (src/tesser/query_options.cpp), through the host copy
-// of ESP-IDF's splitter (test/query_split.h): what ESP's readQuery() makes of
-// a query string (docs/DESIGN.md section 10.2).
+// The query's decisions and its splitter (src/tesser/query_options.cpp): what
+// ESP's readQuery() makes of a query string (docs/DESIGN.md section 10.2).
 #pragma once
 
 #include "check.h"
-#include "query_split.h"
 #include "tesser/query_options.h"
 
 namespace query_options_cases {
@@ -12,7 +10,9 @@ namespace query_options_cases {
 using tesser::parseQueryOptions;
 using tesser::Query;
 using tesser::QueryText;
-using tesser::test::httpdLookup;
+using tesser::queryLookup;
+using tesser::QueryValue;
+using tesser::queryValue;
 using tesser::View;
 
 namespace {
@@ -23,15 +23,12 @@ struct Parsed {
 };
 
 // True when `query` parses: no parameter present but invalid.
-bool parses(const char* query, Parsed& out) { return parseQueryOptions(query, httpdLookup(query), out.request, out.text); }
+bool parses(const char* query, Parsed& out) { return parseQueryOptions(query, queryLookup(query), out.request, out.text); }
 
 }  // namespace
 
 TEST(query_options_takes_the_documented_values) {
     Parsed p;
-    // The bare sub goes last: ESP-IDF's splitter skips the pair after a bare
-    // flag (its '=' ends the scan), so a valued parameter behind one is lost
-    // (query_options_a_bare_flag_swallows_the_next_pair below).
     CHECK(parses("depth=3&keys=a,b&exclude=c&view=hash&interval=250&changes=false"
                  "&events=toast&snapshot=false&remotes=false&persist=false&at=17"
                  "&shape=%7B%22a%22:1%7D&filename=a%20b.bin&sub",
@@ -98,29 +95,52 @@ TEST(query_options_takes_the_boundaries) {
     CHECK(parses("events=toast", r));
     CHECK(r.request.query.events);
     CHECK(r.request.query.eventHint == "toast");
-    // Keys match without case, as ESP-IDF's splitter does.
+    // Keys match without case, as ESP-IDF's splitter's do.
     CHECK(parses("DEPTH=7", r));
     CHECK_EQ(r.request.query.depth, 7);
 }
 
-// ESP-IDF's splitter (httpd_query_key_value) ends its scan of a pair at the
-// next '=', so a bare flag (?sub, without '=') swallows the pair behind it:
-// its value never reaches any lookup. The flag itself still reads (flagParam
-// scans the raw query), but a valued parameter after a bare one is lost.
-// This is the splitter's behaviour, which readQuery() inherits, and it bites
-// a real client: TesserUI sends the bare form followed by its options
-// (web/src/client/http.ts builds "?sub&depth=D&keys=K&interval=100"), so the
-// node subscribes with the default depth instead of the one asked. Pinned
-// here so a change in the host copy (or the fix -- proposed card
-// query-bare-flag-swallows-pair -- that parses the pairs itself) shows up.
-TEST(query_options_a_bare_flag_swallows_the_next_pair) {
+// ESP-IDF's httpd_query_key_value looks for the next '=' from where a pair
+// starts, so a bare flag ran into the pair behind it: "?sub&depth=2" lost its
+// depth, and TesserUI sends that form. Our splitter ends a pair at its '&'.
+TEST(query_options_a_bare_flag_keeps_the_next_pair) {
     Parsed p;
     CHECK(parses("sub&interval=250", p));
     CHECK(p.text.sub);
-    CHECK_EQ(p.request.query.interval, 0u);  // lost to the splitter, not parsed
+    CHECK_EQ(p.request.query.interval, 250u);
     Parsed q;
-    CHECK(parses("sub=1&interval=250", q));
-    CHECK_EQ(q.request.query.interval, 250u);
+    CHECK(parses("sub&depth=2&keys=a,b&interval=100", q));
+    CHECK(q.text.sub);
+    CHECK_EQ(q.request.query.depth, 2);
+    CHECK_EQ(q.text.keys, "a,b");
+    CHECK_EQ(q.request.query.interval, 100u);
+    Parsed r;
+    CHECK(parses("depth=1&sub", r));
+    CHECK(r.text.sub);
+    CHECK_EQ(r.request.query.depth, 1);
+}
+
+TEST(query_options_splits_pairs) {
+    char buf[16];
+    // A bare key is found, with an empty value.
+    CHECK(queryValue("sub&depth=2", "sub", buf, sizeof(buf)) == QueryValue::Found);
+    CHECK_EQ(std::string(buf), "");
+    // Keys match without case; the first occurrence wins.
+    CHECK(queryValue("Depth=3&depth=4", "depth", buf, sizeof(buf)) == QueryValue::Found);
+    CHECK_EQ(std::string(buf), "3");
+    // A value keeps any '=' after the first, raw (not decoded).
+    CHECK(queryValue("keys=a=b%2C", "keys", buf, sizeof(buf)) == QueryValue::Found);
+    CHECK_EQ(std::string(buf), "a=b%2C");
+    // Empty pairs, a key that is a prefix of another, and absent keys.
+    CHECK(queryValue("&&depthx=1&&depth=5&", "depth", buf, sizeof(buf)) == QueryValue::Found);
+    CHECK_EQ(std::string(buf), "5");
+    CHECK(queryValue("dep=1&depthx", "depth", buf, sizeof(buf)) == QueryValue::NotFound);
+    CHECK(queryValue("", "depth", buf, sizeof(buf)) == QueryValue::NotFound);
+    CHECK(queryValue(nullptr, "depth", buf, sizeof(buf)) == QueryValue::NotFound);
+    // A value that doesn't fit, its end included, is refused.
+    CHECK(queryValue("keys=0123456789abcde", "keys", buf, sizeof(buf)) == QueryValue::Found);
+    CHECK(queryValue("keys=0123456789abcdef", "keys", buf, sizeof(buf)) == QueryValue::Truncated);
+    CHECK(queryValue("keys=1", "keys", buf, 0) == QueryValue::Truncated);
 }
 
 TEST(query_options_refuses_what_it_cannot_take) {
@@ -170,7 +190,7 @@ TEST(query_options_leaves_an_empty_query_alone) {
     CHECK(p.text.eventHint.empty());
     // No query at all: the same defaults, and nothing is looked up.
     Parsed q;
-    CHECK(parseQueryOptions(nullptr, httpdLookup(nullptr), q.request, q.text));
+    CHECK(parseQueryOptions(nullptr, queryLookup(nullptr), q.request, q.text));
     CHECK(q.request.query.depth == Query::kUnlimited);
     CHECK(!q.text.sub);
 }

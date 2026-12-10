@@ -72,13 +72,9 @@ bool readQuery(httpd_req_t* req, Request& request, QueryText& text, Reply& reply
         writeError(reply, Status::Internal, Reason::LowMemory, path, "out of memory");
         return false;
     }
-    QueryLookup lookup = [query](const char* key, char* buf, size_t cap) {
-        esp_err_t err = httpd_query_key_value(query, key, buf, cap);
-        if (err == ESP_ERR_NOT_FOUND) return QueryValue::NotFound;
-        if (err != ESP_OK) return QueryValue::Truncated;
-        return QueryValue::Found;
-    };
-    bool ok = parseQueryOptions(query, lookup, request, text);
+    // Our splitter, not httpd_query_key_value: a bare flag (?sub) would
+    // swallow the pair after it there (query_options.h).
+    bool ok = parseQueryOptions(query, queryLookup(query), request, text);
     free(query);
     if (!ok) {
         writeError(reply, Status::BadRequest, path, "invalid query parameter");
@@ -103,7 +99,7 @@ std::string requestToken(httpd_req_t* req) {
         std::string query(qlen + 1, '\0');
         std::string value(kMaxToken + 2, '\0');
         if (httpd_req_get_url_query_str(req, &query[0], query.size()) == ESP_OK &&
-            httpd_query_key_value(query.c_str(), "token", &value[0], value.size()) == ESP_OK) {
+            queryValue(query.c_str(), "token", &value[0], value.size()) == QueryValue::Found) {
             size_t n = urlDecode(&value[0], strlen(value.c_str()), true);
             token.assign(value.data(), n);
         }
