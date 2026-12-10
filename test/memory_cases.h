@@ -81,6 +81,61 @@ TEST(memory_reply_refused_when_heap_is_short) {
     CHECK_EQ(p.call(tesser::Op::Get, "/lamp/brightness").body, "128");
 }
 
+// A largest-free-block probe that counts the calls, and the block it
+// reports: growFor() walks the heap once per call, so the count says how
+// much a reply's growth churned (the case below). Restored after.
+inline size_t g_countedLargest = SIZE_MAX;
+inline size_t g_largestCalls = 0;
+inline size_t countedProbe() {
+    g_largestCalls++;
+    return g_countedLargest;
+}
+struct CountedHeap {
+    NoPsram noPsram;
+    explicit CountedHeap(size_t largest) {
+        g_countedLargest = largest;
+        g_largestCalls = 0;
+        tesser::setLargestFreeBlockProbe(&countedProbe);
+    }
+    ~CountedHeap() { tesser::setLargestFreeBlockProbe(nullptr); }
+};
+
+TEST(memory_growfor_exact_churn) {
+    // A buffer short of the 1.5x growth jumps once, not once per write:
+    // when the half doesn't fit but the need does, growFor() takes exactly
+    // the need, so every write past it walks the heap, reserves and copies
+    // the whole buffer again. Measured on the host with the probes below
+    // (largest block 7,000, free heap 100 KB, floor 8,192): a reply of
+    // nearly its final size (an Api with 300 int values v0..v299, GET /)
+    // made 443 largestFreeBlock() calls and 231 allocations, where with
+    // room it is 4 calls and 13. The middle capacity growFor() tries
+    // (the largest the block allows, clamped to [need, grown]) ends the
+    // churn; the call count is its measurable part.
+    CountedHeap heap(7000);
+    Floor floor(8192, 100000);
+    cases::Resp r;
+    {
+        std::vector<int> values(300);
+        std::vector<std::string> names;
+        names.reserve(300);  // the names outlive the API, which keeps them
+        tesser::Api api;
+        for (int i = 0; i < 300; i++) {
+            values[i] = i;
+            names.push_back("v" + std::to_string(i));
+            api.value(names.back().c_str(), values[i]);
+        }
+        r = cases::request(api, tesser::Op::Get, "/");
+    }
+    printf("memory_growfor_exact_churn: status=%d body=%u bytes, %u largestFreeBlock calls\n",
+           (int)r.status, (unsigned)r.body.size(), (unsigned)g_largestCalls);
+    // The reply went out one way or the other, and the growth was really
+    // attempted (not a pass on an empty count)...
+    CHECK(r.status == Status::Ok || r.status == Status::Busy);
+    CHECK(g_largestCalls >= 1);
+    // ...that did not churn: at most 10 heap walks for the whole reply.
+    CHECK(g_largestCalls <= 10);
+}
+
 TEST(memory_notification_waits_for_room) {
     cases::Device d;
     std::string big(3000, 'x');

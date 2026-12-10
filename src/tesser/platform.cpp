@@ -312,10 +312,11 @@ size_t largestFreeBlock(Pool pool) {
 // What a small buffer's growth leaves of the heap.
 constexpr size_t kSmallGrowthSlack = 1024;
 
-// A buffer grows by half again at a time; short of room for that, by just
-// what it needs (a reply nearly its full size: measured on DEVKIT-R1, a 4 KB
-// download chunk's reply was refused for growing to 5.9 KB). The growth stays
-// reserved until the buffer has it.
+// A buffer grows by half again at a time; short of room for that, by the
+// largest capacity the block allows (one read of it), and as a last resort
+// by just what it needs (a reply nearly its full size: measured on
+// DEVKIT-R1, a 4 KB download chunk's reply was refused for growing to
+// 5.9 KB). The growth stays reserved until the buffer has it.
 void reserveExactly(std::string& s, size_t capacity) {
     if (capacity <= s.capacity()) return;
     // Copied into a new string, reserved from its small buffer: the same
@@ -348,7 +349,25 @@ bool growFor(std::string& s, size_t need) {
         // One block that size, a copy further down, and headroom.
         return held && (capacity <= 1024 || largestFreeBlock(held.pool()) >= capacity + need + 1024);
     };
-    size_t capacity = grown > need && fits(grown) ? grown : fits(need) ? need : 0;
+    size_t capacity = 0;
+    if (grown > need && fits(grown)) {
+        capacity = grown;
+    } else if (grown > need) {
+        // Short of room for the half again: the largest capacity the block
+        // allows, clamped to [need, grown], so the writes after this one
+        // fit too instead of each walking the heap, reserving and copying
+        // the whole buffer (a reply of nearly its final size made one such
+        // jump per write: 443 largestFreeBlock() calls for a 3.5 KB reply
+        // at a 7 KB block, docs/DESIGN.md section 15). One read for the
+        // estimate; fits() has the last word, and the need stays below.
+        size_t largest = largestFreeBlock(mallocPool(grown));
+        if (largest > need + kSmallGrowthSlack) {
+            size_t middle = largest - need - kSmallGrowthSlack;
+            if (middle > grown) middle = grown;
+            if (middle > need && fits(middle)) capacity = middle;
+        }
+    }
+    if (!capacity && fits(need)) capacity = need;
     if (!capacity) return false;
     reserveExactly(s, capacity);
     return true;  // released: the heap shows the buffer now
@@ -366,7 +385,22 @@ bool growFor(Bytes& b, size_t need) {
         held = memoryBudget().reserve(capacity, 0, false, true, Pool::Large);
         return held && (capacity <= 1024 || largestFreeBlock(held.pool()) >= capacity + 1024);
     };
-    size_t capacity = grown > need && fits(grown) ? grown : fits(need) ? need : 0;
+    size_t capacity = 0;
+    if (grown > need && fits(grown)) {
+        capacity = grown;
+    } else if (grown > need) {
+        // The middle capacity as the string's (its check is the capacity
+        // and the 1 KB headroom, no copy counted): the largest the block
+        // allows, clamped to [need, grown], one read for the estimate;
+        // fits() has the last word and the need stays the last resort.
+        size_t largest = largestFreeBlock(Pool::Large);
+        if (largest > kSmallGrowthSlack) {
+            size_t middle = largest - kSmallGrowthSlack;
+            if (middle > grown) middle = grown;
+            if (middle > need && fits(middle)) capacity = middle;
+        }
+    }
+    if (!capacity && fits(need)) capacity = need;
     return capacity && b.reserve(capacity, held ? held.pool() : Pool::Large);
 }
 
