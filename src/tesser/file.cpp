@@ -105,8 +105,12 @@ void FileTransfer::close() {
     claimed_ = false;
     if (relay_) relay_->close();
     relay_.reset();
-    relayBuf_.clear();
-    relayBuf_.shrink_to_fit();
+    // Give the relay buffer back: vector::shrink_to_fit() is a no-op under
+    // -fno-exceptions (libstdc++ copies-and-swaps only inside a try/catch,
+    // as persistence's defaults do), so swap with an empty vector -- which
+    // clears it too. Otherwise a gateway that relayed a large blob keeps
+    // the reserve()'d bytes after the transfer closes.
+    std::vector<uint8_t>().swap(relayBuf_);
     relayAt_ = 0;
     relayReply_.clear();
     relaySize_ = -1;

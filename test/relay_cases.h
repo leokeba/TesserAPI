@@ -1253,4 +1253,29 @@ TEST(relay_owned_reply_busy_line_waits_without_copying) {
     }
 }
 
+TEST(relay_buffer_released_on_close) {
+    // Scenario: a gateway's relayed transfer grows its relay buffer to hold
+    // the largest chunk (relayBuf_'s reserve()), and the relay closes while
+    // the transfer object still lives: the peer's relay is gone (as when a
+    // remote node drops), and the next write() buffers its bytes, then finds
+    // the relay closed and runs FileTransfer::close(). Its shrink_to_fit()
+    // is a no-op under -fno-exceptions, so the capacity the reserve() took
+    // is kept after close: on ESP32 a gateway that relayed a large blob
+    // keeps holding those heap bytes (docs/DESIGN.md section 15).
+    Rig r;
+    FileTransfer t(r.gateway);  // Remotes::Return: openUpload only claims.
+    tesser::Client client;
+    client.authenticated = true;
+    tesser::StringReply reply;
+    CHECK(t.openUpload("/dev/big", client, 3000, reply) == FileTransfer::Open::Remote);
+    t.relay()->close();  // The peer's relay is gone, as when a node drops.
+    // 1500 bytes are buffered (reserve + insert), then flushRelay() sees the
+    // closed relay: "no upload in progress", and FileTransfer::close() ran.
+    CHECK(!t.write(reinterpret_cast<const uint8_t*>(r.big.data()), 1500, reply));
+    CHECK(reply.body.find("no upload in progress") != std::string::npos);
+    // The close gave the buffer back: its capacity is 0, not the ~1500 the
+    // reserve() took (shrink_to_fit() was a no-op under -fno-exceptions).
+    CHECK_EQ(t.relayCapacity(), 0u);
+}
+
 }  // namespace relay_cases

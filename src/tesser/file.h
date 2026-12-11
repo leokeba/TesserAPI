@@ -171,6 +171,9 @@ public:
     void cancel();
     // The relay of a transfer below a remote node, or null.
     const std::shared_ptr<FileRelay>& relay() const { return relay_; }
+    // The relay buffer's capacity: what a close that gave the buffer back
+    // leaves is 0 (host test relay_buffer_released_on_close).
+    size_t relayCapacity() const { return relayBuf_.capacity(); }
 
     // Used by Api::claimTransfer(), under the API lock: aborts the transfer
     // if it has been idle for `idleMs` (0: never) and isn't busy. True if it
