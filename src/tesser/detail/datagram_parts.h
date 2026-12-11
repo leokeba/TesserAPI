@@ -163,6 +163,7 @@ public:
         std::shared_ptr<Builder> rebuild;  // or how to make it again (requestBuilt())
         bool held = false;     // waiting for the token's answer before it is sent
         bool retried = false;  // sent again once already
+        Delivery delivery = Delivery::Reliable;  // how it goes out (and is sent again)
     };
 
     explicit CallTable(DatagramEndpoint& endpoint) : ep_(endpoint) {}
@@ -170,7 +171,8 @@ public:
     uint32_t nextId();
     bool send(const PeerAddress& to, uint32_t id, std::string envelope, ResponseHandler done, uint32_t timeoutMs,
               const void* owner, bool internal = false, RawHandler raw = nullptr,
-              std::shared_ptr<Builder> rebuild = nullptr, Bytes owned = Bytes());
+              std::shared_ptr<Builder> rebuild = nullptr, Bytes owned = Bytes(),
+              Delivery delivery = Delivery::Reliable);
     bool broadcast(const PeerAddress& to, std::string_view path, Op op, std::string_view bodyJson,
                    BroadcastHandler onReply, uint32_t windowMs, const void* owner);
     // An "ok" reply to a requestRaw() call: false if it isn't one, for
@@ -205,6 +207,7 @@ private:
         uint32_t id;
         std::string text;
         std::shared_ptr<Builder> rebuild;
+        Delivery delivery = Delivery::Reliable;
     };
     // A held call's text, built again from its builder.
     static std::string rebuilt(const Builder& build, uint32_t id);

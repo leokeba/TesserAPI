@@ -94,9 +94,12 @@ public:
     // with Status::Timeout / Status::Busy. `body` is JSON text (or empty).
     // Returns false (without calling `done`) if it couldn't be sent.
     // `owner` tags the call so cancelCalls(owner) can drop it.
+    // `delivery`: how the request goes out; `Delivery::Probe` sends it once,
+    // unacknowledged — a route's health check, whose answer is any message
+    // from the peer, not an acknowledgement (docs/DESIGN.md section 14.1).
     bool request(const PeerAddress& to, Op op, std::string_view path, std::string_view bodyJson,
                  ResponseHandler done, const Query& query = Query(), uint32_t timeoutMs = 0,
-                 const void* owner = nullptr);
+                 const void* owner = nullptr, Delivery delivery = Delivery::Reliable);
     bool request(const PeerAddress& to, Op op, std::string_view path, JsonVariantConst body, ResponseHandler done,
                  const Query& query = Query(), uint32_t timeoutMs = 0, const void* owner = nullptr);
     // Same, but an "ok" reply's body reaches `raw` as the peer's JSON text,

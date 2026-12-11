@@ -333,7 +333,7 @@ bool UdpLink::sendMessage(const PeerAddress& to, std::string message, Delivery d
     if (!running_ || message.size() > options_.maxMessage) return false;
     size_t size = options_.fragmentSize;
     uint8_t count = static_cast<uint8_t>(message.empty() ? 1 : (message.size() + size - 1) / size);
-    // Broadcasts can't be acknowledged; LatestOnly goes once too.
+    // Broadcasts can't be acknowledged; LatestOnly and a probe go once too.
     bool broadcast = to.length == 0 || delivery == Delivery::BestEffort;
     bool reliable = delivery == Delivery::Reliable && !broadcast;
     {

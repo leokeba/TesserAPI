@@ -126,6 +126,11 @@ enum class Delivery : uint8_t {
     Reliable,    // retransmitted until acknowledged (requests, responses, events)
     LatestOnly,  // a newer message supersedes older ones
     BestEffort,  // sent once: broadcast
+    Probe,       // sent once, unicast, unacknowledged: a route's health check.
+                 // The peer's answer, any message, is what it waits for, not an
+                 // acknowledgement; a lost one costs the link nothing to try
+                 // again, and the route's offline state — not Stats::failed —
+                 // shows the peer is gone.
 };
 
 class Api;

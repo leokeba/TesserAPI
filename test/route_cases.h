@@ -868,6 +868,31 @@ TEST(route_probe_backoff) {
     CHECK_EQ(probes, 7);
 }
 
+// A probe of a route whose peer doesn't answer is a health check, not an
+// application message: it goes out once, unacknowledged, and its loss is
+// the route's offline state, not the link's failed count. The 2026-12-10
+// HIL run: probes of a peer restarting tripped e2e_udp's nothing_failed
+// (failed 0->3, retransmits 18) while every check of the suite passed.
+TEST(route_a_dead_route_probe_goes_once) {
+    Rig r;
+    RemoteNode& ghost = r.master.remote("ghost", r.gwUdp.endpoint(), ip(9));
+    r.gwUdp.endpoint().forgetPeer(ip(9));  // nothing lives there: the route goes offline
+    r.gwUdp.endpoint().process();
+    CHECK(!ghost.online());
+    int probes = 0;
+    r.net.lose = [&probes](const udp_cases::Net::Datagram& d) {
+        if (d.to != ip(9)) return false;
+        probes++;
+        return true;
+    };
+    uint32_t failed = r.gwUdp.stats().failed;
+    uint32_t retx = r.gwUdp.stats().retransmits;
+    r.advance(8600);  // the probe is due 5 s after the route, its next round 10 s later
+    CHECK_EQ(probes, 1);
+    CHECK_EQ(r.gwUdp.stats().failed - failed, 0u);
+    CHECK_EQ(r.gwUdp.stats().retransmits - retx, 0u);
+}
+
 TEST(route_order_text) {
     std::vector<tesser::RouteKind> order;
     CHECK(tesser::parseRouteOrder("udp/ethernet, nowtp,udp/wifi , udp", order));

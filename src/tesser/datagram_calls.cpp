@@ -250,7 +250,8 @@ std::string CallTable::rebuilt(const Builder& build, uint32_t id) {
 }
 
 bool CallTable::send(const PeerAddress& to, uint32_t id, std::string envelope, ResponseHandler done, uint32_t timeoutMs,
-                     const void* owner, bool internal, RawHandler raw, std::shared_ptr<Builder> rebuild, Bytes owned) {
+                     const void* owner, bool internal, RawHandler raw, std::shared_ptr<Builder> rebuild, Bytes owned,
+                     Delivery delivery) {
     // Larger than the peer takes: not sent, rather than lost on the way or
     // refused there.
     size_t size = owned.data() ? owned.size() : envelope.size();
@@ -268,7 +269,7 @@ bool CallTable::send(const PeerAddress& to, uint32_t id, std::string envelope, R
         // A token's own "auth" doesn't count: it would hold up what waits for it.
         if (!internal && calls_.size() >= ep_.options_.maxCalls) return false;
         Slot slot{id, to, now + (timeoutMs ? timeoutMs : ep_.options_.timeoutMs), std::move(done), owner, nullptr, now,
-                      std::move(raw), std::string(), nullptr, false, false};
+                  std::move(raw), std::string(), nullptr, false, false, delivery};
         if (PeerTable::Presented* a = internal ? nullptr : ep_.peers_.presented(to)) {
             // Kept to go again: its builder, or a copy, while it waits for
             // the token's answer, or if small. A large one to a peer that took
@@ -299,8 +300,8 @@ bool CallTable::send(const PeerAddress& to, uint32_t id, std::string envelope, R
     }
     // Taken by the link, not copied (a large envelope on a short heap).
     if (owned.data()) {
-        if (ep_.ownedSend_(to, std::move(owned), Delivery::Reliable)) return true;
-    } else if (ep_.send_ && ep_.send_(to, std::move(envelope), Delivery::Reliable)) {
+        if (ep_.ownedSend_(to, std::move(owned), delivery)) return true;
+    } else if (ep_.send_ && ep_.send_(to, std::move(envelope), delivery)) {
         return true;
     }
     MutexGuard guard(ep_.mutex_);
@@ -333,7 +334,7 @@ void CallTable::setToken(const PeerAddress& peer, std::string_view token) {
             for (Slot& c : calls_) {
                 if (c.held && c.to == peer) {
                     c.held = false;
-                    released.push_back(Held{c.id, c.text, c.rebuild});
+                    released.push_back(Held{c.id, c.text, c.rebuild, c.delivery});
                 }
             }
             ep_.peers_.stopPresenting(peer);
@@ -352,7 +353,7 @@ void CallTable::setToken(const PeerAddress& peer, std::string_view token) {
 void CallTable::release(const PeerAddress& peer, const std::vector<Held>& held) {
     for (const Held& h : held) {
         std::string t = h.rebuild ? rebuilt(*h.rebuild, h.id) : h.text;  // built outside the lock
-        if (ep_.send_ && !t.empty()) ep_.send_(peer, std::move(t), Delivery::Reliable);
+        if (ep_.send_ && !t.empty()) ep_.send_(peer, std::move(t), h.delivery);
     }
 }
 
@@ -408,7 +409,7 @@ void CallTable::authDone(const PeerAddress& peer, Status status, JsonVariantCons
             for (Slot& c : calls_) {
                 if (c.held && c.to == peer) {
                     c.held = false;
-                    released.push_back(Held{c.id, c.text, c.rebuild});
+                    released.push_back(Held{c.id, c.text, c.rebuild, c.delivery});
                 }
             }
             for (RemoteNode* r : ep_.mounts_.remotes()) {
@@ -575,9 +576,11 @@ bool DatagramEndpoint::requestRaw(const PeerAddress& to, Op op, std::string_view
 }
 
 bool DatagramEndpoint::request(const PeerAddress& to, Op op, std::string_view path, std::string_view bodyJson,
-                               ResponseHandler done, const Query& query, uint32_t timeoutMs, const void* owner) {
+                               ResponseHandler done, const Query& query, uint32_t timeoutMs, const void* owner,
+                               Delivery delivery) {
     uint32_t id = calls_.nextId();
-    return calls_.send(to, id, buildRequestEnvelope(id, op, path, query, bodyJson), std::move(done), timeoutMs, owner);
+    return calls_.send(to, id, buildRequestEnvelope(id, op, path, query, bodyJson), std::move(done), timeoutMs, owner,
+                       false, nullptr, nullptr, Bytes(), delivery);
 }
 
 bool DatagramEndpoint::request(const PeerAddress& to, Op op, std::string_view path, JsonVariantConst body,

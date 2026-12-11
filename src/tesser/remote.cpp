@@ -415,12 +415,16 @@ void RemoteNode::tick(const DatagramEndpoint& by, uint32_t nowMs) {
     }
 
     // Offline routes: does the device answer? Any reply puts the route back.
+    // The probe goes out once, unacknowledged (Delivery::Probe): a route's
+    // offline state — not the link's failed count — shows the peer is gone
+    // (the 2026-12-10 HIL run: probes of a restarting peer tripped
+    // e2e_udp's nothing_failed while every check of the suite passed).
     routes_.inheritProbe(api_.load());
     for (const Route& r : routes_.dueProbes(nowMs)) {
         Query q;
         q.depth = 0;
-        r.endpoint->request(
-            r.peer, Op::Get, remotePath_, std::string_view(), [](Status, JsonVariantConst) {}, q, timeoutMs_, this);
+        r.endpoint->request(r.peer, Op::Get, remotePath_, std::string_view(), [](Status, JsonVariantConst) {}, q,
+                            timeoutMs_, this, Delivery::Probe);
     }
 
     detail::UpstreamCache* u = upstreamIf();
