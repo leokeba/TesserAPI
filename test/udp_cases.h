@@ -859,6 +859,41 @@ TEST(udp_restarted_peer) {
     CHECK_EQ(p.call(tesser::Op::Get, "/lamp/on").body, "false");
 }
 
+// A restart is told even when this endpoint already had the peer offline (an
+// earlier loss having put it there): a restart is final and ends any grace
+// wait (docs/DESIGN.md section 14.4, "Peer lost"). TesserKIT covers it
+// through Peers' watchDevices rig (test/peers_cases.h,
+// peers_restart_after_a_loss_is_told); this is the layer-local case for
+// TesserAPI's own guarantee.
+TEST(udp_restarted_told_after_a_silent_loss) {
+    // The Pair rig, as udp_restarted_peer above: a server with a device, a
+    // client without one.
+    Pair p;
+    std::vector<tesser::PeerLoss> lost;
+    p.server.endpoint().onPeerLost(
+        [&](const PeerAddress&, const PeerAddress&, tesser::PeerLoss why) { lost.push_back(why); });
+    // The scenario, modelled on udp_restart_forgets_only_that_peers_partials
+    // with a loss told first:
+    // - the server hears the client (a subscribe), so the peer is online;
+    // - the server forgets the client's peer with PeerLoss::Silent and the
+    //   net runs: process() drops it and the handler hears "silent"; the
+    //   peer is offline at this endpoint, though still known;
+    // - the client restarts with a new nonce (stop(), start(0x5555)): its
+    //   broadcast query arrives with the new nonce, the server queues
+    //   PeerLoss::Restarted, and dropPeer() tells the handler though
+    //   wasHeard is false.
+    CHECK_EQ(p.call(tesser::Op::Subscribe, "/lamp").status, Status::Ok);
+    p.server.endpoint().forgetPeer(ip(1), tesser::PeerLoss::Silent);
+    p.net.run();
+    CHECK_EQ(lost.size(), 1u);
+    CHECK(lost[0] == tesser::PeerLoss::Silent);
+    p.client.stop();
+    p.client.start(0x5555);
+    p.net.run();
+    CHECK_EQ(lost.size(), 2u);
+    if (lost.size() == 2) CHECK(lost[1] == tesser::PeerLoss::Restarted);
+}
+
 TEST(udp_side_channel) {
     // Datagrams of another protocol on the link's socket (a network clock's
     // exchanges), with when each left and arrived (docs/DESIGN.md section
