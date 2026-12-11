@@ -504,7 +504,10 @@ void RemoteNode::forward(Api& api, const Request& request, std::string_view rest
     // path and query to the body.
     size_t takes = r.endpoint->peerLimit(r.peer);
     if (takes && !request.body.isNull() && measureJson(request.body) + request.path.size() + 128 > takes) {
-        char message[64];
+        // The longest output fits: 46 characters of text + up to 20 digits
+        // (%lu) + the NUL is 67, the upper bound gcc's -Wformat-truncation
+        // computes at -O2. 64 failed -Werror=format-truncation there.
+        char message[72];
         snprintf(message, sizeof(message), "the remote node takes messages of up to %lu bytes",
                  static_cast<unsigned long>(takes));
         return writeError(reply, Status::TooLarge, basePath, message);
