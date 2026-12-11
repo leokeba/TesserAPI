@@ -17,12 +17,13 @@
 //   (http_server.cpp) cannot wrap; every read is bounded by the truncated
 //   value, and the bytes a truncated body leaves behind go to the next
 //   request's parse. The truncation is ESP-IDF's, upstream of this code.
-// - Chunked request bodies: httpd decodes none (content_len stays 0 and
-//   httpd_req_recv returns 0); a handler would see an empty body, and the
-//   unread chunk bytes poison the next request's parse. Not this code's
-//   arithmetic: serve() refuses a chunked body with 501 before any body
-//   path (http::isChunkedBody, http_checks.h, host-tested) and closes the
-//   connection, the length being unknown.
+// - Transfer-Encoding request bodies: httpd decodes no coding on the
+//   request path (content_len stays 0 and httpd_req_recv returns 0); a
+//   handler would see an empty body, and the unread bytes poison the next
+//   request's parse. Not this code's arithmetic: serve() refuses any
+//   non-empty coding list with 501 before any body path
+//   (http::bodyFramingUnderstood, http_checks.h, host-tested) and closes
+//   the connection, the length being unknown.
 // - httpd_ws.c assigns a frame's 64-bit wire length to frame.len (size_t)
 //   without a check, so on a 32-bit target a 2^32 - 1 wire length arrives
 //   as SIZE_MAX. http::admitWsFrame() (http_checks.h, host-tested) refuses

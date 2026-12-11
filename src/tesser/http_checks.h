@@ -41,14 +41,16 @@ std::string contentDisposition(std::string_view name);
 // as SIZE_MAX, where len + 1 would wrap to 0 — a reservation of nothing,
 // then an allocation of len bytes. `room` receives len + 1 when admitted.
 bool admitWsFrame(size_t len, size_t limit, size_t& room);
-// Whether a request's Transfer-Encoding announces a chunked body: its coding
-// list contains "chunked", without case, alone or among other codings.
-// esp_http_server (IDF 6.1) decodes chunked only on the response path: on a
-// request the unknown length reads as content_len = 0 (httpd_parse.c), so an
-// upload would finish as a 0-byte file and the unread chunk bytes would
-// poison the next request's parse on the connection. RFC 9112 section 6.1:
-// refuse a Transfer-Encoding the server does not understand.
-bool isChunkedBody(std::string_view transferEncoding);
+// Whether a request's Transfer-Encoding announces a body the server can
+// read: understood when the coding list is empty or blank, and not
+// understood -- so serve() refuses the request with 501 -- when it names any
+// coding, without case, alone or among others, with or without surrounding
+// whitespace. esp_http_server (IDF 6.1) decodes no coding on the request
+// path: an announced body's unknown length reads as content_len = 0
+// (httpd_parse.c), so the body would read as empty and the unread bytes
+// would poison the next request's parse on the connection. RFC 9112 section
+// 6.1: refuse a Transfer-Encoding the server does not understand.
+bool bodyFramingUnderstood(std::string_view transferEncoding);
 
 }  // namespace http
 }  // namespace tesser

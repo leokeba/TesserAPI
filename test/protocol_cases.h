@@ -360,34 +360,62 @@ TEST(protocol_ws_frame_admission) {
 }
 
 TEST(protocol_http_body_framing) {
-    // A request carrying Transfer-Encoding: chunked must be refused with
-    // 501 before any body path (RFC 9112 section 6.1: a server must refuse
-    // a Transfer-Encoding it does not understand). esp_http_server (IDF 6.1)
-    // decodes chunked only on the response path; on a request an unknown
-    // length becomes content_len = 0 (httpd_parse.c:371), so a chunked
-    // upload to a file node finishes as a 0-byte file and a chunked JSON
-    // body reads as no body, while the unread chunk bytes poison the next
-    // request's parse on that connection.
+    // A request carrying a Transfer-Encoding the server does not decode must
+    // be refused with 501 before any body path (RFC 9112 section 6.1: a
+    // server must refuse a Transfer-Encoding it does not understand).
+    // esp_http_server (IDF 6.1) decodes none on the request path: an
+    // announced coding's unknown length becomes content_len = 0
+    // (httpd_parse.c:371), so an upload to a file node finishes as a 0-byte
+    // file and a JSON body reads as no body, while the unread bytes poison
+    // the next request's parse on that connection -- exactly as chunked did
+    // before 1c4673e, and as any other coding does.
     //
-    // The extracted header check (tesser::http, http_checks) recognises a
-    // chunked body in any case, alone or among other codings; serve() then
-    // refuses with 501 and closes the connection (the length is unknown,
-    // so there is nothing to drain).
-    using tesser::http::isChunkedBody;
+    // The extracted header check (tesser::http, http_checks) reports the
+    // framing understood only when the coding list is empty or blank;
+    // serve() then refuses with 501 and closes the connection (the length
+    // is unknown, so there is nothing to drain).
+    using tesser::http::bodyFramingUnderstood;
     // Absent or empty: the body is read as usual.
-    CHECK(!isChunkedBody(""));
-    // Chunked, in any case, with or without surrounding whitespace.
-    CHECK(isChunkedBody("chunked"));
-    CHECK(isChunkedBody("Chunked"));
-    CHECK(isChunkedBody("CHUNKED"));
-    CHECK(isChunkedBody(" chunked "));
+    CHECK(bodyFramingUnderstood(""));
+    // A coding in any case, with or without surrounding whitespace: none is
+    // decoded, so the framing is not understood.
+    CHECK(!bodyFramingUnderstood("chunked"));
+    CHECK(!bodyFramingUnderstood("Chunked"));
+    CHECK(!bodyFramingUnderstood("CHUNKED"));
+    CHECK(!bodyFramingUnderstood(" chunked "));
     // Among other codings, on either side.
-    CHECK(isChunkedBody("gzip, chunked"));
-    CHECK(isChunkedBody("chunked, gzip"));
-    // Not chunked: not this check's refusal (other codings are out of its
-    // scope), and a coding that merely contains the word is not chunked.
-    CHECK(!isChunkedBody("gzip"));
-    CHECK(!isChunkedBody("notchunked"));
+    CHECK(!bodyFramingUnderstood("gzip, chunked"));
+    CHECK(!bodyFramingUnderstood("chunked, gzip"));
+    // Any other coding, including one that merely contains the word: also
+    // not understood, also refused.
+    CHECK(!bodyFramingUnderstood("gzip"));
+    CHECK(!bodyFramingUnderstood("notchunked"));
+    // A list of nothing but whitespace: no coding on the wire, read as
+    // usual.
+    CHECK(bodyFramingUnderstood(" "));
+}
+
+TEST(protocol_http_te_gzip_refused) {
+    // Scenario, from protocol_http_body_framing above (card
+    // http-te-nonchunked): a request carrying `Transfer-Encoding: gzip` must
+    // be refused with 501, as a chunked one is. esp_http_server (IDF 6.1)
+    // decodes no coding on the request path, so the unknown length becomes
+    // content_len = 0 (httpd_parse.c:371): the body reads as empty and its
+    // unread bytes poison the next request's parse on that connection,
+    // exactly as chunked did before 1c4673e. RFC 9112 section 6.1 requires
+    // refusing a Transfer-Encoding the server does not understand.
+    //
+    // The header check (tesser::http, http_checks) reports the framing not
+    // understood, and serve() then refuses with 501 before readQuery and
+    // closes; the status and the close are the glue's (ESP-only), the
+    // decision is this check's.
+    using tesser::http::bodyFramingUnderstood;
+    // "gzip" is a coding esp_http_server does not decode on a request: the
+    // framing is not understood, so the request is refused -- whichever
+    // side of the list the coding is on.
+    CHECK(!bodyFramingUnderstood("gzip"));
+    CHECK(!bodyFramingUnderstood("gzip, identity"));
+    CHECK(!bodyFramingUnderstood("identity, gzip"));
 }
 
 TEST(protocol_http_strict_checks) {
