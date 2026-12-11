@@ -16,6 +16,10 @@ LineTransport::~LineTransport() { api_.dropSubscriber(this); }
 
 bool LineTransport::notify(const std::string& message, Delivery) { return send(message, true); }
 
+// A change notification the API hands over (subscription.cpp, DESIGN 15):
+// taken rather than copied -- moved into the queue when the line waits.
+bool LineTransport::notifyOwned(std::string&& message, Delivery) { return send(std::move(message), true); }
+
 // Api::tokensChanged(): an unauthenticated line's level comes from its token.
 bool LineTransport::recheckLevel(Access& out) { return token_.recheck(api_, client(), out); }
 
@@ -308,6 +312,46 @@ bool LineTransport::send(const std::string& message, bool mayDrop) {
             // to pending_ itself, not through send(). If even the refusal
             // won't fit, it is dropped and counted with the line's other
             // drops.
+            EnvelopeReply refusal(lineId(message), 0, [this](const std::string& m) {
+                if (roomFor(m.size() + 1)) {
+                    pending_.push_back(Pending{m, std::string(), OwnedBody(), false});
+                } else {
+                    overflows_++;
+                }
+            });
+            writeError(refusal, Status::Busy, Reason::LowMemory, std::string_view(), "not enough memory for the reply");
+        }
+        wake = !streaming_;  // else the reply's end writes it
+    }
+    if (wake && wake_) wake_();
+    return true;
+}
+
+// The same as the const& form, for a message the caller hands over
+// (notifyOwned()): the same checks -- the 2 KB rule, the room before
+// queueing -- but the queued message is moved into pending_, not copied
+// (docs/DESIGN.md section 15).
+bool LineTransport::send(std::string&& message, bool mayDrop) {
+    if (!output_) return true;
+    bool wake = false;
+    {
+        MutexGuard guard(outputMutex_);
+        if (!streaming_ && pending_.empty() && !wake_) {
+            output_(message.data(), message.size());
+            output_("\n", 1);
+            return true;
+        }
+        if (mayDrop && !pending_.empty() && pendingBytes() + message.size() > 2048)
+            return false;
+        if (roomFor(message.size() + 1)) {
+            pending_.push_back(Pending{std::move(message), std::string(), OwnedBody(), false});
+        } else if (mayDrop) {
+            return false;
+        } else {
+            // The heap can't hold the deferred reply: as the const& form's,
+            // built under this lock so the refusal's end appends to pending_
+            // itself; if even the refusal won't fit, it is dropped and
+            // counted with the line's other drops.
             EnvelopeReply refusal(lineId(message), 0, [this](const std::string& m) {
                 if (roomFor(m.size() + 1)) {
                     pending_.push_back(Pending{m, std::string(), OwnedBody(), false});

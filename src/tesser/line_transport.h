@@ -34,6 +34,10 @@ public:
     ~LineTransport() override;
 
     bool notify(const std::string& message, Delivery delivery) override;
+    // A change notification the caller hands over (Subscriber::notifyOwned(),
+    // docs/DESIGN.md section 15): the line takes the buffer rather than copy
+    // it -- moved into the queue when it waits, written as it is when free.
+    bool notifyOwned(std::string&& message, Delivery delivery) override;
     bool recheckLevel(Access& level) override;
 
     void feed(const char* data, size_t len);
@@ -88,6 +92,9 @@ private:
     // notification that can't is dropped (false); a deferred reply that can't
     // ends its call busy (low_memory) under its id.
     bool send(const std::string& message, bool mayDrop);
+    // The same, for a message the caller hands over (notifyOwned()): the same
+    // checks, but the queued message is moved into pending_, not copied.
+    bool send(std::string&& message, bool mayDrop);
     bool sendPiece(const char* data, size_t len, bool first, bool final);
     // A relayed reply's owned body, as the EnvelopeReply's parts path hands
     // it: `head` ({"id":...,"status":"ok","body":), the body taken from the

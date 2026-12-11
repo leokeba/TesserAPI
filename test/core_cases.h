@@ -1043,6 +1043,77 @@ TEST(line_transport_queued_output) {
     CHECK_EQ(lines.out.size(), 2u);
 }
 
+TEST(line_transport_notification_handed_over) {
+    // A line busy with a streamed reply takes a change notification into
+    // pending_ (docs/DESIGN.md section 9): the API's flush hands the rendered
+    // notification over (Subscriber::notifyOwned(), section 15), and the line
+    // moves it into the queue rather than copy it. The queue's own
+    // bookkeeping -- pending_'s blocks, the lock check's held-mutex list --
+    // settles over the first hand-overs; across the last one the message is
+    // the only thing that can allocate, and it is handed over: none counted
+    // after the line took the hand-over, the copy before it.
+    Device d;
+    Lines lines;
+    std::string bulk(3000, 'x');
+    d.api.value("bulk", bulk);
+    // Counts the allocations across each hand-over, from wherever it comes.
+    struct Counting : tesser::LineTransport {
+        using LineTransport::LineTransport;
+        std::vector<size_t> handoverAllocs;
+        bool notifyOwned(std::string&& m, tesser::Delivery delivery) override {
+            size_t before = tesser::testing::heapAllocations();
+            bool ok = LineTransport::notifyOwned(std::move(m), delivery);
+            handoverAllocs.push_back(tesser::testing::heapAllocations() - before);
+            return ok;
+        }
+    };
+    bool changed = false;
+    Counting t(d.api, [&](const char* data, size_t n) {
+        if (changed) {
+            // The first piece of the streamed reply: the line is busy, so the
+            // flush's hand-over lands in pending_ (streaming_, section 9).
+            changed = false;
+            d.api.poll(400);
+        }
+        lines.add(data, n);
+    });
+    t.queueOutput([] {});  // the line queues, as Bluetooth's
+    const char* sub = "{\"id\":1,\"op\":\"sub\",\"path\":\"/lamp\",\"snapshot\":false}\n";
+    t.feed(sub, strlen(sub));
+    CHECK_EQ(lines.out.size(), 1u);
+    lines.out.clear();
+    // Three changes go first, settling the queue's bookkeeping.
+    for (int i = 0; i < 3; i++) {
+        d.lamp.brightness = 1 + i;
+        d.api.changed("/lamp/brightness");
+        d.api.poll(100 + i * 10);
+    }
+    CHECK_EQ(t.handoverAllocs.size(), 3u);
+    // The fourth waits for the streamed reply, which keeps the line busy.
+    d.lamp.brightness = 4;
+    d.api.changed("/lamp/brightness");
+    changed = true;
+    const char* get = "{\"id\":2,\"op\":\"get\",\"path\":\"/bulk\"}\n";
+    t.feed(get, strlen(get));
+#if !defined(ESP_PLATFORM)
+    // On target heapAllocations() counts nothing (host only). The last
+    // hand-over: the message handed over, not copied -- none counted. Before
+    // the line took the hand-over, the copy was counted (one).
+    CHECK_EQ(t.handoverAllocs.size(), 4u);
+    if (t.handoverAllocs.size() == 4) CHECK_EQ(t.handoverAllocs.back(), size_t(0));
+#endif
+    // The queued notifications arrive at the end of the stream, after the
+    // reply they waited for, in the order they were handed over.
+    CHECK_EQ(lines.out.size(), 5u);
+    if (lines.out.size() == 5) {
+        CHECK(lines.out[0].find("{\"id\":2,\"status\":\"ok\",\"body\":\"") == 0);
+        for (int i = 0; i < 4; i++)
+            CHECK_EQ(lines.out[1 + i],
+                     std::string("{\"op\":\"change\",\"path\":\"/lamp\",\"body\":{\"brightness\":" +
+                                 std::to_string(1 + i) + "}}"));
+    }
+}
+
 TEST(line_transport_framing) {
     Device d;
     Lines lines;
