@@ -270,6 +270,48 @@ TEST(remote_copy_shrinks) {
 #endif
 }
 
+// A mirrored copy gives back its unused slot pool too, where the forwarded
+// copy does above: 8d6a22e shrank it after copy_.set() in
+// UpstreamCache::notified() (src/tesser/remote_upstream.cpp:412). The
+// mirror's copy usually arrives whole with its snapshot -- parsed straight
+// from the reply's text, holding no pool -- and a change then merges into
+// it; the set() path runs when the snapshot is refused because the heap has
+// no room for 3 * the state's text, and the change's own smaller
+// reservation (2 * the patch) still fits: as on a target whose heap is
+// tight. The byte budget is limited to 400 here for that: the snapshot's
+// 717 B reservation (3 * the device's 239 B state) is refused and the copy
+// stays empty; the change to /lamp/on then fills it with set(), and the
+// mallinfo2().uordblks delta around that notification measures the copy and
+// what the notification keeps: 256 B with the shrink, 4288 B without it,
+// the pool held whole. The copy then holds less than the pool it used to
+// keep: under 4096 B.
+//
+// As above, the numbers only carry weight where glibc allocates: under the
+// default ASan build the check passes holding nothing; run with
+// -DTESSER_SANITIZE=OFF to see it fail with the shrink removed.
+TEST(remote_mirror_copy_shrinks) {
+    Rig r;
+    tesser::ByteBudget& budget = tesser::memoryBudget();
+    size_t oldLimit = budget.limit();
+    budget.setLimit(400);
+    r.kitchen.mirror(0, 30000);
+    r.net.run();
+    CHECK(!r.kitchen.hasCopy());
+    cases::set(r.device.api, "/lamp/on", "true");
+#if defined(__GLIBC__)
+    size_t before = mallinfo2().uordblks;
+#endif
+    r.device.api.poll(1000);
+    r.net.run();
+    CHECK(r.kitchen.hasCopy());
+    budget.setLimit(oldLimit);
+#if defined(__GLIBC__)
+    // The copy's pool and what the notification keeps.
+    size_t held = mallinfo2().uordblks - before;
+    CHECK(held < 4096);
+#endif
+}
+
 // A subscriber that records which entry point each notification came through:
 // notify() (a copy) or notifyOwned() (the message handed over, request.h;
 // DESIGN 15). A transport that queues it takes the hand-over.
