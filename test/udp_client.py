@@ -2,6 +2,8 @@
 
 Speaks the link protocol: fragments, acknowledgements, retransmission,
 advertisements. Single-threaded: every wait pumps the socket.
+Probes must speak through this client, not raw sockets: a datagram without
+the link header is dropped and never answered (docs/DESIGN.md section 10.7).
 """
 import json
 import random
