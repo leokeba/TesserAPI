@@ -297,45 +297,55 @@ TEST(relay_download_on_a_short_heap) {
     // The device's chunk is relayed from its reply's text: the gateway
     // parses its other fields alone. A parsed copy of a 4 KB reply took
     // twice its size more (above 18 KB here, both nodes' buffers counted).
-    Rig r;
-    r.device.api.config().maxResponse = 4096;
+    // One Rig to a frame (44745d1): three Rig by value here - each an Api, a
+    // file Fixture, two DatagramEndpoints and a Net - overflowed the esp32
+    // build's 10 KB frame check, so each fixture is scoped to its own block
+    // and only one is live at a time.
     std::string reply;
     {
-        memory_cases::Floor floor(8000, 25000);
-        reply = r.ask("{\"id\":1,\"op\":\"download\",\"path\":\"/dev/big\"}");
+        Rig r;
+        r.device.api.config().maxResponse = 4096;
+        {
+            memory_cases::Floor floor(8000, 25000);
+            reply = r.ask("{\"id\":1,\"op\":\"download\",\"path\":\"/dev/big\"}");
+        }
+        CHECK_EQ(reply, "{\"id\":1,\"status\":\"ok\",\"body\":{\"size\":3000,\"filename\":\"big\",\"contentType\":"
+                        "\"application/octet-stream\",\"chunk\":2880,\"offset\":0,\"data\":\"" +
+                            b64(r.big.substr(0, 2880)) + "\",\"end\":false}}");
     }
-    CHECK_EQ(reply, "{\"id\":1,\"status\":\"ok\",\"body\":{\"size\":3000,\"filename\":\"big\",\"contentType\":"
-                    "\"application/octet-stream\",\"chunk\":2880,\"offset\":0,\"data\":\"" +
-                        b64(r.big.substr(0, 2880)) + "\",\"end\":false}}");
     // With 8.5 KB above the floor, the gateway asks for what that holds as
     // it asks (the device's reply, its own, and their copies in flight:
     // 16/3 bytes per byte of data, after 1 KB for the rest): up to 1401
     // bytes, less what is held meanwhile, in steps of 384, in one round,
     // rather than 2880 refused and asked again for half.
-    Rig tight;
-    tight.device.api.config().maxResponse = 4096;
     {
-        memory_cases::Floor floor(8000, 16500);
-        reply = tight.ask("{\"id\":1,\"op\":\"download\",\"path\":\"/dev/big\"}");
+        Rig tight;
+        tight.device.api.config().maxResponse = 4096;
+        {
+            memory_cases::Floor floor(8000, 16500);
+            reply = tight.ask("{\"id\":1,\"op\":\"download\",\"path\":\"/dev/big\"}");
+        }
+        size_t at = reply.find("\"data\":\"") + 8;
+        size_t n = (reply.find('"', at) - at) / 4 * 3;
+        CHECK_EQ(n, 1152u);
+        CHECK_EQ(reply, "{\"id\":1,\"status\":\"ok\",\"body\":{\"size\":3000,\"filename\":\"big\",\"contentType\":"
+                        "\"application/octet-stream\",\"chunk\":2880,\"offset\":0,\"data\":\"" +
+                            b64(tight.big.substr(0, n)) + "\",\"end\":false}}");
     }
-    size_t at = reply.find("\"data\":\"") + 8;
-    size_t n = (reply.find('"', at) - at) / 4 * 3;
-    CHECK_EQ(n, 1152u);
-    CHECK_EQ(reply, "{\"id\":1,\"status\":\"ok\",\"body\":{\"size\":3000,\"filename\":\"big\",\"contentType\":"
-                    "\"application/octet-stream\",\"chunk\":2880,\"offset\":0,\"data\":\"" +
-                        b64(tight.big.substr(0, n)) + "\",\"end\":false}}");
     // Shorter yet, the parts are halved until they fit, whichever node
     // refuses them (the device its reply, the gateway its copy), and the
     // file comes whole.
-    Rig small;
-    small.device.api.config().maxResponse = 4096;
     {
-        memory_cases::Floor floor(8000, 10000);
-        size_t chunks = 0;
-        CHECK_EQ(small.downloadAll("/dev/big", 100000, &chunks), small.big);
-        CHECK(chunks >= 5);
+        Rig small;
+        small.device.api.config().maxResponse = 4096;
+        {
+            memory_cases::Floor floor(8000, 10000);
+            size_t chunks = 0;
+            CHECK_EQ(small.downloadAll("/dev/big", 100000, &chunks), small.big);
+            CHECK(chunks >= 5);
+        }
+        CHECK_EQ(small.gateway.pending(), 0);
     }
-    CHECK_EQ(small.gateway.pending(), 0);
 }
 
 TEST(file_envelope_download_sized_to_the_room) {
