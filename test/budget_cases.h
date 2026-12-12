@@ -286,6 +286,32 @@ TEST(budget_growth_falls_back_to_the_need) {
     CHECK_EQ(b.capacity(), 3150u);
 }
 
+TEST(budget_growfor_bytes_takes_the_middle) {
+    // growFor(Bytes&) middle capacity under a fragmented heap: the middle
+    // branch added to the Bytes overload in 3040eca has no direct host test
+    // (the string path is covered by memory_growfor_exact_churn; the case
+    // above falls back to the need on the floor, with no largest-block
+    // probe). With the largest block at 6,500 and the buffer reserved to
+    // 4,000: grown (6,000) fails the block check (6,000 + 1,024 > 6,500),
+    // the middle is 6,500 - 1,024 = 5,476, inside [need, grown] and
+    // passing, so the buffer takes 5,476 instead of the need's 4,500; the
+    // next growFor(4,600) then fits the middle without walking the heap.
+    memory_cases::CountedHeap heap(6500);
+    memory_cases::Floor floor(8192, 100000);
+    tesser::Bytes b;
+    CHECK(b.reserve(4000));
+    // grown is 6,000 and fails the block check (6,000 + 1,024 > 6,500);
+    // the middle, 6,500 - 1,024 = 5,476, is inside [need, grown] and fits,
+    // so the buffer takes it instead of falling back to the need's 4,500
+    // (what it did before 3040eca).
+    CHECK(tesser::growFor(b, 4500));
+    CHECK_EQ(b.capacity(), 5476u);
+    CHECK(memory_cases::g_largestCalls >= 1);  // the middle really walked the heap
+    size_t calls = memory_cases::g_largestCalls;
+    CHECK(tesser::growFor(b, 4600));  // 4,600 fits the middle: the early return
+    CHECK_EQ(memory_cases::g_largestCalls, calls);  // ...no new walk
+}
+
 // A chip with PSRAM: its free heap, largest block and floor, as the
 // library sees them, and how large a buffer malloc() puts there; restored
 // after (the chip's own, or none within memory_cases::NoPsram).
