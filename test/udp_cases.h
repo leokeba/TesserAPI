@@ -894,6 +894,41 @@ TEST(udp_restarted_told_after_a_silent_loss) {
     if (lost.size() == 2) CHECK(lost[1] == tesser::PeerLoss::Restarted);
 }
 
+// A restart is the exception, "told every time" (docs/DESIGN.md section
+// 14.4, "Peer lost"): a restart finding this endpoint already with the
+// peer offline - the previous restart's own loss having put it there - is
+// told too, not swallowed as a repeat.
+TEST(udp_every_restart_is_told) {
+    // The Pair rig, as udp_restarted_peer above: a server with a device, a
+    // client without one.
+    Pair p;
+    std::vector<tesser::PeerLoss> lost;
+    p.server.endpoint().onPeerLost(
+        [&](const PeerAddress&, const PeerAddress&, tesser::PeerLoss why) { lost.push_back(why); });
+    // The scenario:
+    // - the server hears the client (a subscribe), so the peer is online;
+    // - the client restarts with a new nonce (stop(), start(0x5555)): the
+    //   restart is told (the peer was heard), and the peer is left offline
+    //   at the endpoint, though still known;
+    // - the client restarts again with another new nonce (stop(),
+    //   start(0x7777)), without being heard in between (a bare query is
+    //   no data): the second restart is told too.
+    CHECK_EQ(p.call(tesser::Op::Subscribe, "/lamp").status, Status::Ok);
+    p.client.stop();
+    p.client.start(0x5555);
+    p.net.run();
+    CHECK_EQ(lost.size(), 1u);
+    CHECK(lost[0] == tesser::PeerLoss::Restarted);
+    p.client.stop();
+    p.client.start(0x7777);
+    p.net.run();
+    CHECK_EQ(lost.size(), 2u);
+    if (lost.size() == 2) {
+        CHECK(lost[0] == tesser::PeerLoss::Restarted);
+        CHECK(lost[1] == tesser::PeerLoss::Restarted);
+    }
+}
+
 TEST(udp_side_channel) {
     // Datagrams of another protocol on the link's socket (a network clock's
     // exchanges), with when each left and arrived (docs/DESIGN.md section
