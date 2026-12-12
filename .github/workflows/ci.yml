@@ -48,6 +48,29 @@ jobs:
           cmake --build build-clang -j
           ctest --test-dir build-clang --output-on-failure
 
+  # gcc's -O2 sees what the default Debug build (-O0) hides: 5a21a28's
+  # remote.cpp snprintf into char message[64] failed -Werror=format-truncation
+  # only at RelWithDebInfo, and tk check never saw it. Build only, no ctest:
+  # at -O2 without sanitizers the heap check remote_mirror_copy_shrinks fails
+  # in the suite's context (held >= 4096 at remote_cases.h:311; measured 2 of
+  # 2 full-suite runs, while it passes 3 of 3 alone, and the whole suite
+  # passes without sanitizers at -O0, 454/454), so ctest would be red for
+  # the wrong reason until that is understood (this job replaces the planned
+  # ci-nosani-host). TESSER_SANITIZE=OFF until o2-sanitizer-arduinojson-noise
+  # (backlog) is resolved: with the default ASan/UBSan, gcc 12.2 reports
+  # maybe-uninitialized false positives from ArduinoJson 7.4.3's iterator
+  # code, failing every -O2 file that includes it.
+  # It joins release's needs so a release can't be cut on a -O2-only failure.
+  host-o2:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build (GCC, RelWithDebInfo, TESSER_SANITIZE=OFF)
+        run: |
+          cmake -S . -B build-o2 \
+                -DCMAKE_BUILD_TYPE=RelWithDebInfo -DTESSER_SANITIZE=OFF
+          cmake --build build-o2 -j
+
   esp-idf:
     runs-on: ubuntu-latest
     strategy:
@@ -151,7 +174,7 @@ jobs:
   # "Release: major" trailer. The manifests are stamped on a commit only the
   # tag points at; main gets none.
   release:
-    needs: [host-tests, host-tests-32bit, host-clang-release, esp-idf, arduino, fuzz-smoke, lint]
+    needs: [host-tests, host-tests-32bit, host-clang-release, host-o2, esp-idf, arduino, fuzz-smoke, lint]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     concurrency:
       group: release
