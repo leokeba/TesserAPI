@@ -876,6 +876,9 @@ void FileSession::upload(JsonObjectConst envelope, std::string_view raw, std::st
     FileTransfer& t = state_->transfer;
     uint64_t received = t.received();
     if (offset > received) {
+        // The longest output fits: 23 characters of text + up to 20 digits
+        // (%llu) + the NUL is 44, the upper bound gcc's -Wformat-truncation
+        // computes at -O2.
         char message[64];
         snprintf(message, sizeof(message), "offset must be at most %llu", static_cast<unsigned long long>(received));
         writeError(reply, Status::BadRequest, path, message);
@@ -966,6 +969,9 @@ void FileSession::download(JsonObjectConst envelope, std::string_view path, uint
     // go first with the next.
     bool again = !opening && s.sent && offset == s.lastOffset;
     if (!again && offset != s.position) {
+        // The longest output fits: 15 characters of text + up to 20 digits
+        // (%llu) + the NUL is 36, the upper bound gcc's -Wformat-truncation
+        // computes at -O2.
         char message[64];
         snprintf(message, sizeof(message), "offset must be %llu", static_cast<unsigned long long>(s.position));
         writeError(reply, Status::BadRequest, path, message);
@@ -1096,6 +1102,9 @@ void FileSession::relayUpload(bool opening, uint64_t size, std::string_view file
     if (!opening) {
         uint64_t received = relay->received();
         if (offset > received) {
+            // The longest output fits: 23 characters of text + up to 20 digits
+            // (%llu) + the NUL is 44, the upper bound gcc's -Wformat-truncation
+            // computes at -O2.
             char message[64];
             snprintf(message, sizeof(message), "offset must be at most %llu", static_cast<unsigned long long>(received));
             writeError(reply, Status::BadRequest, path, message);
