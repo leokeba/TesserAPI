@@ -9,6 +9,7 @@ only. Prints "E2E pass=<n> fail=<n>".
 import http.client
 import json
 import os
+import socket
 import statistics
 import sys
 import threading
@@ -136,6 +137,57 @@ def main():
     check('upload without a name -> 422', got == 422 and b'bad file name' in data, (got, data))
     r = h.call('get', '/files/entries', {}, ABSENT)
     check('listing updated', r[0] == 'ok' and {'name': name, 'size': 9} in r[1], r)
+    # Chunked refusal (card http-chunked-hil; fix 0528fb5 here, 1c4673e on
+    # http-chunked-reject). esp_http_server (IDF 6.1) decodes chunked only on
+    # the response path: a chunked request read as content_len = 0, so a
+    # chunked upload to a file node finished as a 0-byte file, and the unread
+    # chunk bytes poisoned the next request's parse on that connection.
+    # serve() refuses a Transfer-Encoding it does not decode with
+    # 501 Not Implemented before the file-node path, and closes the
+    # connection (DESIGN.md section 10.2). A raw socket: http.client cannot
+    # send a chunked request body.
+    srv = urllib.parse.urlsplit(base)
+    name = 'chunked-hil.txt'
+    s = socket.create_connection((srv.hostname, srv.port or 80), timeout=5)
+    s.sendall(b'POST ' + (srv.path + '/files/upload?filename=' + name).encode() +
+              b' HTTP/1.1\r\nHost: ' + srv.hostname.encode() +
+              b'\r\nTransfer-Encoding: chunked\r\n\r\n' +
+              b'5\r\nhello\r\n0\r\n\r\n')
+    chunks, closed = [], False
+    try:
+        while True:
+            piece = s.recv(4096)
+            if not piece:
+                closed = True  # the refusal closes: nothing is left to poison
+                break
+            chunks.append(piece)
+    except socket.timeout:
+        pass
+    s.close()
+    reply = b''.join(chunks)
+    head, _, body = reply.partition(b'\r\n\r\n')
+    status = head.split(b'\r\n')[0].decode(errors='replace')
+    check('chunked POST -> 501 Not Implemented', status == 'HTTP/1.1 501 Not Implemented', (status, head[:80]))
+    try:
+        err = json.loads(body)
+    except ValueError:
+        err = {}
+    check('chunked refusal body is a JSON error',
+          err.get('error') == 'bad_request' and
+          err.get('message') == 'the body must not be transfer-encoded', body[:120])
+    got, data, _, _ = h.raw('GET', '/files/entries/' + name + '/content')
+    r = h.call('get', '/files/entries', {}, ABSENT)
+    listed = r[0] == 'ok' and any(e.get('name') == name for e in r[1])
+    check('chunked upload created no file',
+          got == 404 and json.loads(data).get('error') == 'not_found' and not listed,
+          (got, data[:120], r))
+    check('the refusal closed the connection', closed, reply[:80])
+    got, data, _, _ = h.raw('GET', '/lamp')
+    try:
+        parsed = json.loads(data)
+    except ValueError:
+        parsed = None
+    check('a reconnected request parses cleanly', got == 200 and parsed is not None, (got, data[:80]))
     # The backup: the persisted state, Admin-only, restored leniently.
     auth = {'Authorization': 'Bearer test-token'}
     got, data, _, _ = h.raw('GET', '/files/backup')
