@@ -65,8 +65,9 @@ namespace http {
 constexpr size_t kChunk = 512;
 constexpr size_t kFileChunk = 2048;  // file transfers, on the heap
 // A refused upload's body is read and dropped up to this size, so the client
-// (which sends it all before reading) gets the error; beyond it, the
-// connection is closed.
+// (which sends it all before reading) gets the error. Beyond it, the refusal
+// goes out with Connection: close and the body is dropped for a bounded time
+// before the connection closes (lingeringClose, docs/DESIGN.md section 10.2).
 constexpr size_t kDrainLimit = 256 * 1024;
 
 // The stack copies what is sent (TCP's segments, then the radio's buffers)
@@ -87,6 +88,11 @@ inline void waitForRoom(size_t bytes) {
 int recvBody(httpd_req_t* req, char* buf, size_t len);
 // Reads and drops `left` bytes of request body. False if the client went away.
 bool drain(httpd_req_t* req, size_t left);
+// After a refusal went out on a request whose body the client is still
+// sending: half-close, then drop what arrives for up to 500 ms, so the close
+// that follows finds no backlog for lwIP to answer with RST (the client, which
+// sends the whole body before reading, would lose the refusal).
+void lingeringClose(httpd_req_t* req);
 bool sendAll(httpd_req_t* req, const char* data, size_t len);
 const char* statusLine(Status s);
 // What a request's query says beyond Query's members, which point into it

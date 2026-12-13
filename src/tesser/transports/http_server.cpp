@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <lwip/sockets.h>
+
 #include <atomic>
 #include <memory>
 
@@ -293,6 +295,38 @@ esp_err_t HttpServer::onOptions(httpd_req_t* req) {
 
 esp_err_t HttpServer::onRequest(httpd_req_t* req) { return static_cast<HttpServer*>(req->user_ctx)->serve(req); }
 
+namespace http {
+
+// A refusal sent while the client is still sending its body: half-close, then
+// drop what arrives for up to 500 ms, so the close that follows (httpd's, on
+// the ESP_FAIL return) finds no backlog. A close with unread data makes lwIP
+// send RST, and a client sending the whole body before reading can lose the
+// refusal in it (docs/DESIGN.md section 10.2). The bound is the point: the
+// httpd task serves everyone else, so it may not hold for the whole body -
+// that is what kDrainLimit exists to keep from happening.
+void lingeringClose(httpd_req_t* req) {
+    const int64_t end = esp_timer_get_time() + 500000;  // 500 ms
+    int fd = httpd_req_to_sockfd(req);
+    if (fd < 0) return;
+    shutdown(fd, SHUT_WR);
+    char buf[256];
+    for (;;) {
+        int64_t leftMs = (end - esp_timer_get_time()) / 1000;
+        if (leftMs <= 0) break;  // the bound: close with what is left unread
+        fd_set readfds;
+        FD_ZERO(&readfds);
+        FD_SET(fd, &readfds);
+        struct timeval tv;
+        tv.tv_sec = static_cast<time_t>(leftMs / 1000);
+        tv.tv_usec = static_cast<suseconds_t>((leftMs % 1000) * 1000);
+        if (select(fd + 1, &readfds, nullptr, nullptr, &tv) <= 0) break;  // time up, or an error
+        int n = recv(fd, buf, sizeof(buf), 0);
+        if (n <= 0) break;  // EOF: the client finished; nothing left to drop
+    }
+}
+
+}  // namespace http
+
 esp_err_t HttpServer::serve(httpd_req_t* req, bool inWorker) {
     std::shared_ptr<const StrictOptions> strict = strictOptions();
     if (strict && !inWorker && !admitted(req, *strict)) return ESP_OK;
@@ -364,7 +398,17 @@ esp_err_t HttpServer::serve(httpd_req_t* req, bool inWorker) {
         }
         if (o == FileTransfer::Open::Failed) {
             if (request.op != Op::Set || req->content_len == 0) return ESP_OK;
-            return req->content_len <= kDrainLimit && drain(req, req->content_len) ? ESP_OK : ESP_FAIL;
+            if (req->content_len <= kDrainLimit) return drain(req, req->content_len) ? ESP_OK : ESP_FAIL;
+            // Over the drain limit, with the client still sending its body:
+            // the refusal the open staged goes out now with Connection: close
+            // (reply.drain() flushes it and clears it, so the reply's
+            // destructor sends nothing twice), the body is dropped for a
+            // bounded time, and ESP_FAIL keeps httpd from purging the rest
+            // (DESIGN.md section 10.2).
+            httpd_resp_set_hdr(req, "Connection", "close");
+            reply.drain();
+            lingeringClose(req);
+            return ESP_FAIL;
         }
     }
 

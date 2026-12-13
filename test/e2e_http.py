@@ -107,6 +107,80 @@ def main():
     for i in range(3):  # the body is drained, so the client always reads the 413
         got, data, _, _ = h.raw('PUT', '/files/blob', None, os.urandom(40000))
         check(f'file too large -> 413 ({i + 1}/3)', got == 413, (got, data[:80]))
+    # Scenario (card http-refusal-lingering-close): a 300 KB PUT to
+    # /files/blob (maxSize 32768) is refused at open, over kDrainLimit
+    # (256 KB, http_internal.h:70), so serve() (http_server.cpp) does not
+    # read the body. Before the fix the socket closed with unread data in
+    # it: lwIP answered RST and the client, which sends the whole body
+    # before reading, saw IncompleteRead or a reset instead of the 413.
+    # Now: the refusal carries Connection: close, the server half-closes
+    # and drops the body for a bounded time (500 ms) before httpd closes,
+    # and ESP_FAIL keeps httpd from purging the rest. The body is sent in
+    # two steps so the second client's GET really lands during the upload:
+    # it must be answered within a second - the bounded close does not hold
+    # the httpd task.
+    su = urllib.parse.urlsplit(base)
+    big = os.urandom(300 * 1024)  # over kDrainLimit
+    put = http.client.HTTPConnection(su.hostname, su.port or 80, timeout=20)
+    seen = []
+
+    def second_client():
+        c = http.client.HTTPConnection(su.hostname, su.port or 80, timeout=10)
+        t0 = time.monotonic()
+        try:
+            c.request('GET', su.path + '/lamp')
+            r = c.getresponse()
+            r.read()
+            seen.append(('ok', r.status, time.monotonic() - t0))
+        except OSError as e:
+            seen.append(('error', repr(e), time.monotonic() - t0))
+        finally:
+            c.close()
+
+    put.putrequest('PUT', su.path + '/files/blob')
+    put.putheader('Content-Type', 'application/octet-stream')
+    put.putheader('Content-Length', str(len(big)))
+    put.endheaders()
+    th = threading.Thread(target=second_client)
+    th.start()
+    send_err = None
+    try:
+        put.send(big)
+    except OSError as e:
+        # The bounded close releases the connection while the client is still
+        # sending it: this bench's link pushes ~155 KB/s, so 300 KB takes
+        # ~2 s and the bound is 500 ms - and the short bound is the point:
+        # the httpd task serves everyone else (the check below). What the
+        # card is about is that the reply is not lost in the close: it went
+        # out before the server closed, so http.client reads it below even
+        # when the send side saw the close (a reset before the fix could
+        # take the reply with it).
+        send_err = repr(e)
+    outcome = None
+    try:
+        r = put.getresponse()
+        body = r.read()
+        hdrs = dict((k.lower(), v) for k, v in r.getheaders())
+        outcome = ('reply', r.status, hdrs, body)
+    except (OSError, http.client.HTTPException) as e:
+        # Before the fix the close with unread data sent RST: the client saw
+        # IncompleteRead here (the 413's body lost in it), or a reset on the
+        # send above and no reply at all.
+        outcome = ('error', repr(e) + ' (send: ' + str(send_err) + ')', None, None)
+    finally:
+        put.close()
+    th.join()
+    err = None
+    if outcome[0] == 'reply' and outcome[1] == 413:
+        try:
+            err = json.loads(outcome[3])['error']
+        except (ValueError, KeyError):
+            err = None
+    check('over-limit PUT -> 413 body read by http.client', err == 'too_large', outcome)
+    check('over-limit refusal says Connection: close',
+          outcome[0] == 'reply' and outcome[2].get('connection') == 'close', outcome[2])
+    check('second client answered within 1 s during the upload',
+          seen and seen[0][0] == 'ok' and seen[0][1] == 200 and seen[0][2] < 1.0, seen)
     got, data, _, _ = h.raw('GET', '/files/blob', {'view': 'schema'})
     check('file schema', got == 200 and json.loads(data) == {
         'type': 'file', 'readable': True, 'writable': True, 'maxSize': 32768,
