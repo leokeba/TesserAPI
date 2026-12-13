@@ -329,6 +329,46 @@ TEST(relay_part_refused_goes_again_at_half) {
     CHECK_EQ(r.gateway.pending(), 0);
 }
 
+// An upload reply that didn't take the chunk — `received` stayed where the
+// part began: partDone's stuck branch closes the transfer and answers the
+// client (internal, "the remote node didn't take the chunk"), and a new
+// transfer works after. The ack is rewritten on the wire, between the
+// device's process() and the gateway's, as a lossy link could deliver it.
+TEST(relay_a_chunk_the_device_didnt_take_sticks) {
+    Rig r;
+    CHECK_EQ(r.ask("{\"id\":1,\"op\":\"upload\",\"path\":\"/dev/big\",\"size\":3000}"),
+             "{\"id\":1,\"status\":\"ok\",\"body\":{\"received\":0,\"chunk\":576}}");
+    std::string env = "{\"id\":2,\"op\":\"upload\",\"path\":\"/dev/big\",\"offset\":0,\"data\":\"" +
+                      b64(r.big.substr(0, 576)) + "\"}\n";
+    r.line.feed(env.data(), env.size());
+    CHECK_EQ(r.net.frames.size(), 1u);  // the part, queued
+    auto f = r.net.frames.front();
+    r.net.frames.pop_front();
+    r.deviceEnd.receive(f.from, f.text.data(), f.text.size(), true);
+    r.deviceEnd.process();
+    CHECK_EQ(r.net.frames.size(), 1u);  // the device's reply
+    // The ack says the chunk wasn't taken: `received` back to the part's
+    // offset (0), as a reply lost on its way would leave it.
+    auto& reply = r.net.frames.front().text;
+    size_t at = reply.find("\"received\":");
+    CHECK(at != std::string::npos);
+    reply.replace(at + 11, reply.find_first_of(",}", at + 11) - (at + 11), "0");
+    r.lines.out.clear();
+    r.net.run();
+    CHECK_EQ(r.lines.out.size(), 1u);
+    if (!r.lines.out.empty()) {
+        CHECK_EQ(r.lines.out[0],
+                 "{\"id\":2,\"status\":\"internal\",\"body\":{\"error\":\"internal\","
+                 "\"path\":\"/dev/big\",\"message\":\"the remote node didn't take the chunk\"}}");
+    }
+    // A new transfer works afterwards.
+    CHECK_EQ(r.ask("{\"id\":3,\"op\":\"upload\",\"path\":\"/dev/big\",\"size\":10,\"data\":\"" +
+                   b64("0123456789") + "\"}"),
+             "{\"id\":3,\"status\":\"ok\",\"body\":null}");
+    CHECK_EQ(r.got, "0123456789");
+    CHECK_EQ(r.gateway.pending(), 0);
+}
+
 TEST(relay_line_without_room_is_refused) {
     // A serial line the heap can't hold is read to its end and refused
     // (busy, low_memory), under its id; the next line is read as usual.
