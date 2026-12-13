@@ -317,6 +317,27 @@ TEST(datagram_request_built_held_for_auth) {
     CHECK_EQ(client.pendingCalls(), 0u);
 }
 
+TEST(datagram_broadcast_send_failure) {
+    // A broadcast whose send fails: the call never went out, so no node can
+    // answer it. CallTable::broadcast() drops it again -- the slot is erased,
+    // not left to expire as a timeout -- and returns false without calling
+    // onReply (docs/DESIGN.md section 13.3).
+    uint32_t clock = 1000;
+    bool attempted = false;
+    DatagramEndpoint client(nullptr, tesser::TransportKind::NowTP,
+                            [&](const PeerAddress&, const std::string&, Delivery) {
+                                attempted = true;
+                                return false;  // the link is down: nothing goes out
+                            },
+                            [&clock] { return clock; });
+    bool replied = false;
+    CHECK(!client.broadcast(addr(2), tesser::Op::Set, "/lamp", "",
+                            [&](const PeerAddress&, Status, JsonVariantConst) { replied = true; }));
+    CHECK(attempted);
+    CHECK(!replied);
+    CHECK_EQ(client.pendingCalls(), 0u);  // the failed call left nothing behind
+}
+
 TEST(datagram_queued_subscribe_keeps_subscriber) {
     // In queued mode a peer's first sub waits for poll() with the peer's
     // subscriber: it isn't deleted for having no subscription yet. A queued
