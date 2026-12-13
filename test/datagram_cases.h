@@ -338,6 +338,26 @@ TEST(datagram_broadcast_send_failure) {
     CHECK_EQ(client.pendingCalls(), 0u);  // the failed call left nothing behind
 }
 
+TEST(datagram_request_json_variant_body) {
+    // request() with a JsonVariantConst body: the body is serialized into the
+    // envelope's "body" and sent as a text body would be (docs/DESIGN.md
+    // section 10.1), so the node applies it as if it had been written out.
+    cases::Device dev;
+    Net net;
+    DatagramEndpoint server(&dev.api, tesser::TransportKind::NowTP, net.sender(addr(2)), net.clockFn());
+    DatagramEndpoint client(nullptr, tesser::TransportKind::NowTP, net.sender(addr(1)), net.clockFn());
+    net.nodes = {{addr(1), &client}, {addr(2), &server}};
+    Result r;
+    JsonDocument doc;
+    doc["on"] = true;
+    CHECK(client.request(addr(2), tesser::Op::Set, "/lamp", doc, capture(r)));
+    net.run();
+    CHECK(r.called);
+    CHECK_EQ(r.status, Status::Ok);
+    CHECK(dev.lamp.on);
+    CHECK_EQ(dev.lamp.brightness, 128);  // untouched: the body set only "on"
+}
+
 TEST(datagram_queued_subscribe_keeps_subscriber) {
     // In queued mode a peer's first sub waits for poll() with the peer's
     // subscriber: it isn't deleted for having no subscription yet. A queued
