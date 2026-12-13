@@ -18,7 +18,17 @@ esp_err_t HttpServer::receiveFile(httpd_req_t* req, FileTransfer& file, Reply& r
         if (n <= 0) return ESP_FAIL;  // the client went away: the transfer is aborted
         left -= static_cast<size_t>(n);
         if (!file.write(buf.get(), static_cast<size_t>(n), reply)) {
-            return left <= kDrainLimit && drain(req, left) ? ESP_OK : ESP_FAIL;
+            if (left <= kDrainLimit) return drain(req, left) ? ESP_OK : ESP_FAIL;
+            // Over the drain limit, as in serve()'s refused open: the body is
+            // dropped for a bounded time and ESP_FAIL keeps httpd from
+            // purging the rest (DESIGN.md section 10.2). The write's error
+            // went out already (write() runs without the API lock, so the
+            // reply sent it rather than staging it): no header can be added
+            // to it now, and the half-close ends the connection for the
+            // client the way Connection: close does.
+            reply.drain();  // no-op here: nothing is staged; flushes if one ever is
+            lingeringClose(req);
+            return ESP_FAIL;
         }
     }
     file.finish(reply);
