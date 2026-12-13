@@ -201,4 +201,47 @@ TEST(client_peer) {
     CHECK_EQ(ep.pendingCalls(), 0u);
 }
 
+// The known-path branch of PeerClient::request's queue lambda (client.cpp
+// 157-160). A PeerClient over the in-memory datagram link subscribes to a path
+// twice: the second subscribe finds the path already tracked and takes the
+// known-path branch without adding a second entry (dedup). Unsubscribing takes
+// the same branch and erases that one entry. The server keeps one subscription
+// per subscribe request (no server-side dedup) and a single unsubscribe drops
+// all of a path's subscriptions, so d.api.subscriptionCount() runs 1 -> 2 -> 0
+// and the client's tracked set is empty by the time its destructor runs.
+TEST(client_peer_sub_dedup) {
+    cases::Device d;
+    datagram_cases::Net net;
+    tesser::DatagramEndpoint server(&d.api, tesser::TransportKind::NowTP, net.sender(addr(2)), net.clockFn());
+    tesser::DatagramEndpoint ep(nullptr, tesser::TransportKind::NowTP, net.sender(addr(1)), net.clockFn());
+    net.nodes = {{addr(1), &ep}, {addr(2), &server}};
+    Log log;
+    {
+        tesser::PeerClient c(ep, addr(2));
+        CHECK(c.subscribe("/lamp", log.handler()));
+        net.run();
+        c.process();
+        CHECK_EQ(d.api.subscriptionCount(), 1u);  // the first subscribe is tracked
+
+        // Second subscribe to the same path: the known-path branch must dedup
+        // and keep the one tracked entry (client.cpp 157-160).
+        CHECK(c.subscribe("/lamp", log.handler()));
+        net.run();
+        c.process();
+        CHECK_EQ(d.api.subscriptionCount(), 2u);  // the server counts per request
+
+        // Unsubscribe: the known-path branch erases the tracked entry (159) and
+        // the server drops the path's subscriptions.
+        CHECK(c.unsubscribe("/lamp", log.handler()));
+        net.run();
+        c.process();
+        CHECK_EQ(d.api.subscriptionCount(), 0u);
+    }
+    // The client is gone. Its unsubscribe emptied the tracked set, so the
+    // destructor has nothing left to undo and no call is pending.
+    net.run();
+    CHECK_EQ(d.api.subscriptionCount(), 0u);
+    CHECK_EQ(ep.pendingCalls(), 0u);
+}
+
 }  // namespace client_cases
