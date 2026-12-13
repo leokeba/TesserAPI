@@ -1341,6 +1341,22 @@ TEST(udp_worker_sleeps_as_long_as_it_may) {
     CHECK_EQ(idle.link.nextDelayMs(250), 250u);
 }
 
+// Host-only: the test runs case-level code on a std::thread worker, and
+// ESP-IDF gives a std::thread only CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT=3072
+// bytes at the pthread default priority. The suite budgets one test's frame up
+// to 7.8 KB of the main task's 16 KB (test/hardware/main/CMakeLists.txt caps
+// frames at 10 KB), so case code cannot fit a 3 KB thread stack: on devkit-2
+// every boot panicked "Interrupt wdt timeout on CPU0" in the worker's
+// teardown — pthread_exit -> _lock_acquire(s_threads_lock) ->
+// xQueueSemaphoreTake -> vPortEnterCritical -> spinlock_acquire, spinning with
+// interrupts disabled, CPU1 idle (2026-12-13, monitor-vanilla.log: 4/4 boot
+// cycles, backtraces decoded against build-hw-vanilla). Yielding does not fix
+// it; esp_pthread_set_cfg() could give the suite's std::threads a bigger stack,
+// at a heap cost on every board running it, so the case runs on the host only
+// instead — its concurrency stress (the worker's link work against the
+// served API) is what the host's ThreadSanitizer build covers; on target the
+// neighbouring udp_worker_* cases drive the same fixtures synchronously.
+#if !defined(ESP_PLATFORM)
 TEST(udp_worker_serves_while_the_api_is_used) {
     // On target UdpTransport's worker task runs the link (packet(), tick())
     // on its own, while the application task uses the served API: requests
@@ -1395,6 +1411,7 @@ TEST(udp_worker_serves_while_the_api_is_used) {
     CHECK_EQ(workerBad.load(), 0);
     CHECK_EQ(mainBad.load(), 0);
 }
+#endif  // !ESP_PLATFORM: a std::thread's 3 KB stack cannot hold case code
 
 // One WorkerPair a test: two links and their trees are about 3.6 KB of a test's
 // frame on target, whose main task has 16 KB (see test/hardware/main/CMakeLists.txt).
