@@ -165,6 +165,26 @@ TEST(relay_envelope_upload) {
     CHECK_EQ(r.gateway.pending(), 0);
 }
 
+TEST(relay_owned_link_relays_upload_parts) {
+    // A gateway whose link takes buffers (NowTP's sendBuffer()) builds each
+    // relayed part in the one block the link sends from, with Pool::Large
+    // room for it (docs/DESIGN.md section 15): the part is never copied into
+    // a string on its way out. The device gets it whole.
+    relay_cases::Rig r;
+    int owned = 0;
+    r.gatewayEnd.setOwnedSend(
+        [&](const tesser::PeerAddress&, tesser::Bytes m, tesser::Delivery d) {
+            owned++;
+            tesser::testing::HeapExempt link;
+            return r.deviceEnd.receive(addr(1), m.data(), m.size(), d == tesser::Delivery::Reliable);
+        },
+        32);
+    std::string reply = r.uploadAll("/dev/big", r.big.substr(0, 1500), 1500);
+    CHECK(reply.find("\"status\":\"ok\"") != std::string::npos);
+    CHECK_EQ(r.got, r.big.substr(0, 1500));
+    CHECK(owned >= 2);  // the open and the parts went through the owned link
+}
+
 TEST(relay_counts_as_transferring) {
     // A relayed transfer is the gateway's transfer too (Api::transferring()).
     Rig r;
