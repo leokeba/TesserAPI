@@ -258,6 +258,77 @@ TEST(relay_upload_on_a_short_heap) {
     CHECK_EQ(r.gateway.pending(), 0);
 }
 
+// A relayed upload part the device refuses for memory (busy, low_memory)
+// goes again at half the part: partDone's smaller() drops the relay's limit,
+// the pump sends the same bytes in smaller parts, and the file comes whole
+// (docs/DESIGN.md section 14; remote_relay.cpp partDone's smaller-pump).
+// Stepwise, because a global floor can't: the gateway's part build costs
+// more above the floor than the device's decode reserve, so with the floor
+// set while the line is read the gateway refuses first and partDone never
+// sees the busy. So: the part is built and queued with room, the floor is
+// set only for the device's process() (it refuses), the floor is released,
+// and only then does the run go on.
+TEST(relay_part_refused_goes_again_at_half) {
+    // What the gateway sends the device, part by part (after the call's id).
+    std::vector<std::string> sent;
+    Rig* rig = nullptr;
+    Rig r(nullptr, [&](const tesser::PeerAddress& to, std::string m, tesser::Delivery d) {
+        sent.push_back(m.substr(m.find(',') + 1));
+        return rig->net.sender(addr(1))(to, m, d);
+    });
+    rig = &r;
+    r.device.api.config().maxRequestBody = 4096;  // the chunk would go as one part
+    std::string opened = r.ask("{\"id\":1,\"op\":\"upload\",\"path\":\"/dev/big\",\"size\":3000}");
+    CHECK_EQ(opened, "{\"id\":1,\"status\":\"ok\",\"body\":{\"received\":0,\"chunk\":2880}}");
+    // The client's chunk, fed with room: the gateway builds it as one part
+    // and queues it, not delivered yet.
+    std::string first = r.big.substr(0, 1500);
+    std::string env = "{\"id\":2,\"op\":\"upload\",\"path\":\"/dev/big\",\"offset\":0,\"data\":\"" +
+                      b64(first) + "\"}\n";
+    r.line.feed(env.data(), env.size());
+    CHECK_EQ(r.net.frames.size(), 1u);  // the part, queued
+    // The floor is set only for the device's process(): its decode reserve
+    // runs short, and the part is refused (busy, low_memory) while the
+    // gateway's part — already built — waits its turn.
+    {
+        memory_cases::Floor floor(8000, 8200);
+        auto f = r.net.frames.front();
+        r.net.frames.pop_front();
+        r.deviceEnd.receive(f.from, f.text.data(), f.text.size(), true);
+        r.deviceEnd.process();
+    }
+    CHECK_EQ(r.net.frames.size(), 1u);  // the device's refusal
+    CHECK(r.net.frames.front().text.find("\"status\":\"busy\"") != std::string::npos);
+    CHECK(r.net.frames.front().text.find("\"reason\":\"low_memory\"") != std::string::npos);
+    // Released: the gateway sees the busy, halves its limit (smaller()),
+    // and pumps the same bytes again at half — the file comes whole.
+    r.lines.out.clear();
+    r.net.run();
+    CHECK_EQ(r.lines.out.size(), 1u);
+    if (!r.lines.out.empty()) {
+        CHECK_EQ(r.lines.out[0], "{\"id\":2,\"status\":\"ok\",\"body\":{\"received\":1500}}");
+    }
+    // The part went again at half: the opening, the refused 1500, then 750
+    // twice (the halves whole base64 groups, above kMinPart).
+    auto partBytes = [&](size_t i) {
+        size_t at = sent[i].find("\"data\":\"") + 8;
+        return (sent[i].find('"', at) - at) / 4 * 3;
+    };
+    CHECK_EQ(sent.size(), 4u);
+    CHECK(sent[1].find("\"offset\":0") != std::string::npos);
+    CHECK_EQ(partBytes(1), 1500u);
+    CHECK(sent[2].find("\"offset\":0") != std::string::npos);
+    CHECK_EQ(partBytes(2), 750u);  // half of 1500
+    CHECK(sent[3].find("\"offset\":750") != std::string::npos);
+    CHECK_EQ(partBytes(3), 750u);
+    // The rest completes the file.
+    CHECK_EQ(r.ask("{\"id\":3,\"op\":\"upload\",\"path\":\"/dev/big\",\"offset\":1500,\"data\":\"" +
+                   b64(r.big.substr(1500)) + "\"}"),
+             "{\"id\":3,\"status\":\"ok\",\"body\":null}");
+    CHECK_EQ(r.got, r.big);
+    CHECK_EQ(r.gateway.pending(), 0);
+}
+
 TEST(relay_line_without_room_is_refused) {
     // A serial line the heap can't hold is read to its end and refused
     // (busy, low_memory), under its id; the next line is read as usual.
