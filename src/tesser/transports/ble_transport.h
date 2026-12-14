@@ -34,7 +34,12 @@
 
 #if defined(SOC_BLE_SUPPORTED) && (defined(CONFIG_BLUEDROID_ENABLED) || defined(CONFIG_NIMBLE_ENABLED))
 
+#if defined(CONFIG_BLUEDROID_ENABLED)
+// Only Bluedroid's descriptor map keeps a manual 2902: NimBLE deprecates the
+// class (it adds the descriptor itself when a characteristic notifies or
+// indicates) and does not keep the object, which leaked on each begin().
 #include <BLE2902.h>
+#endif
 #include <BLEDevice.h>
 #include <BLEServer.h>
 #if defined(CONFIG_NIMBLE_ENABLED)
@@ -84,7 +89,9 @@ public:
         server_->setCallbacks(this);
         BLEService* service = server_->createService(kService);
         tx_ = service->createCharacteristic(kTx, BLECharacteristic::PROPERTY_INDICATE);
+#if defined(CONFIG_BLUEDROID_ENABLED)
         tx_->addDescriptor(new BLE2902());
+#endif
         BLECharacteristic* rx =
             service->createCharacteristic(kRx, BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR);
         rx->setCallbacks(this);
