@@ -369,6 +369,55 @@ TEST(relay_a_chunk_the_device_didnt_take_sticks) {
     CHECK_EQ(r.gateway.pending(), 0);
 }
 
+TEST(relay_a_stalled_chunk_still_answers) {
+    // Card relay-fw-no-reply: relayed firmware uploads on main (57d517f,
+    // TesserAPI 9073227, NowTP f41f259) failed 3 runs out of 5 with a chunk
+    // getting no reply within e2e_transfers.py's 15 s -- near the end, at
+    // 106560 B and at 394560 B, both chunk boundaries (multiples of 2880).
+    // The scenario: mid-upload the peer's flash write stalls, so the chunk's
+    // ack is never generated.  The relay must still answer the client in
+    // bounded time -- the node's 3 s timeout per call, the part sent twice
+    // more, then the transfer fails with timeout (docs/DESIGN.md section
+    // 14); silence is the card's no_reply, and a new transfer works after.
+    Rig r;
+    CHECK_EQ(r.ask("{\"id\":1,\"op\":\"upload\",\"path\":\"/dev/big\",\"size\":3000}"),
+             "{\"id\":1,\"status\":\"ok\",\"body\":{\"received\":0,\"chunk\":576}}");
+    r.lines.out.clear();
+    std::string env = "{\"id\":2,\"op\":\"upload\",\"path\":\"/dev/big\",\"offset\":0,\"data\":\"" +
+                      b64(r.big.substr(0, 576)) + "\"}\n";
+    r.line.feed(env.data(), env.size());
+    CHECK_EQ(r.net.frames.size(), 1u);  // the part, queued for the peer
+    // The part is in flight to the peer, whose flash write stalls: the
+    // peer's app never takes it, so the ack is never built.  The wire queue
+    // stands in for the link -- nothing is delivered to the stalled peer,
+    // and net.run(), which processes every node until quiet, is never
+    // called here: only the gateway's endpoint, whose call sweep the clock
+    // expiry drives.
+    // The gateway's bounded wait: 3 expiries, the part sent twice more
+    // (kAttempts, remote_relay.cpp), then the transfer fails with timeout.
+    for (int i = 0; i < 3; i++) {
+        r.net.clock += 3001;
+        r.gatewayEnd.process();
+    }
+    // The client gets an answer in bounded time, not silence: left
+    // unanswered this state is the card's 15 s no_reply.  The reason is
+    // no_answer -- the call timed out and the link reported no delivery
+    // failure (remote.cpp): the peer's stalled app simply never answered.
+    CHECK_EQ(r.lines.out.size(), 1u);
+    if (!r.lines.out.empty())
+        CHECK_EQ(r.lines.out[0],
+                 "{\"id\":2,\"status\":\"timeout\",\"body\":{\"error\":\"timeout\",\"reason\":\"no_answer\","
+                 "\"path\":\"/dev\",\"message\":\"remote node didn't answer\"}}");
+    // The transfer is over and the relay free: a new one works.  The parts
+    // still in flight on the stalled link go with it.
+    r.net.frames.clear();
+    CHECK_EQ(r.ask("{\"id\":3,\"op\":\"upload\",\"path\":\"/dev/big\",\"size\":10,\"data\":\"" +
+                   b64("0123456789") + "\"}"),
+             "{\"id\":3,\"status\":\"ok\",\"body\":null}");
+    CHECK_EQ(r.got, "0123456789");
+    CHECK_EQ(r.gateway.pending(), 0);
+}
+
 TEST(relay_line_without_room_is_refused) {
     // A serial line the heap can't hold is read to its end and refused
     // (busy, low_memory), under its id; the next line is read as usual.
