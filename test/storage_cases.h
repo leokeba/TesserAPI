@@ -58,4 +58,25 @@ TEST(nvs_missing_namespace) {
     CHECK(storage.erase());
 }
 
+// Scenario: load() of a blob that is not there, in a namespace that is:
+// the save below creates "tesser_miss", so load()'s nvs_open() succeeds
+// and the miss comes from nvs_get_blob()'s ESP_ERR_NVS_NOT_FOUND
+// (storage.cpp:115), not from the open (:112). load() must report false.
+TEST(nvs_load_missing_blob) {
+    // The cases run before the demo firmware's startNetwork() initializes
+    // NVS (main.cpp:310); nvs_flash_init() is idempotent, so the case may
+    // do it, and startNetwork()'s later call still returns ESP_OK.
+    CHECK_EQ(nvs_flash_init(), ESP_OK);
+    tesser::NvsStorage storage("tesser_miss");
+    // This save creates "tesser_miss", so load()'s nvs_open() succeeds and
+    // the miss comes from nvs_get_blob()'s ESP_ERR_NVS_NOT_FOUND
+    // (storage.cpp:115), not from the open (:112): load() reports false.
+    CHECK(storage.save("present_key", "stored value"));
+    std::string out;
+    CHECK(!storage.load("absent_key", out));
+    // The miss left the record that is there alone.
+    CHECK(storage.load("present_key", out));
+    CHECK_EQ(out, "stored value");
+}
+
 }  // namespace storage_cases
