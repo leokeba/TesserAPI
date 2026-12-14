@@ -418,6 +418,58 @@ TEST(relay_a_stalled_chunk_still_answers) {
     CHECK_EQ(r.gateway.pending(), 0);
 }
 
+TEST(relay_an_upload_survives_a_stalled_chunk) {
+    // The board's 7.9 s-chunk path from the 2026-11-25 bench run: the
+    // peer's flash write stalls on one chunk but clears inside the relay's
+    // bounded wait -- the resent part is taken, and the transfer finishes.
+    // Same setup as relay_a_stalled_chunk_still_answers; the difference is
+    // only when the write clears.
+    Rig r;
+    CHECK_EQ(r.ask("{\"id\":1,\"op\":\"upload\",\"path\":\"/dev/big\",\"size\":3000}\""),
+             "{\"id\":1,\"status\":\"ok\",\"body\":{\"received\":0,\"chunk\":576}}");
+    r.lines.out.clear();
+    std::string env = "{\"id\":2,\"op\":\"upload\",\"path\":\"/dev/big\",\"offset\":0,\"data\":\"" +
+                      b64(r.big.substr(0, 576)) + "\"}\n";
+    r.line.feed(env.data(), env.size());
+    CHECK_EQ(r.net.frames.size(), 1u);  // the part, queued for the peer
+    // The part reaches the peer; its flash write stalls: the ack is not
+    // generated until the write clears, so nothing comes back -- what a
+    // reply lost on its way looks like to the relay.
+    r.deviceEnd.receive(r.net.frames.front().from, r.net.frames.front().text.data(),
+                        r.net.frames.front().text.size(), true);
+    r.net.frames.clear();
+    // Two expiries of the 3 s call: the relay sends the part twice more
+    // (kAttempts, remote_relay.cpp); the wire holds both, still undelivered.
+    r.net.clock += 3001;
+    r.gatewayEnd.process();
+    r.net.clock += 3001;
+    r.gatewayEnd.process();
+    CHECK_EQ(r.net.frames.size(), 2u);
+    auto queued = r.net.frames;
+    r.net.frames.clear();
+    // The write clears inside call 3's window: both resends reach the peer,
+    // which takes the part once and only acknowledges it (the device only
+    // acknowledges a part it already has).
+    for (auto& f : queued) r.deviceEnd.receive(f.from, f.text.data(), f.text.size(), true);
+    r.deviceEnd.process();
+    r.net.run();  // the acknowledgements answer call 3
+    // The answer comes while the write is still behind: the transfer goes
+    // on, the part landed.
+    CHECK_EQ(r.lines.out.size(), 1u);
+    if (!r.lines.out.empty())
+        CHECK_EQ(r.lines.out[0], "{\"id\":2,\"status\":\"ok\",\"body\":{\"received\":576}}");
+    // The rest of the 3000 B upload completes.
+    for (size_t at = 576; at < r.big.size(); at += 576) {
+        std::string reply =
+            r.ask("{\"op\":\"upload\",\"path\":\"/dev/big\",\"offset\":" + std::to_string(at) +
+                  ",\"data\":\"" + b64(r.big.substr(at, 576)) + "\"}");
+        CHECK(reply.find("\"status\":\"ok\"") != std::string::npos);
+        if (reply.find("\"status\":\"ok\"") == std::string::npos) break;
+    }
+    CHECK_EQ(r.got, r.big);
+    CHECK_EQ(r.gateway.pending(), 0);
+}
+
 TEST(relay_line_without_room_is_refused) {
     // A serial line the heap can't hold is read to its end and refused
     // (busy, low_memory), under its id; the next line is read as usual.
