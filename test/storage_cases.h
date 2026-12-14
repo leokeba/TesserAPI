@@ -40,4 +40,22 @@ TEST(nvs_key_roundtrip) {
     CHECK(!storage.load("cov_short", out));
 }
 
+// Scenario: remove() and erase() on a namespace that was never written:
+// nvs_open() returns ESP_ERR_NVS_NOT_FOUND for it (storage.cpp:136, :147)
+// and both report that as "nothing to do": true. The namespace "tesser_never"
+// must stay never-created: no case may save into it, or nvs_open() would
+// find it and the NOT_FOUND path would not run.
+TEST(nvs_missing_namespace) {
+    // The cases run before the demo firmware's startNetwork() initializes
+    // NVS (main.cpp:310); nvs_flash_init() is idempotent, so the case may
+    // do it, and startNetwork()'s later call still returns ESP_OK.
+    CHECK_EQ(nvs_flash_init(), ESP_OK);
+    tesser::NvsStorage storage("tesser_never");
+    // Nothing was ever saved into "tesser_never", so nvs_open() returns
+    // ESP_ERR_NVS_NOT_FOUND and remove() reports "nothing to do": true
+    // (storage.cpp:136). erase() takes the same path (:147).
+    CHECK(storage.remove("tesser_never_key"));
+    CHECK(storage.erase());
+}
+
 }  // namespace storage_cases
