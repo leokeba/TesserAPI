@@ -652,9 +652,17 @@ void UpstreamCache::answered(RemoteContext node, const std::string& rest, Access
         MutexGuard guard(mutex_);
         Upstream* u = find(rest, level);
         if (!u) {
-            // Released while subscribing: drop the subscription it made.
+            // Released while subscribing: drop the subscription it made. On
+            // a timeout too: the remote may have taken it and its answer been
+            // lost on the way back (the channel drops frames), and then
+            // nothing else would undo it; the remote's cap would fill with
+            // subs outliving the last local subscriber (the 2026-12-06 reload
+            // run). Unsubscribing here rather than at the release keeps the
+            // unsubscribe behind the subscribe it undoes, and sends one. An
+            // unsubscribe for a subscription the remote never took costs it
+            // nothing.
             RemoteRoute r;
-            if (s == Status::Ok && node.route(r)) {
+            if ((s == Status::Ok || s == Status::Timeout) && node.route(r)) {
                 Query unsub;
                 unsub.ceiling = level;
                 r.endpoint->request(
@@ -818,14 +826,7 @@ void UpstreamCache::released(RemoteContext node, const std::string& rest, Access
         MutexGuard guard(mutex_);
         for (size_t i = 0; i < upstreams_.size(); i++) {
             if (upstreams_[i]->rest != rest || upstreams_[i]->level != level) continue;
-            // Unsubscribed even while still subscribing: the remote may have
-            // taken the subscription already, and its answer can be lost on
-            // the way (the channel drops frames) — then nothing would ever
-            // undo it, and the remote's cap fills with subs outliving the
-            // last local subscriber (the 2026-12-06 reload run). An
-            // unsubscribe for a subscription the remote never took costs it
-            // nothing.
-            found = true;
+            found = upstreams_[i]->ready;  // still subscribing: answered() unsubscribes
             upstreams_.erase(upstreams_.begin() + static_cast<std::ptrdiff_t>(i));
             break;
         }

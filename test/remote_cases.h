@@ -789,6 +789,11 @@ TEST(sub_line_close_frees_the_cap) {
         r.line.reset();
         r.net.run();
     }
+    // The relays time out: each answer that never came unsubscribes then,
+    // behind the subscribe it undoes.
+    r.net.clock += 4000;
+    r.gatewayEnd.process();
+    r.net.run();
     // The remote holds nothing from the dead sessions...
     CHECK_EQ(r.device.api.subscriptionCount(), 0u);
     // ...and a new session can still subscribe up to the cap: four subs,
