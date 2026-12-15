@@ -798,7 +798,14 @@ void UpstreamCache::released(RemoteContext node, const std::string& rest, Access
         MutexGuard guard(mutex_);
         for (size_t i = 0; i < upstreams_.size(); i++) {
             if (upstreams_[i]->rest != rest || upstreams_[i]->level != level) continue;
-            found = upstreams_[i]->ready;  // still subscribing: answered() unsubscribes
+            // Unsubscribed even while still subscribing: the remote may have
+            // taken the subscription already, and its answer can be lost on
+            // the way (the channel drops frames) — then nothing would ever
+            // undo it, and the remote's cap fills with subs outliving the
+            // last local subscriber (the 2026-12-06 reload run). An
+            // unsubscribe for a subscription the remote never took costs it
+            // nothing.
+            found = true;
             upstreams_.erase(upstreams_.begin() + static_cast<std::ptrdiff_t>(i));
             break;
         }

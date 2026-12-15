@@ -766,6 +766,46 @@ TEST(remote_forwarded_subscription_failures) {
     CHECK_EQ(r.kitchen.upstreamCount(), 0u);
 }
 
+// The card's scenario (gateway-reload-subleak): a launcher reload closes the
+// serial line while its relayed subscriptions are still in flight, and the
+// remote's answers are lost on the way back (the shared channel drops frames,
+// as de3c's did on the air). The gateway forgets its subs without releasing
+// the remote's — an upstream still subscribing is erased without an
+// unsubscribe, and the answer that would have undone it never comes — so the
+// remote's per-client cap fills with subs pointing at the gateway, and the
+// next session's subs are refused subscription_limit. Four such sessions,
+// then a new client on the line: it must still subscribe up to the cap.
+TEST(sub_line_close_frees_the_cap) {
+    Rig r;
+    for (int i = 0; i < 4; i++) {
+        std::string sub = "{\"id\":" + std::to_string(i + 1) + ",\"op\":\"sub\",\"path\":\"/kitchen/lamp\",\"keys\":\"on\"}\n";
+        r.line.feed(sub.data(), sub.size());
+        // The answer is lost on the way back: the device keeps the sub, the
+        // gateway's waits for a snapshot that never comes.
+        r.net.setLinkDown(addr(1), addr(2), true);
+        r.net.run();  // the sub reaches the device; its answer is dropped
+        r.net.setLinkDown(addr(1), addr(2), false);
+        // The line's client goes away (a reload): the gateway forgets the sub.
+        r.line.reset();
+        r.net.run();
+    }
+    // The remote holds nothing from the dead sessions...
+    CHECK_EQ(r.device.api.subscriptionCount(), 0u);
+    // ...and a new session can still subscribe up to the cap: four subs,
+    // none refused, sharing one upstream subscription on the remote.
+    cases::Lines fresh;
+    tesser::LineTransport next(r.gateway, [&](const char* data, size_t n) { fresh.add(data, n); });
+    for (int i = 0; i < 4; i++) {
+        std::string sub = "{\"id\":" + std::to_string(i + 10) + ",\"op\":\"sub\",\"path\":\"/kitchen/lamp\",\"keys\":\"on\"}\n";
+        next.feed(sub.data(), sub.size());
+        r.net.run();
+    }
+    CHECK_EQ(r.gateway.subscriptionCount(), 4u);
+    CHECK_EQ(r.device.api.subscriptionCount(), 1u);
+    CHECK_EQ(fresh.out.size(), 4u);
+    for (const std::string& out : fresh.out) CHECK(out.find("\"status\":\"ok\"") != std::string::npos);
+}
+
 TEST(remote_discovered_peers) {
     Rig r;
     cases::Device other;
