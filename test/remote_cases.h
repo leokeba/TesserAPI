@@ -806,6 +806,46 @@ TEST(sub_line_close_frees_the_cap) {
     for (const std::string& out : fresh.out) CHECK(out.find("\"status\":\"ok\"") != std::string::npos);
 }
 
+// The card's second case (gateway-reload-subleak): the 27 not_found replies
+// "unsubscribed before the remote answered" (subscription.cpp:199-207) — the
+// client unsubscribes on a tab switch while the relayed answer is pending,
+// and the gateway writes not_found into the sub's slot. This test PINs that
+// the waiting reply is answered exactly once: one frame for the sub's id (the
+// not_found), and nothing more when the late answer arrives — the sub is gone
+// from the gateway's list, so the answer has no slot to write into. (Dropping
+// the not_found reply instead is a behaviour change Leo decides — the proposed
+// card unsub-race-silence; this card only pins answered-exactly-once.)
+TEST(sub_removed_wait_answered_once) {
+    Rig r;
+    // The sub waits for the remote's snapshot: its request is on the wire,
+    // the answer has not come.
+    std::string sub = "{\"id\":1,\"op\":\"sub\",\"path\":\"/kitchen/lamp\",\"keys\":\"on\"}\n";
+    r.line.feed(sub.data(), sub.size());
+    CHECK_EQ(r.gateway.subscriptionCount(), 1u);
+    CHECK_EQ(r.lines.out.size(), 0u);  // waiting: nothing written yet
+
+    // The client unsubscribes before the remote answered (a tab switch):
+    // the waiting reply is answered once — not_found under the sub's id —
+    // and the unsub's own reply follows.
+    std::string unsub = "{\"id\":2,\"op\":\"unsub\",\"path\":\"/kitchen/lamp\"}\n";
+    r.line.feed(unsub.data(), unsub.size());
+    CHECK_EQ(r.lines.out.size(), 2u);
+    if (r.lines.out.size() == 2) {
+        CHECK(r.lines.out[0].find("\"id\":1") != std::string::npos);
+        CHECK(r.lines.out[0].find("\"status\":\"not_found\"") != std::string::npos);
+        CHECK(r.lines.out[0].find("unsubscribed before the remote answered") != std::string::npos);
+        CHECK(r.lines.out[1].find("\"id\":2") != std::string::npos);
+    }
+
+    // The remote answers late: the sub is gone from the gateway's list, so
+    // the answer has no slot to write into — not one more frame on the line.
+    r.net.run();
+    CHECK_EQ(r.lines.out.size(), 2u);
+    CHECK_EQ(r.gateway.subscriptionCount(), 0u);
+    CHECK_EQ(r.device.api.subscriptionCount(), 0u);
+    CHECK_EQ(r.kitchen.upstreamCount(), 0u);
+}
+
 TEST(remote_discovered_peers) {
     Rig r;
     cases::Device other;
