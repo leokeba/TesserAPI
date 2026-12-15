@@ -846,6 +846,39 @@ TEST(sub_removed_wait_answered_once) {
     CHECK_EQ(r.kitchen.upstreamCount(), 0u);
 }
 
+// The same leak on the timeout path: a relayed sub whose answer is lost on
+// the way back (the shared channel drops frames — the 2026-12-06 run measured
+// 11 no_answer timeouts on the loopback paths). The gateway times out, gives
+// up on the sub and erases its upstream entry — but the remote took the
+// subscription already, and nothing unsubscribed it: it outlives the gateway's
+// interest in it, and fills the remote's cap (the report's "sub/unsub churn"
+// half of the subscription_limit refusals). The timeout must release the
+// remote's subscription too, best effort: an unsubscribe for a subscription
+// the remote never took costs it nothing.
+TEST(sub_lost_answer_timeout_releases_the_remote) {
+    Rig r;
+    r.kitchen.timeout(500);
+    std::string sub = "{\"id\":1,\"op\":\"sub\",\"path\":\"/kitchen/lamp\",\"keys\":\"on\"}\n";
+    r.line.feed(sub.data(), sub.size());
+    // The answer is lost on the way back: the device takes the sub, the
+    // gateway never hears of it.
+    r.net.setLinkDown(addr(1), addr(2), true);
+    r.net.run();
+    r.net.setLinkDown(addr(1), addr(2), false);
+    CHECK_EQ(r.device.api.subscriptionCount(), 1u);
+    // The gateway's relay times out: it answers the line and forgets the sub.
+    r.net.clock += 4000;
+    r.gatewayEnd.process();
+    CHECK_EQ(r.gateway.subscriptionCount(), 0u);
+    CHECK_EQ(r.lines.out.size(), 1u);
+    if (!r.lines.out.empty()) CHECK(r.lines.out[0].find("\"status\":\"timeout\"") != std::string::npos);
+    // The remote's subscription must go with it, or it outlives the
+    // gateway's interest in it.
+    r.net.run();
+    CHECK_EQ(r.device.api.subscriptionCount(), 0u);
+    CHECK_EQ(r.kitchen.upstreamCount(), 0u);
+}
+
 TEST(remote_discovered_peers) {
     Rig r;
     cases::Device other;

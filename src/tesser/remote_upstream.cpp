@@ -664,6 +664,12 @@ void UpstreamCache::answered(RemoteContext node, const std::string& rest, Access
             return;
         }
         u->subscribing = false;
+        // The remote may have taken the subscription even when this answer
+        // does not leave it ready: the answer can be lost on the way back
+        // (the channel drops frames), or the heap refused the copy it did
+        // send. Both are caught below when the entry is erased without any
+        // subscriber left.
+        bool remoteTook = (s == Status::Ok);
         // A copy of the remote's state takes about twice its text: only
         // above the heap floor; else as if the remote were busy (kept stale,
         // tried again soon).
@@ -736,6 +742,20 @@ void UpstreamCache::answered(RemoteContext node, const std::string& rest, Access
                     upstreams_.erase(upstreams_.begin() + static_cast<std::ptrdiff_t>(i));
                     break;
                 }
+            }
+            // The remote may have taken the subscription already — its
+            // answer lost on the way back, or a copy the heap refused — so
+            // release it best effort, or it outlives the gateway's interest
+            // in it and fills the remote's cap (the 2026-12-06 run's 11
+            // no_answer timeouts). An unsubscribe for a subscription the
+            // remote never took costs it nothing.
+            RemoteRoute r;
+            if ((remoteTook || s == Status::Timeout) && node.route(r)) {
+                Query unsub;
+                unsub.ceiling = level;
+                r.endpoint->request(
+                    r.peer, Op::Unsubscribe, node.remotePathOf(rest), std::string_view(),
+                    [](Status, JsonVariantConst) {}, unsub, node.timeoutMs(), &node.node());
             }
             return;
         }
