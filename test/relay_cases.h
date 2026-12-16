@@ -329,6 +329,56 @@ TEST(relay_part_refused_goes_again_at_half) {
     CHECK_EQ(r.gateway.pending(), 0);
 }
 
+// The gateway's send queue to the device is full of frames the device never
+// processes (the link's per-destination buffer; NowTP's sender answers false
+// when it is full, nowtp_transport.cpp): a relayed part's envelope doesn't
+// fit, the link refuses it, and call()'s requestBuilt() fails without
+// noRoom_ -- the plain Busy with no low_memory body (remote_relay.cpp:333).
+// The client hears busy ("couldn't reach the remote node", the remote's
+// generic failure), and partDone's Busy branch keeps the transfer open: once
+// the queue drains, the same chunk goes again.
+TEST(relay_part_busy_when_the_send_queue_is_full) {
+    Rig* rig = nullptr;
+    // The link's queue to the device: a byte cap, holding frames the device
+    // never processes -- pre-filled near its cap, and drained by the test
+    // once the device has taken what the link delivered.
+    size_t queued = 900;
+    size_t cap = 1000;
+    Rig r(nullptr, [&](const tesser::PeerAddress& to, std::string m, tesser::Delivery d) {
+        if (to == addr(2)) {
+            if (queued + m.size() > cap) return false;  // the queue is full: the link refuses
+            queued += m.size();
+        }
+        return rig->net.sender(addr(1))(to, m, d);
+    });
+    rig = &r;
+    // The opening squeezes into the queue's last room: the transfer is open.
+    CHECK_EQ(r.ask("{\"id\":1,\"op\":\"upload\",\"path\":\"/dev/big\",\"size\":3000}"),
+             "{\"id\":1,\"status\":\"ok\",\"body\":{\"received\":0,\"chunk\":576}}");
+    // A 576-byte chunk: its part's envelope is over the queue's remaining
+    // room, so the link refuses it -- requestBuilt() false with no memory in
+    // it (noRoom_ unset), and the relay answers the part busy without a
+    // low_memory body.
+    std::string env = "{\"id\":2,\"op\":\"upload\",\"path\":\"/dev/big\",\"offset\":0,\"data\":\"" +
+                      b64(r.big.substr(0, 576)) + "\"}\n";
+    r.lines.out.clear();
+    r.line.feed(env.data(), env.size());
+    r.net.run();
+    CHECK_EQ(r.lines.out.size(), 1u);
+    if (!r.lines.out.empty()) {
+        CHECK_EQ(r.lines.out[0],
+                 "{\"id\":2,\"status\":\"busy\",\"body\":{\"error\":\"busy\",\"reason\":\"unreachable\","
+                 "\"path\":\"/dev\",\"message\":\"couldn't reach the remote node\"}}");
+    }
+    // The transfer stayed open (partDone's Busy branch): the queue drains as
+    // the device takes what it was sent, and the same chunk goes again.
+    queued = 0;
+    CHECK_EQ(r.ask("{\"id\":3,\"op\":\"upload\",\"path\":\"/dev/big\",\"offset\":0,\"data\":\"" +
+                   b64(r.big.substr(0, 576)) + "\"}"),
+             "{\"id\":3,\"status\":\"ok\",\"body\":{\"received\":576}}");
+    CHECK_EQ(r.gateway.pending(), 0);
+}
+
 // An upload reply that didn't take the chunk — `received` stayed where the
 // part began: partDone's stuck branch closes the transfer and answers the
 // client (internal, "the remote node didn't take the chunk"), and a new
