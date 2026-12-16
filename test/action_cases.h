@@ -112,6 +112,28 @@ TEST(object_arg_call) {
     CHECK(f.sent.size() == 1 && f.sent[0].msg == "hi" && !f.sent[0].opts.reliable && f.sent[0].retries == 3);
 }
 
+// The documented shape over the set envelope -- the serial console's, and
+// TesserUI's store.call's: {"id","op":"set","path","body"} with the object as
+// the body. A typed object action receives it and runs with the fields filled.
+// The card udp-send-action-expected-object read /sys/udp/send's
+// {path,value,to} being refused ("expected object") as this binder losing the
+// object; the boards showed it arrives on every path and the refusal was a
+// peer's, re-pathed to the action by TesserKIT's send.
+TEST(object_arg_envelope_body) {
+    Fixture f;
+    cases::Lines lines;
+    tesser::LineTransport t(f.api, [&](const char* d, size_t n) { lines.add(d, n); });
+    const char* req = "{\"id\":7,\"op\":\"set\",\"path\":\"/helio/add\",\"body\":{\"name\":\"Mercury\",\"az\":90}}\n";
+    t.feed(req, strlen(req));
+    CHECK_EQ(lines.out.size(), 1u);
+    if (lines.out.size() == 1u) CHECK(lines.out[0].find("\"status\":\"ok\"") != std::string::npos);
+    CHECK_EQ(f.added.size(), 1u);
+    if (f.added.size() == 1u) {
+        CHECK_EQ(f.added[0].name, "Mercury");
+        CHECK_EQ(f.added[0].az, 90.0f);
+    }
+}
+
 TEST(object_arg_validation) {
     Fixture f;
     // Each field is validated like a patch; errors name it.
