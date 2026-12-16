@@ -286,6 +286,40 @@ void serveDemo() {
         })
         .maxSize(32768)
         .accept(".bin");
+    // A file node whose sink refuses mid-upload: every other sink in the
+    // test firmware answers every write, so this is the only board trigger
+    // for receiveFile's over-limit write-failure branch
+    // (http_files.cpp:20-31) and the graceful close behind it. e2e_http.py's
+    // mid-body refusal case PUTs 300 KB here: the sink takes the first chunk
+    // and refuses the next, over kDrainLimit (256 KB) left. maxSize is 0, so
+    // the open passes for any size (file.cpp checks it only when nonzero)
+    // and the sink is what refuses, the way an application's own node would.
+    files.file("refusal")
+        .upload([](tesser::FileRequest&) -> std::unique_ptr<tesser::FileSink> {
+            struct Sink : tesser::FileSink {
+                std::string data;
+                tesser::Check write(const uint8_t* d, size_t n) override {
+                    // Refuse once a kilobyte is in: the chunk is kFileChunk
+                    // (2048 B), so an upload over the chunk size fails its
+                    // write with the whole remainder left.
+                    if (data.size() >= 1024) {
+                        return tesser::Check::fail(tesser::Status::TooLarge, "file too large");
+                    }
+                    data.append(reinterpret_cast<const char*>(d), n);
+                    return tesser::Check::ok();
+                }
+                tesser::Check finish(tesser::JsonWriter& reply) override {
+                    // Reached only by an upload that fits under the refusal.
+                    reply.beginObject();
+                    reply.key("bytes");
+                    reply.uinteger(data.size());
+                    reply.endObject();
+                    return tesser::Check::ok();
+                }
+            };
+            return std::unique_ptr<tesser::FileSink>(new Sink());
+        })
+        .maxSize(0);
     files.file("backup")
         .text([] { return g_demo->api.persistedState(); },
               [](std::string_view text, tesser::JsonWriter& reply) {

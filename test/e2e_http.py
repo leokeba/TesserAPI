@@ -181,6 +181,96 @@ def main():
           outcome[0] == 'reply' and outcome[2].get('connection') == 'close', outcome[2])
     check('second client answered within 1 s during the upload',
           seen and seen[0][0] == 'ok' and seen[0][1] == 200 and seen[0][2] < 1.0, seen)
+    # Scenario (card file-refusal-midbody-coverage): a file node whose sink
+    # refuses mid-upload, so receiveFile's over-limit write-failure branch
+    # (http_files.cpp:20-31) is reached on a board - the open refusal above
+    # covers serve()'s site, not this one. /files/refusal's maxSize is 0, so
+    # the open passes (file.cpp:199 checks the announced size only when
+    # maxSize is nonzero) and the whole body streams; the sink takes the
+    # first chunk (~1 KB) and then fails the write with ~305 KB left, over
+    # kDrainLimit (256 KB, http_internal.h:71). Before the fix the handler
+    # returned ESP_FAIL with the body unread: lwIP answered RST and
+    # http.client, which sends the whole body before reading, saw
+    # IncompleteRead instead of the 413. Now the error went out with the
+    # write (writeError runs without the API lock) and the handler
+    # half-closes and drops the body for a bounded time (lingeringClose),
+    # so the 413 body is read here, the connection ends after it, and the
+    # bound keeps httpd free for the second client.
+    put = http.client.HTTPConnection(su.hostname, su.port or 80, timeout=20)
+    big = os.urandom(300 * 1024)  # over kDrainLimit
+    seen2 = []
+
+    def second_client2():
+        c = http.client.HTTPConnection(su.hostname, su.port or 80, timeout=10)
+        t0 = time.monotonic()
+        try:
+            c.request('GET', su.path + '/lamp')
+            r = c.getresponse()
+            r.read()
+            seen2.append(('ok', r.status, time.monotonic() - t0))
+        except OSError as e:
+            seen2.append(('error', repr(e), time.monotonic() - t0))
+        finally:
+            c.close()
+
+    th2 = threading.Thread(target=second_client2)
+    th2.start()
+    send_err = None
+    try:
+        put.putrequest('PUT', su.path + '/files/refusal')
+        put.putheader('Content-Type', 'application/octet-stream')
+        put.putheader('Content-Length', str(len(big)))
+        put.endheaders()
+        put.send(big)
+    except OSError as e:
+        # As in the open refusal above: the bounded close releases the
+        # connection while the client is still sending it. What matters is
+        # that the 413 went out before the close, so http.client reads it
+        # below even when the send side saw the close.
+        send_err = repr(e)
+    outcome = None
+    closed = None
+    try:
+        r = put.getresponse()
+        body = r.read()
+        outcome = ('reply', r.status, body)
+        # The graceful close, observed: the connection ends for the client -
+        # a follow-up on it fails (reset or EOF), it is not answered and it
+        # does not hang. The half-close is what kept the body above alive;
+        # the reset before the fix lost it (the IncompleteRead below is its
+        # signature).
+        if put.sock is None:
+            closed = 'closed: http.client dropped the connection'
+        else:
+            try:
+                put.sock.settimeout(3)
+                put.request('GET', su.path + '/lamp')
+                put.getresponse().read()
+                closed = 'answered: the connection was still open'
+            except TimeoutError:
+                closed = 'hung'
+            except (OSError, http.client.HTTPException) as e:
+                closed = 'closed: ' + repr(e)
+    except (OSError, http.client.HTTPException) as e:
+        # Before the fix the close with the body unread sent RST: the
+        # client saw IncompleteRead here (the 413's body lost in it), or a
+        # reset on the send above and no reply at all.
+        outcome = ('error', repr(e) + ' (send: ' + str(send_err) + ')')
+    finally:
+        put.close()
+    th2.join()
+    err = None
+    if outcome[0] == 'reply' and outcome[1] == 413:
+        try:
+            err = json.loads(outcome[2])['error']
+        except (ValueError, KeyError):
+            err = None
+    check('mid-body refusal over the drain limit -> 413 body read by http.client',
+          err == 'too_large', outcome)
+    check('mid-body refusal closes the connection after the body',
+          isinstance(closed, str) and closed.startswith('closed:'), closed)
+    check('second client answered within 1 s during the mid-body upload',
+          seen2 and seen2[0][0] == 'ok' and seen2[0][1] == 200 and seen2[0][2] < 1.0, seen2)
     got, data, _, _ = h.raw('GET', '/files/blob', {'view': 'schema'})
     check('file schema', got == 200 and json.loads(data) == {
         'type': 'file', 'readable': True, 'writable': True, 'maxSize': 32768,
