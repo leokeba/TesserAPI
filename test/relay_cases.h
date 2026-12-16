@@ -905,7 +905,11 @@ TEST(relay_from_a_peer) {
 // The waiting relay (HTTP): FileTransfer with Remotes::Wait in this thread,
 // the endpoints processed in another, as on a device.
 struct Threaded {
-    std::recursive_mutex mutex;  // the link: the relay sends from this thread
+    // Keeps the pump out of the rig while this thread uses it (relay_waiting
+    // resets the device's /files under it); the pump holds it across net.run().
+    // net.frames itself has one mutex, net.mutex: the sender below locks it
+    // and Net::run() pops under it (datagram_cases.h).
+    std::recursive_mutex mutex;
     std::atomic<uint32_t> clock{1000};
     std::atomic<bool> stop{false};
     std::unique_ptr<Rig> rig;
@@ -914,7 +918,7 @@ struct Threaded {
     Threaded() {
         auto sender = [this](tesser::PeerAddress self) {
             return [this, self](const tesser::PeerAddress& to, const std::string& m, tesser::Delivery d) {
-                std::lock_guard<std::recursive_mutex> lock(mutex);
+                std::lock_guard<std::mutex> lock(rig->net.mutex);  // the deque's own mutex
                 rig->net.frames.push_back(datagram_cases::Net::Frame{self, to, m, d});
                 return true;
             };
@@ -1064,6 +1068,30 @@ TEST(relay_waiting) {
         CHECK(f.openDownload("/dev/sys/config", admin, r2) == FileTransfer::Open::Ok);
     }
     CHECK_EQ(r.gateway.pending(), 0);
+}
+
+TEST(relay_threaded_frames_one_lock) {
+    // The Threaded fixture's sender pushes rig->net.frames while the pump
+    // pops the same deque inside Net::run(): both take net.mutex, the
+    // deque's own (the fixture's recursive_mutex keeps the pump out of the
+    // rig, not of frames). Since cb1941c they were guarded by two mutexes,
+    // safe only while the pump held the recursive mutex across run(). This
+    // case drives the fixture with many small relayed writes while the pump
+    // delivers between them, so a split guard would race the deque under
+    // TSan; clean under -fsanitize=thread.
+    Threaded t;
+    Rig& r = *t.rig;
+    tesser::Client admin;
+    admin.authenticated = true;
+    FileTransfer f(r.gateway, FileTransfer::Remotes::Wait);
+    tesser::StringReply reply;
+    CHECK(f.openUpload("/dev/big", admin, r.big.size(), reply, "b.txt") == FileTransfer::Open::Ok);
+    for (size_t at = 0; at < r.big.size(); at += 100) {
+        CHECK(f.write(reinterpret_cast<const uint8_t*>(r.big.data() + at), 100, reply));
+    }
+    f.finish(reply);
+    CHECK_EQ(reply.body, "null");
+    CHECK_EQ(r.got, r.big);
 }
 
 TEST(relay_stray_chunk_after_idle_takeover) {
