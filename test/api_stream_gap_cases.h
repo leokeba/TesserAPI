@@ -251,6 +251,46 @@ TEST(stream_remote_open_refused) {
         CHECK_EQ(r.device.api.subscriptionCount(), 0u);
     }
 }
+
+// The same open() that times out: a streamed subscription below a remote
+// node that doesn't answer during the wait. No answerer thread and nothing
+// runs the link while open() waits out Config::deferTimeoutMs, so the
+// open's call is never answered: open() gives up — Timeout, "the remote
+// node didn't answer", the waiting subscription dropped. When the link runs,
+// the device answers the call that went out before the wait ended; the
+// answer lands on the abandoned OpenState and is dropped: nothing is
+// streamed, no subscription is left on either side, and the gateway still
+// serves.
+TEST(stream_remote_open_timeout) {
+    remote_cases::Rig r;
+    r.gateway.config().deferTimeoutMs = 50;  // a short wait; the default is 10 s
+    std::vector<std::string> lines;
+    tesser::StreamSubscriber stream(r.gateway, [&](const tesser::StreamSubscriber::Piece& p) {
+        lines.push_back(p.str());
+        return true;
+    });
+    tesser::Request req;
+    req.path = "/kitchen/lamp";
+    tesser::StringReply error;
+    CHECK_EQ(stream.open(req, error), Status::Timeout);
+    CHECK_EQ(error.status, Status::Timeout);
+    CHECK_EQ(error.body, "{\"error\":\"timeout\",\"reason\":\"no_answer\",\"path\":\"/kitchen/lamp\","
+                         "\"message\":\"the remote node didn't answer\"}");
+    CHECK(lines.empty());
+    CHECK_EQ(r.gateway.subscriptionCount(), 0u);
+    // The late answer: the link runs now, and the device answers the
+    // subscribe that went out during the wait. The OpenState is abandoned:
+    // the answer is dropped, not streamed, and the released upstream goes
+    // away with it.
+    r.net.run();
+    CHECK(lines.empty());
+    CHECK_EQ(r.gateway.subscriptionCount(), 0u);
+    CHECK_EQ(r.device.api.subscriptionCount(), 0u);
+    CHECK_EQ(r.gatewayEnd.pendingCalls(), 0u);
+    // The gateway still serves.
+    CHECK_EQ(r.ask("{\"id\":1,\"op\":\"get\",\"path\":\"/kitchen/lamp\",\"keys\":\"on\"}"),
+             "{\"id\":1,\"status\":\"ok\",\"body\":{\"on\":false}}");
+}
 #endif
 
 }  // namespace api_stream_gap
