@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -1035,5 +1036,126 @@ TEST(remote_renewals_are_deadlines) {
     r.net.run();
     CHECK_EQ(next(), 1000u);  // the mirror's
 }
+
+// Host-only: the same reason as udp_worker_serves_while_the_api_is_used
+// (udp_cases.h) — on target a std::thread gets a 3 KB stack, which case code
+// doesn't fit.
+#if !defined(ESP_PLATFORM)
+TEST(remote_worker_serves_while_the_api_is_used) {
+    // On target a gateway's remote worker task runs the link
+    // (DatagramEndpoint::process()/nextTick(): queued messages, call
+    // timeouts, remote nodes' timers) on its own, while the application task
+    // uses the gateway's Api: forwarded gets, sets and subscriptions reach
+    // the device's tree through the worker, and local sets and reads go on
+    // meanwhile. The suite drove the worker and the Api from one thread only
+    // (the Rig fixture is synchronous; remote_renewals_are_deadlines above).
+    // Here one thread does the worker's work — delivering and processing both
+    // endpoints, the answers, renewals and peers' online state — while the
+    // main thread sets, reads and subscribes on the gateway's Api under
+    // ThreadSanitizer: no race between the link's state and the Api's.
+    Rig r;
+    std::atomic<bool> mainDone{false};
+    std::atomic<bool> workerDone{false};
+    std::thread worker([&] {
+        auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!mainDone.load() && std::chrono::steady_clock::now() < limit) {
+            r.net.run();  // the worker's work: deliver, process both endpoints
+            r.device.api.poll();  // the device's task: flush its changes, as poll() does on target
+            tesser::Deadline d(r.net.clock);
+            r.gatewayEnd.nextTick(d);  // its timers: renewals, mirrors, call timeouts
+            r.deviceEnd.nextTick(d);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        workerDone = true;
+    });
+    // The application's task meanwhile: a subscription open below a remote
+    // node (it waits for the worker to deliver the snapshot), then local
+    // sets and reads, a forwarded set of the device's lamp and a forwarded
+    // get of a stable leaf — every remote op answered by the worker. Bounded
+    // by the 5 s deadline should the worker hang, as
+    // udp_worker_serves_while_the_api_is_used is.
+    std::vector<std::string> lines;
+    std::mutex linesMutex;  // the stream's callback runs on the worker's thread
+    std::atomic<int> notified{0};
+    tesser::StreamSubscriber stream(r.gateway, [&](const tesser::StreamSubscriber::Piece& piece) {
+        {
+            std::lock_guard<std::mutex> guard(linesMutex);
+            lines.push_back(piece.str());
+        }
+        notified++;
+        return true;
+    });
+    tesser::Request sub;
+    sub.path = "/kitchen/lamp";
+    sub.query.keys = "on";
+    tesser::StringReply openError;
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    CHECK_EQ(stream.open(sub, openError), Status::Ok);
+    // The open's snapshot answered the forwarded subscription's call:
+    // nothing left pending, so the polls below wait for their own call.
+    CHECK_EQ(r.gateway.pending(), 0);
+    int mainBad = 0;
+    for (int k = 1; k <= 10 && std::chrono::steady_clock::now() < deadline; k++) {
+        // The gateway's own tree: no worker involved.
+        cases::set(r.gateway, "/local", std::to_string(k).c_str());
+        auto lr = cases::get(r.gateway, "/local");
+        if (lr.status != Status::Ok || lr.body != std::to_string(k)) mainBad++;
+        // A forwarded set of the device's lamp, alternating: every set
+        // changes the value, so the subscription hears it.
+        bool on = (k % 2) == 1;
+        JsonDocument doc;
+        doc = on;
+        WaitReply sr;
+        tesser::Request sreq;
+        sreq.op = tesser::Op::Set;
+        sreq.path = "/kitchen/lamp/on";
+        sreq.body = doc.as<JsonVariantConst>();
+        sreq.client.access = tesser::Access::Admin;
+        sreq.client.authenticated = true;
+        r.gateway.handle(sreq, sr);
+        // The answer lands on the worker's thread and pending() drops to 0
+        // after it wrote (Forwarded::finish, remote.cpp), so reading out
+        // once it is 0 is ordered.
+        while (r.gateway.pending() > 0 && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
+        if (*sr.out != (on ? "true" : "false")) mainBad++;
+        // A forwarded get of a stable leaf.
+        WaitReply gr;
+        tesser::Request greq;
+        greq.op = tesser::Op::Get;
+        greq.path = "/kitchen/sensors/serial";
+        greq.client.access = tesser::Access::Admin;
+        greq.client.authenticated = true;
+        r.gateway.handle(greq, gr);
+        while (r.gateway.pending() > 0 && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
+        if (*gr.out != "4242") mainBad++;  // the device's serial
+        // The change the set caused, answered through the worker: the
+        // snapshot plus one change per set, in order.
+        while (notified.load() < k + 1 && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
+        if (notified.load() < k + 1) mainBad++;
+    }
+    mainDone = true;
+    worker.join();
+    CHECK(workerDone.load());
+    CHECK_EQ(mainBad, 0);
+    {
+        std::lock_guard<std::mutex> guard(linesMutex);
+        CHECK_EQ(lines.size(), 11u);  // the snapshot and the ten changes
+        if (!lines.empty()) {
+            CHECK_EQ(lines[0], "{\"op\":\"change\",\"path\":\"/kitchen/lamp\",\"body\":{\"on\":false}}\n");
+        }
+        for (size_t i = 1; i <= 10 && i < lines.size(); i++) {
+            bool on = (i % 2) == 1;
+            CHECK_EQ(lines[i], std::string("{\"op\":\"change\",\"path\":\"/kitchen/lamp\",\"body\":{\"on\":") +
+                                   (on ? "true" : "false") + "}}\n");
+        }
+    }
+}
+#endif  // !ESP_PLATFORM: a std::thread's 3 KB stack cannot hold case code
 
 }  // namespace remote_cases
