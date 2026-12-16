@@ -205,6 +205,51 @@ TEST(caps_refilter_retries_while_relaying) {
     r.gateway.poll(r.net.clock);  // frees the retired node
 }
 
+TEST(caps_refilter_retries_while_pinned) {
+    // A mounted peer whose group no longer fits the endpoint's, while another
+    // task's process() ticks it (datagram.cpp:237-243 holds every remote in a
+    // Mounter::Pinned): refilter() defers -- pinnedLocked() -> retry,
+    // datagram_mounts.cpp:318-320 -- instead of dropping the mount under the
+    // tick, and the retry filters it once the tick is over.
+    Rig r;
+    r.gatewayEnd.peerSeen(addr(2), "dev", 0, PeerAddress(), 2, 0, "ballet");
+    r.gatewayEnd.process();
+    CHECK(r.gatewayEnd.setGroup("ballet"));  // in group: mounted, kept
+    r.gatewayEnd.process();
+    auto* dev = static_cast<tesser::RemoteNode*>(r.peers.child("dev"));
+    CHECK(dev != nullptr);
+    std::atomic<bool> once{false}, done{false};
+    std::thread b;
+    // The state handler runs under process()'s tick section, where a Pinned
+    // holds every remote (datagram.cpp:237-243): a second task changes the
+    // group and refilters there, and the pinned node must be deferred.
+    tesser::RemoteNode::onStateChange([&](tesser::RemoteNode& node) {
+        if (&node != dev || once.exchange(true)) return;
+        b = std::thread([&] {
+            r.gatewayEnd.setGroup("fluante");
+            r.gatewayEnd.refilterMounts();
+            r.gatewayEnd.process();
+            done = true;
+        });
+        for (int i = 0; i < 200 && !done.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if (b.joinable()) b.join();
+    });
+    r.lost(2);  // dev goes offline: its state change fires under the pin
+    CHECK(once.load());
+    CHECK(done.load());
+    // The group no longer fits, but the tick holds the node: deferred.
+    CHECK_EQ(r.names(), "{\"dev\":null}");
+    CHECK_EQ(r.gatewayEnd.stats().filtered, 0u);
+    // The retry (100 ms after the deferral) filters the mount out, now that
+    // the tick has let go.
+    r.net.clock += 100;
+    r.gatewayEnd.process();
+    CHECK_EQ(r.names(), "{}");
+    CHECK_EQ(r.gatewayEnd.stats().filtered, 1u);
+    tesser::RemoteNode::onStateChange(nullptr);
+    r.gateway.poll(r.net.clock);  // frees the retired node
+}
+
 // Lets go of the API lock between children, as streamed replies do; the
 // first time, another peer is mounted meanwhile.
 class YieldingReply : public tesser::Reply {
