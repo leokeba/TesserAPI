@@ -548,4 +548,65 @@ TEST(peer_table_evicts_as_each_part_says) {
     CHECK(tokens.find(addr(1)) == nullptr);
 }
 
+// What NowTpTransport's worker sleeps between wake-ups (taskEntry in
+// transports/nowtp_transport.cpp, ESP-side): the endpoint's nextTick()
+// answer, capped for what has no deadline to tell — as
+// udp_worker_sleeps_as_long_as_it_may pins for UdpLink::nextDelayMs(). The
+// worker task itself is not compiled on the host; the answer here is what it
+// takes. At rest the node wakes about once a second, against the 20 a second
+// a fixed 50 ms poll woke it (measured on the host rig, 2026-12-16).
+TEST(nowtp_worker_sleeps_as_long_as_it_may) {
+    // The worker's cap (kSleepCapMs in nowtp_transport.cpp, as
+    // UdpLink::kMaxDelayMs caps the UDP worker's) and the sleep it takes:
+    // nextTick()'s answer, at most the cap. Kept in step by hand: the host
+    // build does not compile the transport.
+    constexpr uint32_t cap = 1000;
+    constexpr uint32_t none = 1000000;  // "nothing set", as the tests use
+    auto sleepFor = [](DatagramEndpoint& ep, uint32_t most) {
+        tesser::Deadline d(ep.now());
+        ep.nextTick(d);
+        uint32_t ms = d.delay(most);
+        return ms < most ? ms : most;
+    };
+
+    // A gateway node with a remote mounted, quiet: no call pending, its
+    // route online, nothing in flight.
+    Net net;
+    cases::Device device;
+    tesser::Api gateway;
+    DatagramEndpoint gwEnd(&gateway, tesser::TransportKind::NowTP, net.sender(addr(1)), net.clockFn());
+    DatagramEndpoint devEnd(&device.api, tesser::TransportKind::NowTP, net.sender(addr(2)), net.clockFn());
+    net.nodes = {{addr(1), &gwEnd}, {addr(2), &devEnd}};
+    tesser::RemoteNode& kitchen = gateway.object("peers").remote("kitchen", gwEnd, addr(2));
+    net.run();
+    // The node's Api is looked up and the route observed in its ticks, as
+    // the worker's process() runs them (RemoteNode::tick).
+    for (int i = 0; i < 5; i++) {
+        net.clock += 250;
+        net.run();
+    }
+    CHECK(kitchen.online());
+
+    // Nothing to do at all: nextTick() tells nothing — no call to expire, no
+    // probe due, no advertisement pending — and the worker sleeps the cap.
+    tesser::Deadline at(net.clock);
+    gwEnd.nextTick(at);
+    CHECK_EQ(at.delay(none), none);
+    CHECK_EQ(sleepFor(gwEnd, cap), cap);
+
+    // A deadline past the cap — a client call's timeout, a remote's probe —
+    // is slept as the cap: the worker looks within it, and does what is due
+    // when it comes. A 30 s call is pending: its timeout is the deadline.
+    Result r;
+    CHECK(gwEnd.request(addr(2), tesser::Op::Get, "/lamp/on", std::string_view(), capture(r), tesser::Query(),
+                        30000));
+    at = tesser::Deadline(net.clock);
+    gwEnd.nextTick(at);
+    CHECK_EQ(at.delay(none), 30000u);
+    CHECK_EQ(sleepFor(gwEnd, cap), cap);
+    net.run();  // the call is answered and gone
+    CHECK(r.called);
+    CHECK_EQ(sleepFor(gwEnd, cap), cap);
+}
+
 }  // namespace datagram_cases
