@@ -67,6 +67,12 @@ struct HasSendBuffer<T, decltype(void(std::declval<T&>().sendBuffer(
 // reallocates.
 constexpr size_t kSendSlack = 32;
 
+// How long the worker sleeps at most between wake-ups: DatagramEndpoint's
+// next deadline (nextTick()), capped for what has no deadline to tell (a
+// changed tree's advertisement, a route order set for the Api), which is
+// then seen within the cap. As UdpLink::kMaxDelayMs caps the UDP worker's.
+constexpr uint32_t kSleepCapMs = 1000;
+
 // NowTP deadc54 and later know each peer's largest message, from its
 // discovery (peerMaxMessageSize(), 0 while unknown).
 template <class T, class = void>
@@ -276,8 +282,20 @@ void NowTpTransport::end() {
 void NowTpTransport::taskEntry(void* arg) {
     auto* self = static_cast<NowTpTransport*>(arg);
     while (self->running_) {
-        // Wake on new messages; poll periodically to expire client calls.
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50));
+        // Sleep until the endpoint's next deadline — a call's timeout, a
+        // remote node's probe or renewal, a streamed set waiting for a
+        // retry, an advertisement — or until a message or a wake() ends the
+        // sleep through the onQueued() hook begin() installed. Capped, as
+        // the UDP worker's is (UdpLink::kMaxDelayMs): what has no deadline
+        // to tell is seen within the cap. Rounded up, and a tick at least,
+        // as UdpTransport::workEntry()'s: early, it would find nothing due
+        // and look again.
+        Deadline d(self->endpoint_.now());
+        self->endpoint_.nextTick(d);
+        uint32_t ms = d.delay(kSleepCapMs);
+        if (ms > kSleepCapMs) ms = kSleepCapMs;
+        TickType_t ticks = static_cast<TickType_t>((uint64_t(ms) * configTICK_RATE_HZ + 999) / 1000);
+        ulTaskNotifyTake(pdTRUE, ticks ? ticks : 1);
         self->endpoint_.process();
     }
     self->endpoint_.process();  // the peers end() forgot
