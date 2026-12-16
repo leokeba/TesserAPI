@@ -177,6 +177,34 @@ TEST(caps_node_in_use_not_evicted) {
     CHECK_EQ(r.gatewayEnd.stats().evicted, 1u);
 }
 
+TEST(caps_refilter_retries_while_relaying) {
+    // A mounted peer's group no longer fits the endpoint's, but a relayed
+    // file transfer holds the node (relayHeld()): refilter() defers --
+    // retry = true, datagram_mounts.cpp:311-314 -- instead of dropping it,
+    // and tries again on a later process() (the refilterRetry_ at +100 ms,
+    // datagram.cpp:212). TesserKIT calls DatagramEndpoint::refilterMounts()
+    // the same way when a discovery group changes (peers.cpp:637).
+    Rig r;
+    r.seen(2, "dev");
+    auto* dev = static_cast<tesser::RemoteNode*>(r.peers.child("dev"));
+    CHECK(dev != nullptr);
+    if (dev) dev->relayHeld(true);
+    CHECK(r.gatewayEnd.setGroup("fluante"));
+    r.gatewayEnd.refilterMounts();
+    r.gatewayEnd.process();
+    // The relay holds the node: the refilter defers rather than drops it.
+    CHECK_EQ(r.names(), "{\"dev\":null}");
+    CHECK_EQ(r.gatewayEnd.stats().filtered, 0u);
+    // Released: the retry (100 ms after the deferral, datagram.cpp:212)
+    // filters the mount out, and the node goes with its last route.
+    if (dev) dev->relayHeld(false);
+    r.net.clock += 100;
+    r.gatewayEnd.process();
+    CHECK_EQ(r.names(), "{}");
+    CHECK_EQ(r.gatewayEnd.stats().filtered, 1u);
+    r.gateway.poll(r.net.clock);  // frees the retired node
+}
+
 // Lets go of the API lock between children, as streamed replies do; the
 // first time, another peer is mounted meanwhile.
 class YieldingReply : public tesser::Reply {
