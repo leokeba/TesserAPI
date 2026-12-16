@@ -379,7 +379,11 @@ bool Mounter::roomToMount() {
     }
     {
         // Out of remotes_ first, so no call into it starts any more: unless
-        // one started since (another task's process()), it goes now.
+        // one started since (another task's process()), it goes now. Only a
+        // concurrent task trips the refusal below: the loop skips pinned
+        // nodes and this thread pins none between the loop and here (the
+        // announcing apply()'s Pinned was filled before mount()), so no host
+        // case reaches it deterministically.
         MutexGuard guard(ep_.mutex_);
         if (pinnedLocked(evict)) {
             ep_.stats_.unmounted++;
