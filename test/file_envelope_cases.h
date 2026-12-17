@@ -445,6 +445,41 @@ TEST(file_envelope_transferring) {
     CHECK(!f.api.transferring());
 }
 
+// An upload over the line that goes quiet without disconnecting (the host
+// dies mid-upload) must expire on its own once idle for
+// Config::transferIdleMs: the sink is dropped (the upload is aborted, the
+// device stops being Updating), the path is free for the next upload, and a
+// client that comes back learns on its next chunk that the transfer was idle
+// too long. Today nothing expires it: expiry runs only on the next claim of
+// the same path (Api::claimTransfer).
+TEST(file_envelope_idle_expiry) {
+    // Scenario: an upload of /sys/firmware over the line sends one chunk,
+    // then goes quiet. Pump past the idle bound: the transfer must have
+    // expired on its own -- the sink dropped, the path free for a new
+    // upload, the quiet client's next chunk answered timeout/idle.
+    Fixture f;
+    f.api.config().transferIdleMs = 1;
+    Line line(f.api);
+    CHECK(line.send("{\"op\":\"upload\",\"path\":\"/sys/firmware\",\"size\":8,\"data\":\"YWJjZA==\"}")
+              .find("\"received\":4") != std::string::npos);
+    // Go quiet past the idle bound, then tick the line: the transfer expires
+    // on its own, without a next claim on the path.
+    uint32_t t0 = tesser::millis32();
+    while (tesser::millis32() - t0 < 3) {
+    }
+    line.t.tick(tesser::millis32());
+    CHECK_EQ(f.ram.aborted, 1);  // the abandoned sink was dropped, not finished
+    // The quiet client learns the transfer expired on its next chunk.
+    CHECK_EQ(line.send("{\"op\":\"upload\",\"path\":\"/sys/firmware\",\"offset\":4,\"data\":\"ZWZjZA==\"}"),
+             "{\"status\":\"timeout\",\"body\":{\"error\":\"timeout\",\"reason\":\"idle\",\"path\":\"/sys/firmware\","
+             "\"message\":\"the transfer was idle too long\"}}");
+    // The path is free: a new upload opens and completes.
+    CHECK_EQ(line.send("{\"op\":\"upload\",\"path\":\"/sys/firmware\",\"size\":6,\"data\":\"YWJjZGVm\"}"),
+             "{\"status\":\"ok\",\"body\":{\"bytes\":6}}");
+    CHECK_EQ(f.ram.data, "abcdef");
+    CHECK_EQ(f.ram.finished, 1);
+}
+
 TEST(file_envelope_websocket) {
     // handleEnvelope() (WebSocket) takes the session of the connection.
     Fixture f;

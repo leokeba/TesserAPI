@@ -704,6 +704,15 @@ bool FileSession::busy() const {
     return !relay || relay->open();
 }
 
+bool FileSession::expireIfIdle(uint32_t nowMs, uint32_t idleMs) {
+    // The transfer in a call is not idle (FileTransfer::expireIfIdle() tries
+    // the mutex, never waits, as Api::claimTransfer() relies on). The state
+    // stays until the session's next envelope: a chunk or finish learns the
+    // transfer expired, and a new size starts over.
+    if (!state_) return false;
+    return state_->transfer.expireIfIdle(nowMs, idleMs);
+}
+
 void FileSession::handle(JsonObjectConst envelope, const Client& from, Reply& reply, std::string_view raw) {
     // "upload@user": a gateway's client (docs/DESIGN.md section 13.1).
     std::string_view op;

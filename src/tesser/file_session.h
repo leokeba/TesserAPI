@@ -48,6 +48,14 @@ public:
     // out (it can still be asked for again, until another transfer needs
     // the room).
     bool done() const;
+    // Ends the transfer in progress if it has moved nothing for `idleMs`
+    // (0: never): a client that went quiet without going away (a message
+    // transport has no connection to lose). The sink is dropped without
+    // finish() and the path freed; the session's next envelope learns the
+    // transfer expired (timeout/idle), and a new size starts again. True if
+    // it did. From the task that feeds the transport, between envelopes, as
+    // handle() is.
+    bool expireIfIdle(uint32_t nowMs, uint32_t idleMs);
 
     // The largest chunk of file data, in bytes, that an upload envelope may
     // carry and a download reply carries, under `config`'s limits.

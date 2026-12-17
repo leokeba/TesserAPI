@@ -67,6 +67,12 @@ public:
     // Writes what waits. From the task that feeds the line only, between
     // feed() calls.
     void flush();
+    // The line's time-driven work: expires its file transfer if it has moved
+    // nothing for Config::transferIdleMs, so a client that went quiet without
+    // going away (a host that died mid-upload) stops holding the path, and an
+    // interrupted update leaves the device no longer Updating. From the task
+    // that feeds the line, between feed() calls, like flush().
+    void tick(uint32_t nowMs);
 
     // Lines dropped for exceeding the limit (Config::maxRequestBody + 256).
     size_t overflows() const { return overflows_; }

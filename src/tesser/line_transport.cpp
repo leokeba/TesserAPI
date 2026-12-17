@@ -379,4 +379,8 @@ void LineTransport::flush() {
     for (const Pending& p : out) writePending(p);
 }
 
+void LineTransport::tick(uint32_t nowMs) {
+    files_.expireIfIdle(nowMs, api_.config().transferIdleMs);
+}
+
 }  // namespace tesser
