@@ -234,6 +234,50 @@ TEST(datagram_limits) {
     CHECK(!server.request(addr(3), tesser::Op::Get, "/", std::string_view(), capture(r)));  // maxCalls
 }
 
+// The call table counts its own fullness (docs/DESIGN.md section 10.3): the
+// calls it refused because it was full, and the most it ever held. The
+// refusals are silent (a gateway's console is shared with its frames), so a
+// running board shows them nowhere else.
+TEST(datagram_call_table_stats) {
+    cases::Device dev;
+    Net net;
+    DatagramEndpoint::Options opts;
+    opts.maxCalls = 2;
+    DatagramEndpoint client(nullptr, tesser::TransportKind::NowTP, net.sender(addr(1)), net.clockFn(), opts);
+    DatagramEndpoint server(&dev.api, tesser::TransportKind::NowTP, net.sender(addr(2)), net.clockFn(), opts);
+    net.nodes = {{addr(1), &client}, {addr(2), &server}};
+
+    CHECK_EQ(client.stats().callsFull, 0u);
+    CHECK_EQ(client.stats().callsPeak, 0u);
+    CHECK_EQ(client.pendingCalls(), 0u);
+
+    Result r1, r2, r3;
+    CHECK(client.request(addr(2), tesser::Op::Get, "/lamp/on", std::string_view(), capture(r1)));
+    CHECK(client.request(addr(2), tesser::Op::Get, "/lamp/off", std::string_view(), capture(r2)));
+    CHECK_EQ(client.pendingCalls(), 2u);
+    CHECK_EQ(client.stats().callsPeak, 2u);
+
+    // Full: the next call is refused without taking a slot, and counted.
+    CHECK(!client.request(addr(2), tesser::Op::Get, "/lamp", std::string_view(), capture(r3)));
+    CHECK_EQ(client.stats().callsFull, 1u);
+    CHECK_EQ(client.pendingCalls(), 2u);
+
+    // So is a broadcast keeping its slot for the replies (one without a
+    // handler has no id to match, and never takes a slot).
+    int broadcastReplies = 0;
+    CHECK(!client.broadcast(addr(2), tesser::Op::Get, "/lamp", std::string_view(),
+                            [&broadcastReplies](const PeerAddress&, Status, JsonVariantConst) { broadcastReplies++; }));
+    CHECK_EQ(client.stats().callsFull, 2u);
+
+    // The replies free the slots: the current count drops, the peak stays.
+    net.run();
+    CHECK(r1.called);
+    CHECK(r2.called);
+    CHECK_EQ(client.pendingCalls(), 0u);
+    CHECK_EQ(client.stats().callsPeak, 2u);
+    CHECK_EQ(client.stats().callsFull, 2u);
+}
+
 TEST(datagram_deferred) {
     tesser::Api api;
     tesser::Pending held;

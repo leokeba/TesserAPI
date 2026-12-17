@@ -267,7 +267,10 @@ bool CallTable::send(const PeerAddress& to, uint32_t id, std::string envelope, R
     {
         MutexGuard guard(ep_.mutex_);
         // A token's own "auth" doesn't count: it would hold up what waits for it.
-        if (!internal && calls_.size() >= ep_.options_.maxCalls) return false;
+        if (!internal && calls_.size() >= ep_.options_.maxCalls) {
+            ep_.stats_.callsFull++;
+            return false;
+        }
         Slot slot{id, to, now + (timeoutMs ? timeoutMs : ep_.options_.timeoutMs), std::move(done), owner, nullptr, now,
                   std::move(raw), std::string(), nullptr, false, false, delivery};
         if (PeerTable::Presented* a = internal ? nullptr : ep_.peers_.presented(to)) {
@@ -292,6 +295,7 @@ bool CallTable::send(const PeerAddress& to, uint32_t id, std::string envelope, R
             }
         }
         calls_.push_back(std::move(slot));
+        if (calls_.size() > ep_.stats_.callsPeak) ep_.stats_.callsPeak = static_cast<uint32_t>(calls_.size());
     }
     if (startAuth) sendAuth(to, token);
     if (hold) {
@@ -429,11 +433,15 @@ bool CallTable::broadcast(const PeerAddress& to, std::string_view path, Op op, s
     uint32_t now = ep_.now();
     {
         MutexGuard guard(ep_.mutex_);
-        if (calls_.size() >= ep_.options_.maxCalls) return false;
+        if (calls_.size() >= ep_.options_.maxCalls) {
+            ep_.stats_.callsFull++;
+            return false;
+        }
         id = nextId_++;
         if (nextId_ == 0) nextId_ = 1;
         calls_.push_back(Slot{id, to, now + (windowMs ? windowMs : ep_.options_.timeoutMs), nullptr, owner,
                               std::move(onReply), now, nullptr, std::string(), nullptr, false, false});
+        if (calls_.size() > ep_.stats_.callsPeak) ep_.stats_.callsPeak = static_cast<uint32_t>(calls_.size());
     }
     if (ep_.send_ && ep_.send_(to, buildRequestEnvelope(id, op, path, Query(), bodyJson), Delivery::BestEffort)) {
         ep_.wake();  // the window's end is due; a broadcast leaves the link nothing to wait for

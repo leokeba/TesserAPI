@@ -110,6 +110,8 @@ struct DatagramTypes {
         uint32_t unmounted = 0;  // peers not mounted: maxMounted, none to evict
         uint32_t filtered = 0;   // announcements not mounted, or nodes unmounted: the group or mount filter
         uint32_t tooLarge = 0;   // requests larger than their peer takes, not sent (peerLimit())
+        uint32_t callsFull = 0;  // calls refused: the call table was full (Options::maxCalls)
+        uint32_t callsPeak = 0;  // most calls in flight at once (pendingCalls() now)
     };
 
     // An "ok" reply, as the peer sent it: the received buffer taken over
