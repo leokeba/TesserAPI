@@ -358,6 +358,17 @@ void serveDemo() {
 
 }  // namespace
 
+// The self-test's console filter: CMake's HW_TEST_FILTER
+// (test/hardware/main/CMakeLists.txt) defines this to a non-empty substring,
+// and check::run then runs only the cases whose name contains it -- so one
+// case can be run on-target without a source edit. Undefined (the default)
+// keeps every case.
+#if defined(HW_TEST_FILTER)
+constexpr const char* kTestFilter = HW_TEST_FILTER;
+#else
+constexpr const char* kTestFilter = nullptr;
+#endif
+
 extern "C" void app_main() {
     vTaskDelay(pdMS_TO_TICKS(300));
     esp_chip_info_t chip;
@@ -366,13 +377,13 @@ extern "C" void app_main() {
            esp_get_idf_version(), unsigned(freeHeap()));
 
     size_t heap0 = freeHeap();
-    check::run(nullptr);
+    check::run(kTestFilter);
     size_t heap1 = freeHeap();
     printf("MEM heap_drift_after_cases=%d bytes\n", int(heap0) - int(heap1));
     // A second run tells one-time initialization (newlib buffers, the orphans
     // of the duplicate-name test) apart from leaks.
     printf("SECOND RUN\n");
-    check::run(nullptr);
+    check::run(kTestFilter);
     printf("MEM heap_drift_second_run=%d bytes\n", int(heap1) - int(freeHeap()));
     measureNodes();
     measureLatency();
