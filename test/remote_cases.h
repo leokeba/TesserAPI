@@ -1074,6 +1074,47 @@ TEST(remote_self_loopback_by_device_id) {
     CHECK_EQ(peerApi.subscriptionCount(), 0u);
 }
 
+TEST(remote_self_loopback_by_device_id_sub) {
+    // The same loop as remote_self_loopback_by_device_id, but the client
+    // subscribes the nested read instead of reading it once: the subscription
+    // is served from the gateway's local tree too -- the sub's rest never goes
+    // to the peer, and no subscription is counted against the peer's relay cap
+    // (the bench's subscription_limit replies came from devkit-2's cap filling
+    // with subs pointing back at the gateway).
+    Rig r;
+    tesser::Api peerApi;
+    tesser::DatagramEndpoint peerEnd(&peerApi, tesser::TransportKind::NowTP, r.net.sender(addr(3)), r.net.clockFn());
+    r.net.nodes.push_back({addr(3), &peerEnd});
+    int led = 3;
+    r.gateway.value("led", led);
+    r.gateway.setDeviceId(addr(1).bytes);
+    r.gatewayEnd.mountPeers(r.gateway.object("peers"));
+    r.gatewayEnd.peerSeen(addr(3), "peerx", 0x1234);
+    peerEnd.mountPeers(peerApi.object("peers"));
+    peerEnd.peerSeen(addr(1), "gw", 0x5678);
+    r.net.run();
+    r.gatewayEnd.process();
+    peerEnd.process();
+    r.net.run();
+
+    // The first sub asks the peer for the stub of "gw", as the first read
+    // does; the ask is not the sub, so no frame in flight carries the sub's
+    // rest. The subscription opens on the gateway's own tree.
+    r.lines.out.clear();
+    std::string env = "{\"id\":2,\"op\":\"sub\",\"path\":\"/peers/peerx/peers/gw/led\"}\n";
+    r.line.feed(env.data(), env.size());
+    for (const datagram_cases::Net::Frame& f : r.net.frames)
+        CHECK(f.text.find("gw/led") == std::string::npos);
+    r.net.run();
+    CHECK_EQ(r.lines.out.size(), 1u);
+    if (!r.lines.out.empty()) {
+        CHECK(r.lines.out[0].find("\"status\":\"ok\"") != std::string::npos);
+        CHECK(r.lines.out[0].find("\"body\":3") != std::string::npos);
+    }
+    CHECK_EQ(r.gateway.subscriptionCount(), 1u);  // the client's own, served locally
+    CHECK_EQ(peerApi.subscriptionCount(), 0u);    // nothing counted against the relay cap
+}
+
 TEST(remote_renewals_are_deadlines) {
     Rig r;
     constexpr uint32_t none = 1000000;
