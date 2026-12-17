@@ -752,7 +752,7 @@ tesser::NowTpTransport now(api, transport, /*port*/ 84);
   ← {"id": 1, "status": "ok", "body": {"access": "admin"}}
   ```
   The reply gives the line's level now, `public` for a token the check refuses. An empty or missing token signs out. When the level drops, the line's subscriptions and file transfer are dropped too, since they keep the level they were made at; a client that signs in keeps its subscriptions at their lower level and subscribes again to see more. An authenticated line accepts `auth` and stays `admin`.
-- **Files** (§10.1.1): the line is one client, with one transfer at a time. An upload chunk's line must fit the line limit (`maxRequestBody` + 256), which the device's `chunk` does.
+- **Files** (§10.1.1): the line is one client, with one transfer at a time. An upload chunk's line must fit the line limit (`maxRequestBody` + 256), which the device's `chunk` does. The reader task ticks the line while it is quiet (every 50 ms read timeout), so an upload whose client went quiet mid-way is expired within `transferIdleMs` (§4.6): the sink is dropped without `finish()`, and the path is free for the next upload.
 
 ### 10.5 WebSocket
 

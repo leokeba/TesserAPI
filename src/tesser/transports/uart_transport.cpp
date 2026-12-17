@@ -51,6 +51,11 @@ void UartTransport::taskEntry(void* arg) {
         while (self->running_) {
             uart_event_t ev;
             if (xQueueReceive(self->events_, &ev, pdMS_TO_TICKS(50)) != pdTRUE) {
+                // The line's time-driven work: a transfer whose client went
+                // quiet without going away expires within
+                // Config::transferIdleMs (FileSession::expireIfIdle()), so an
+                // interrupted upload leaves the device no longer Updating.
+                self->line_.tick(millis32());
                 // A damaged line whose end was lost too: answered once the
                 // line has been quiet a while, rather than left waiting.
                 if (self->line_.damagedPending() && xTaskGetTickCount() - heardAt > pdMS_TO_TICKS(200)) {
@@ -89,7 +94,14 @@ void UartTransport::taskEntry(void* arg) {
         // Block for the first byte only, then drain what's already buffered:
         // asking for a full buffer would add the timeout to every request.
         int n = uart_read_bytes(self->port_, buf, 1, pdMS_TO_TICKS(50));
-        if (n <= 0) continue;
+        if (n <= 0) {
+            // The line's time-driven work on the quiet: an idle transfer
+            // expires within Config::transferIdleMs (FileSession::
+            // expireIfIdle()), so an interrupted upload leaves the device no
+            // longer Updating without a next claim on the path.
+            self->line_.tick(millis32());
+            continue;
+        }
         self->line_.feed(buf, 1);
         size_t buffered = 0;
         while (uart_get_buffered_data_len(self->port_, &buffered) == ESP_OK && buffered > 0) {
