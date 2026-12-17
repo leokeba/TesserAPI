@@ -5,6 +5,7 @@
 #include "tesser/api.h"
 #include "tesser/budget.h"
 #include "tesser/call.h"
+#include "tesser/detail/forwarded.h"
 #include "tesser/detail/remote_json.h"
 #include "tesser/envelope.h"
 
@@ -85,38 +86,6 @@ RemoteNode::AccessHandler& sharedAccessHandler() {
     static RemoteNode::AccessHandler fn;
     return fn;
 }
-
-// A forwarded request's detached reply and pending slot, shared by the
-// call's two handlers: answered once, by whichever runs. If the endpoint
-// drops the call without running either (the node or the endpoint
-// destroyed), the last copy to go answers it, so the client hears and the
-// slot comes back.
-class Forwarded {
-public:
-    Forwarded(Reply* detached, Api* api, std::string path) : detached_(detached), api_(api), path_(std::move(path)) {}
-    ~Forwarded() { fail(Status::Internal, Reason::None, "the call to the remote node was dropped"); }
-    Forwarded(const Forwarded&) = delete;
-    Forwarded& operator=(const Forwarded&) = delete;
-
-    // The reply, once: null if it went already. finish() after writing.
-    Reply* take() { return answered_.exchange(true) ? nullptr : detached_; }
-    void finish() {
-        detached_->release();
-        api_->pendingDone();
-    }
-    void fail(Status s, Reason reason, const char* message) {
-        Reply* r = take();
-        if (!r) return;
-        writeError(*r, s, reason, path_, message);
-        finish();
-    }
-
-private:
-    Reply* detached_;
-    Api* api_;
-    std::string path_;
-    std::atomic<bool> answered_{false};
-};
 
 }  // namespace
 
@@ -343,6 +312,34 @@ void RemoteNode::learnedFile(std::string_view remotePath, bool isFile) {
     knownPaths_.push_back(KnownPath{std::string(remotePath), hash, isFile});
 }
 
+bool RemoteNode::knownDeviceId(std::string_view name, std::string& id) const {
+    uint32_t hash = advertisedSchema_.load();
+    if (!hash) return false;
+    MutexGuard guard(leaf_);
+    for (const KnownId& k : knownIds_) {
+        if (k.schemaHash == hash && k.name == name) {
+            id = k.deviceId;
+            return true;
+        }
+    }
+    return false;
+}
+
+void RemoteNode::learnedDeviceId(std::string_view name, std::string_view id) {
+    uint32_t hash = advertisedSchema_.load();
+    if (!hash) return;  // nothing would tell it went stale
+    MutexGuard guard(leaf_);
+    for (KnownId& k : knownIds_) {
+        if (k.name == name) {
+            k.schemaHash = hash;
+            k.deviceId = id;
+            return;
+        }
+    }
+    if (knownIds_.size() >= kKnownPaths) knownIds_.erase(knownIds_.begin());
+    knownIds_.push_back(KnownId{std::string(name), hash, std::string(id)});
+}
+
 void RemoteNode::setAdvertisedSchema(uint32_t hash) {
     if (advertisedSchema_.exchange(hash) != hash) changed();
 }
@@ -522,9 +519,38 @@ void RemoteNode::forward(Api& api, const Request& request, std::string_view rest
         api.pendingDone();
         return writeError(reply, Status::NotAllowed, Reason::CannotWait, basePath, "this transport can't wait for remote nodes");
     }
+    auto call = std::make_shared<detail::Forwarded>(detached, &api, std::string(basePath));
+    relayWith(request, rest, base, call);
+}
+
+// Relays `request`'s `rest` to the peer with the reply `call` holds -- already
+// detached, its pending slot taken. forward() calls it with a reply it just
+// detached; the loopback ask (docs/DESIGN.md section 14.1) calls it from the
+// ask's answer with the read it parked while it learned the device id. Under
+// the API lock.
+void RemoteNode::relayWith(const Request& request, std::string_view rest, std::string_view base,
+                           const std::shared_ptr<detail::Forwarded>& call) {
+    Route r;
+    if (!route(r)) return call->fail(Status::Internal, Reason::None, "no endpoint");
+    // Known to be unreachable: fail now rather than hold a pending slot
+    // until the timeout, as fan-out and file relays do.
+    if (!online()) return call->fail(Status::Timeout, Reason::PeerOffline, "peer offline");
+    // Larger than the peer takes (docs/DESIGN.md section 14.1): too large
+    // now, not sent to be lost or refused. The envelope adds its id, op,
+    // path and query to the body.
+    size_t takes = r.endpoint->peerLimit(r.peer);
+    if (takes && !request.body.isNull() && measureJson(request.body) + request.path.size() + 128 > takes) {
+        // The longest output fits: 46 characters of text + up to 20 digits
+        // (%lu) + the NUL is 67, the upper bound gcc's -Wformat-truncation
+        // computes at -O2. 64 failed -Werror=format-truncation there.
+        char message[72];
+        snprintf(message, sizeof(message), "the remote node takes messages of up to %lu bytes",
+                 static_cast<unsigned long>(takes));
+        return call->fail(Status::TooLarge, Reason::None, message);
+    }
+    std::string localBase(base.substr(0, base.size() - rest.size()));
     std::string remoteBase = remotePath_ == "/" ? std::string() : remotePath_;
     std::string okPath = localBase.empty() ? std::string("/") : localBase;
-    auto call = std::make_shared<Forwarded>(detached, &api, std::string(basePath));
     auto done = [call, localBase, remoteBase](Status s, JsonVariantConst body) {
         Reply* to = call->take();
         if (!to) return;

@@ -1007,6 +1007,73 @@ TEST(remote_mutual_mirrors_dont_loop) {
     // nodes first.
 }
 
+// The card's scenario (gateway-self-loopback, measured 2026-12-06 on bench),
+// recognised by device id: the launcher reads each of a peer's peers' /led
+// through the gateway, and one of those peers is the gateway itself, so the
+// read is /peers/<peer>/peers/<gw>/led. 0cbf866 (not taken) recognised the
+// loopback by the gateway's advertised name; a peer that mounted another
+// device under that name first mounts the gateway as <gw>-<addr> (suffix),
+// and the name check answers reads of the other device from the gateway's
+// own tree. Instead the gateway tells, from the device id the peer's stub of
+// that node shows (DESIGN 14.1, "A node's own id"), that the node is itself,
+// and only then serves the read from the local tree: no relay frame, and no
+// subscription counted against the relay cap.
+TEST(remote_self_loopback_by_device_id) {
+    // A gateway and a fake peer over the Rig's in-memory net, at addr(3); the
+    // peer hears the gateway announce itself and mounts it back under its
+    // /peers, as TesserKIT's boards do. The gateway's device id is addr(1)'s
+    // MAC -- the same value the peer's stub of it shows. Endpoints are
+    // declared after the trees they serve and are destroyed before them.
+    Rig r;
+    tesser::Api peerApi;
+    tesser::DatagramEndpoint peerEnd(&peerApi, tesser::TransportKind::NowTP, r.net.sender(addr(3)), r.net.clockFn());
+    r.net.nodes.push_back({addr(3), &peerEnd});
+    int led = 3;
+    r.gateway.value("led", led);
+    r.gateway.setDeviceId(addr(1).bytes);
+    r.gatewayEnd.mountPeers(r.gateway.object("peers"));
+    r.gatewayEnd.peerSeen(addr(3), "peerx", 0x1234);
+    peerEnd.mountPeers(peerApi.object("peers"));
+    peerEnd.peerSeen(addr(1), "gw", 0x5678);
+    r.net.run();
+    r.gatewayEnd.process();
+    peerEnd.process();
+    r.net.run();
+
+    // The launcher's read of the gateway itself through the peer, served from
+    // the gateway's local tree: the read's rest never goes to peerx (it would
+    // resolve its own remote node to the gateway and dial the gateway back),
+    // and the reply is the gateway's own led. The first read asks the peer
+    // once for the stub of "gw" -- the gateway cannot see the peer's tree --
+    // and caches its device id; the ask is not the read, so no frame in
+    // flight carries the read's rest.
+    std::string env = "{\"id\":1,\"op\":\"get\",\"path\":\"/peers/peerx/peers/gw/led\"}\n";
+    r.line.feed(env.data(), env.size());
+    for (const datagram_cases::Net::Frame& f : r.net.frames)
+        CHECK(f.text.find("gw/led") == std::string::npos);
+    r.net.run();
+    CHECK_EQ(r.lines.out.size(), 1u);
+    if (!r.lines.out.empty()) {
+        CHECK(r.lines.out[0].find("\"status\":\"ok\"") != std::string::npos);
+        CHECK(r.lines.out[0].find("\"body\":3") != std::string::npos);
+    }
+    // With the id cached, the loopback is recognised without asking again: a
+    // second read puts no frame on the wire at all (0cbf866's measured
+    // behaviour: served locally, no relay frame).
+    r.lines.out.clear();
+    r.line.feed(env.data(), env.size());
+    CHECK_EQ(r.net.frames.size(), 0u);  // no relay frame: served locally
+    r.net.run();
+    CHECK_EQ(r.lines.out.size(), 1u);
+    if (!r.lines.out.empty()) {
+        CHECK(r.lines.out[0].find("\"status\":\"ok\"") != std::string::npos);
+        CHECK(r.lines.out[0].find("\"body\":3") != std::string::npos);
+    }
+    // And the peer took nothing for it: no subscription on it (the sub case
+    // pins the relay-cap half of the same behaviour).
+    CHECK_EQ(peerApi.subscriptionCount(), 0u);
+}
+
 TEST(remote_renewals_are_deadlines) {
     Rig r;
     constexpr uint32_t none = 1000000;

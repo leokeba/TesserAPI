@@ -22,6 +22,10 @@ namespace tesser {
 class FileRelay;
 struct Subscription;
 
+namespace detail {
+class Forwarded;
+}  // namespace detail
+
 // Another node's tree grafted into this one (docs/DESIGN.md section 14):
 // requests below it are forwarded over a DatagramEndpoint (NowTP, ...), and
 // the remote's answer comes back as a deferred reply. A gateway uses it to
@@ -147,6 +151,9 @@ public:
     DatagramEndpoint* endpoint() const;
     PeerAddress peer() const;
     const std::string& remotePath() const { return remotePath_; }
+    // The path `rest` below this node has on the peer ("" for the node
+    // itself), as its endpoint addresses it.
+    std::string remotePathOf(std::string_view rest) const;
     uint32_t timeoutMs() const { return timeoutMs_; }
     bool mirrored() const { return upstreamIf() && upstreamIf()->mirrored(); }
     // The level the mirrored copy is read at (see mirror()).
@@ -173,6 +180,14 @@ public:
     // paths are kept, the oldest going first (docs/DESIGN.md section 14).
     bool knownFile(std::string_view remotePath, bool& isFile) const;
     void learnedFile(std::string_view remotePath, bool isFile);
+    // The device id the peer's stub of the node at `name` showed, while the
+    // peer advertised its current hash; false when not known (not asked
+    // since, or the hash changed). learnedDeviceId() records an answer; an
+    // empty id: the stub showed none. A gateway recognises a read of itself
+    // through a peer with it (docs/DESIGN.md section 14.1). A few names are
+    // kept, the oldest going first.
+    bool knownDeviceId(std::string_view name, std::string& id) const;
+    void learnedDeviceId(std::string_view name, std::string_view id);
     void setAdvertisedSchema(uint32_t hash);
     // The protocol version the peer advertises (docs/DESIGN.md section
     // 10.1.2; 1: one that predates versions), 0 while unknown. Shown in the
@@ -246,6 +261,13 @@ public:
     // by the request handler, under the API lock.
     virtual void forward(Api& api, const Request& request, std::string_view rest, std::string_view base,
                          Reply& reply);
+    // Relays `request`'s `rest` to the peer with the reply `call` holds --
+    // already detached, its pending slot taken. forward() calls it with a
+    // reply it just detached; the loopback ask (docs/DESIGN.md section
+    // 14.1) calls it from the ask's answer with the read it parked. Under
+    // the API lock.
+    void relayWith(const Request& request, std::string_view rest, std::string_view base,
+                   const std::shared_ptr<detail::Forwarded>& call);
 
     // Subscribes a local client below this node (`rest`, "" for the node
     // itself when it isn't mirrored for the client). Clients of the same
@@ -291,7 +313,6 @@ private:
     // Finds its Api, and its path there, if not known yet: false while it
     // isn't in a tree.
     bool localPath(std::string& out);
-    std::string remotePathOf(std::string_view rest) const;
     // Sends the next streamed set if none is in flight.
     void pump();
     // Each endpoint but `except` looks at the node at once, rather than at
@@ -316,6 +337,14 @@ private:
     };
     static constexpr size_t kKnownPaths = 8;
     std::vector<KnownPath> knownPaths_;  // under leaf_
+    // knownDeviceId(): names the peer's stubs described, under the hash it
+    // advertised then.
+    struct KnownId {
+        std::string name;
+        uint32_t schemaHash;
+        std::string deviceId;
+    };
+    std::vector<KnownId> knownIds_;  // under leaf_
     std::string group_;                  // under leaf_
     bool autoMounted_ = false;
     std::atomic<int> relays_{0};

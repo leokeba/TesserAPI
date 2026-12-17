@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "tesser/detail/fan_out.h"
+#include "tesser/detail/forwarded.h"
 #include "tesser/envelope.h"
 #include "tesser/file.h"
 #include "tesser/remote.h"
@@ -23,10 +25,167 @@ bool parseIndex(std::string_view s, size_t& out) {
     return true;
 }
 
+namespace {
+
+// Splits a rest below a peer of "/peers/<name>/..." -- the peer's peers --
+// into the name it mounted the node under and the path below it. Peers name
+// mounts with nodeName()-sanitized names, which hold no '/', so a segment
+// ends at the next '/'. False for any other rest.
+bool splitPeerMount(std::string_view rest, std::string_view& name, std::string_view& below) {
+    static constexpr std::string_view kPeers = "/peers/";
+    if (rest.compare(0, kPeers.size(), kPeers) != 0) return false;
+    size_t slash = rest.find('/', kPeers.size());
+    if (slash == std::string_view::npos) {
+        name = rest.substr(kPeers.size());
+        below = "/";
+    } else {
+        name = rest.substr(kPeers.size(), slash - kPeers.size());
+        below = rest.substr(slash);
+    }
+    return !name.empty();
+}
+
+// What the ask's answer needs of the request it parks: the answer arrives
+// from the endpoint's task, after the request that carries these has
+// returned, so every view into it is owned here.
+struct ParkedRead {
+    std::shared_ptr<detail::Forwarded> call;
+    std::shared_ptr<std::string> name, below, rest, base, self;
+    std::shared_ptr<std::string> keys, exclude, eventHint;
+    std::shared_ptr<JsonDocument> body;
+    Op op = Op::Get;
+    Client client;
+    Subscriber* subscriber = nullptr;
+    Query query;  // shallow: its views are replaced from the owned strings
+};
+
+// The query the parked read carries, with its views over the owned strings.
+Query parkedQuery(const ParkedRead& p) {
+    Query q = p.query;
+    q.keys = *p.keys;
+    q.exclude = *p.exclude;
+    q.eventHint = *p.eventHint;
+    return q;
+}
+
+// The first read of a name the gateway hasn't learned: ask the peer for its
+// stub of the node once -- it answers from its own tree, so nothing is
+// dialled back -- learn the device id, and answer the parked read: served
+// from the local tree when the node is this one, relayed as forward() would
+// otherwise. True: the reply is parked; the ask's answer completes it.
+bool askLoopbackId(Api& api, RemoteNode& remote, const Request& req, std::string_view rest, std::string_view base,
+                   Reply& reply, std::string_view name, std::string_view below, std::string_view self) {
+    RemoteNode::Route r;
+    if (!remote.route(r)) return false;  // forward() answers "no endpoint"
+    if (!api.pendingBegin()) return false;  // forward() answers busy
+    Reply* parked = reply.detach();
+    if (!parked) {
+        api.pendingDone();
+        return false;  // forward() answers "this transport can't wait"
+    }
+    ParkedRead p;
+    p.call = std::make_shared<detail::Forwarded>(parked, &api, std::string(base));
+    p.name = std::make_shared<std::string>(name);
+    p.below = std::make_shared<std::string>(below);
+    p.rest = std::make_shared<std::string>(rest);
+    p.base = std::make_shared<std::string>(base);
+    p.self = std::make_shared<std::string>(self);
+    p.keys = std::make_shared<std::string>(req.query.keys);
+    p.exclude = std::make_shared<std::string>(req.query.exclude);
+    p.eventHint = std::make_shared<std::string>(req.query.eventHint);
+    p.body = std::make_shared<JsonDocument>();
+    if (!req.body.isNull()) p.body->set(req.body);
+    p.op = req.op;
+    p.client = req.client;
+    p.subscriber = req.subscriber;
+    p.query = req.query;
+    auto done = [&api, &remote, p](Status s, JsonVariantConst answer) {
+        Reply* to = p.call->take();
+        if (!to) return;  // dropped: the last copy to go answered it
+        if (s == Status::Ok) {
+            std::string id;
+            JsonVariantConst child = answer["children"][p.name->c_str()];
+            if (!child.isNull() && child["id"].is<const char*>()) id = child["id"].as<std::string>();
+            remote.learnedDeviceId(*p.name, id);
+            if (id == *p.self) {
+                // The node is this one: serve the read from the local tree.
+                Request local;
+                local.op = p.op;
+                local.path = *p.below;
+                local.query = parkedQuery(p);
+                local.body = *p.body;
+                local.client = p.client;
+                local.subscriber = p.subscriber;
+                detail::handleNested(api, local, *to);
+                p.call->finish();
+                return;
+            }
+        }
+        // Another device under the name, or no answer: relay the read as
+        // forward() would, with the parked reply.
+        Request relay;
+        relay.op = p.op;
+        relay.path = *p.rest;
+        relay.query = parkedQuery(p);
+        relay.body = *p.body;
+        relay.client = p.client;
+        relay.subscriber = p.subscriber;
+        remote.relayWith(relay, *p.rest, *p.base, p.call);
+    };
+    // The ask: the peer's stub of the node -- schema view at depth 1,
+    // filtered to the name -- answered from the peer's own tree. It reads no
+    // more than the client may (docs/DESIGN.md section 13.1).
+    Query q;
+    q.view = View::Schema;
+    q.depth = 1;
+    q.keys = name;
+    q.ceiling = req.client.level();
+    std::string askPath = remote.remotePathOf("/peers");
+    if (!r.endpoint->request(r.peer, Op::Get, askPath, JsonVariantConst(), done, q, remote.timeoutMs(), &remote))
+        p.call->fail(Status::Busy, Reason::Unreachable, "couldn't send to the remote node");
+    return true;
+}
+
+// A read of this node itself through a peer, recognised by device id
+// (docs/DESIGN.md section 14.1): peers mount a node under its advertised
+// name, and the stub the peer shows for it carries the device's id -- when
+// that is this node's, the read is served from the local tree instead of
+// relayed, which would have the peer dial this node back over the link the
+// read came in on. A peer that mounted another device under the name shows
+// that device's id, and the read relays as before: the name alone doesn't
+// say. True when the read was handled here -- answered, or parked for the
+// ask's answer; false when it goes on as before.
+bool loopbackByDeviceId(Api& api, RemoteNode& remote, const Request& req, std::string_view rest, std::string_view base,
+                        Reply& reply) {
+    std::string self = api.deviceIdHex();
+    if (self.empty()) return false;  // the node doesn't know its device id
+    std::string_view name, below;
+    if (!splitPeerMount(rest, name, below)) return false;
+    std::string id;
+    if (remote.knownDeviceId(name, id)) {
+        if (id != self) return false;  // another device under this name
+        Request local = req;
+        local.path = below;
+        detail::handleNested(api, local, reply);
+        return true;
+    }
+    return askLoopbackId(api, remote, req, rest, base, reply, name, below, self);
+}
+
+}  // namespace
+
 void Handler::run() {
     if (req_.query.at && req_.op != Op::Set) return replyError(Status::BadRequest, "at is for set", base_);
     Node* target = resolve();
     if (!target) return;
+    // A read of this node itself through a peer, recognised by device id
+    // (docs/DESIGN.md section 14.1): the peer's stub of the node shows the
+    // device's id, and when it is this node's, the read is served from the
+    // local tree instead of relayed -- relaying it would have the peer dial
+    // this node back over the link the read came in on.
+    if (target->type() == NodeType::Remote && !remoteRest_.empty() && req_.op != Op::Unsubscribe &&
+        loopbackByDeviceId(api_, static_cast<RemoteNode&>(*target), req_, remoteRest_, base_, reply_))
+        return;
     if (star_) {
         if (req_.query.at) return replyError(Status::BadRequest, "at doesn't take a '*' path", base_);
         return fanOut(*target);
