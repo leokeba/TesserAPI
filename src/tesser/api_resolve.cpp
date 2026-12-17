@@ -180,14 +180,6 @@ void Handler::run() {
     if (req_.query.at && req_.op != Op::Set) return replyError(Status::BadRequest, "at is for set", base_);
     Node* target = resolve();
     if (!target) return;
-    // A read of this node itself through a peer, recognised by device id
-    // (docs/DESIGN.md section 14.1): the peer's stub of the node shows the
-    // device's id, and when it is this node's, the read is served from the
-    // local tree instead of relayed -- relaying it would have the peer dial
-    // this node back over the link the read came in on.
-    if (target->type() == NodeType::Remote && !remoteRest_.empty() && req_.op != Op::Unsubscribe &&
-        loopbackByDeviceId(api_, static_cast<RemoteNode&>(*target), req_, remoteRest_, base_, reply_))
-        return;
     if (star_) {
         if (req_.query.at) return replyError(Status::BadRequest, "at doesn't take a '*' path", base_);
         return fanOut(*target);
@@ -196,6 +188,17 @@ void Handler::run() {
         Access need = req_.op == Op::Set ? writeNeed_ : readNeed_;
         if (level_ < need || !allowed(*target)) return replyError(Status::Unauthorized, Reason::NotAuthorized, "not authorized", base_);
     }
+    // A read of this node itself through a peer, recognised by device id
+    // (docs/DESIGN.md section 14.1): the peer's stub of the node shows the
+    // device's id, and when it is this node's, the read is served from the
+    // local tree instead of relayed -- relaying it would have the peer dial
+    // this node back over the link the read came in on. After the access
+    // check above: an unauthorized client is refused before the gateway asks
+    // the peer anything, and a read of another device under the name relays
+    // only for a client the gateway takes.
+    if (target->type() == NodeType::Remote && !remoteRest_.empty() && req_.op != Op::Unsubscribe &&
+        loopbackByDeviceId(api_, static_cast<RemoteNode&>(*target), req_, remoteRest_, base_, reply_))
+        return;
     if (target->type() == NodeType::Remote) {
         auto& remote = static_cast<RemoteNode&>(*target);
         bool itself = remoteRest_.empty();

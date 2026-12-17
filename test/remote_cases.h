@@ -83,6 +83,29 @@ struct WaitReply : tesser::Reply {
     void release() override { delete this; }
 };
 
+// WaitReply that also records the status the detached copy was answered
+// with: for a read the gateway parks (docs/DESIGN.md section 14.1), the
+// answer lands on the detached copy, after handle() has returned.
+struct ParkedReply : tesser::Reply {
+    std::shared_ptr<Status> status = std::make_shared<Status>(Status::Internal);
+    std::shared_ptr<std::string> out = std::make_shared<std::string>();
+    std::string buf;
+    tesser::StringSink sink{buf};
+    tesser::Sink& begin(Status s) override {
+        *status = s;
+        buf.clear();
+        return sink;
+    }
+    void end() override { *out = buf; }
+    tesser::Reply* detach() override {
+        auto* r = new ParkedReply();
+        r->status = status;
+        r->out = out;
+        return r;
+    }
+    void release() override { delete this; }
+};
+
 // Subscribes `sub` through a reply that can wait, as a client at `level`;
 // the body once it came.
 inline std::string subscribeWaiting(Rig& r, tesser::Subscriber* sub, const char* path, tesser::Query q = tesser::Query(),
@@ -1195,6 +1218,48 @@ TEST(remote_self_loopback_other_device_at_name_relays) {
     if (!r.lines.out.empty()) CHECK(r.lines.out[0].find("\"body\":3") != std::string::npos);
     // The peer took nothing for any of it.
     CHECK_EQ(peerApi.subscriptionCount(), 0u);
+}
+
+TEST(remote_self_loopback_unauthorized_is_refused) {
+    // The recognition sits AFTER the access check (docs/DESIGN.md section
+    // 14.1): a client the gateway doesn't take is refused before the gateway
+    // asks the peer anything. With the hook before the check, a Public
+    // client's read would ask, learn the id, and -- for another device under
+    // the name -- relay a read past the gateway's own policy; for the gateway
+    // itself it would serve the read from the local tree at the client's
+    // level, which here is Public and would pass.
+    Rig r;
+    tesser::Api peerApi;
+    tesser::DatagramEndpoint peerEnd(&peerApi, tesser::TransportKind::NowTP, r.net.sender(addr(3)), r.net.clockFn());
+    r.net.nodes.push_back({addr(3), &peerEnd});
+    int led = 3;
+    r.gateway.value("led", led);
+    r.gateway.setDeviceId(addr(1).bytes);
+    r.gatewayEnd.mountPeers(r.gateway.object("peers"));
+    r.gatewayEnd.peerSeen(addr(3), "peerx", 0x1234);
+    peerEnd.mountPeers(peerApi.object("peers"));
+    peerEnd.peerSeen(addr(1), "gw", 0x5678);
+    r.net.run();
+    r.gatewayEnd.process();
+    peerEnd.process();
+    r.net.run();
+
+    // Reads under /peers need User: a Public client is refused.
+    r.gateway.object("peers").readAccess(tesser::Access::User);
+    tesser::Request req;
+    req.op = tesser::Op::Get;
+    req.path = "/peers/peerx/peers/gw/led";
+    req.client.access = tesser::Access::Public;
+    req.client.authenticated = false;
+    ParkedReply reply;
+    r.gateway.handle(req, reply);
+    // The refusal comes before any frame: the gateway did not ask the peer
+    // for the stub (with the recognition before the access check, the ask
+    // would be on the wire here), and nothing was parked.
+    CHECK_EQ(r.net.frames.size(), 0u);
+    r.net.run();
+    CHECK(*reply.status == tesser::Status::Unauthorized);
+    CHECK_EQ(r.gateway.pending(), 0);
 }
 
 TEST(remote_renewals_are_deadlines) {
