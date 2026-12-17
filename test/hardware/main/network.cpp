@@ -124,6 +124,13 @@ void describeNet(tesser::Object& net) {
     stats.value("responses", [] { return g_nowApi ? g_nowApi->endpoint().stats().responses : 0u; });
     stats.value("timeouts", [] { return g_nowApi ? g_nowApi->endpoint().stats().timeouts : 0u; });
     stats.value("dropped", [] { return g_nowApi ? g_nowApi->endpoint().stats().dropped : 0u; });
+    // The call table's fullness (docs/DESIGN.md section 10.3): calls in
+    // flight now, its highest, and the calls refused because it was full.
+    stats.value("calls", [] {
+        return g_nowApi ? static_cast<uint32_t>(g_nowApi->endpoint().pendingCalls()) : 0u;
+    });
+    stats.value("callsFull", [] { return g_nowApi ? g_nowApi->endpoint().stats().callsFull : 0u; });
+    stats.value("callsPeak", [] { return g_nowApi ? g_nowApi->endpoint().stats().callsPeak : 0u; });
 
     auto& notif = net.object("notifications");
     notif.value("count", [] { return g_notifications; });
