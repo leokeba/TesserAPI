@@ -1115,6 +1115,88 @@ TEST(remote_self_loopback_by_device_id_sub) {
     CHECK_EQ(peerApi.subscriptionCount(), 0u);    // nothing counted against the relay cap
 }
 
+TEST(remote_self_loopback_other_device_at_name_relays) {
+    // The collision the card is about: a peer mounted another device under
+    // the gateway's advertised name first, so the gateway landed under a
+    // suffixed name (the address's last bytes, DESIGN 14.1). A read of the
+    // name must relay -- the other device answers, not the gateway -- while a
+    // read of the suffixed name is served from the gateway's tree, by the
+    // device id the peer's stub shows. The name alone cannot tell the two
+    // apart; the id can.
+    Rig r;
+    tesser::Api peerApi;
+    tesser::DatagramEndpoint peerEnd(&peerApi, tesser::TransportKind::NowTP, r.net.sender(addr(3)), r.net.clockFn());
+    r.net.nodes.push_back({addr(3), &peerEnd});
+    tesser::Api otherApi;
+    int otherLed = 7;
+    otherApi.value("led", otherLed);
+    tesser::DatagramEndpoint otherEnd(&otherApi, tesser::TransportKind::NowTP, r.net.sender(addr(4)), r.net.clockFn());
+    r.net.nodes.push_back({addr(4), &otherEnd});
+    int led = 3;
+    r.gateway.value("led", led);
+    r.gateway.setDeviceId(addr(1).bytes);
+    r.gatewayEnd.mountPeers(r.gateway.object("peers"));
+    r.gatewayEnd.peerSeen(addr(3), "peerx", 0x1234);
+    peerEnd.mountPeers(peerApi.object("peers"));
+    peerEnd.peerSeen(addr(4), "gw", 0x9999);  // the other device takes the name first
+    peerEnd.peerSeen(addr(1), "gw", 0x5678);  // the gateway lands as gw-75f301
+    r.net.run();
+    r.gatewayEnd.process();
+    peerEnd.process();
+    r.net.run();
+
+    // The read of the name: the gateway asks the peer for the stub of "gw",
+    // the answer shows the other device's id, and the read relays -- the
+    // other device (led 7) answers, not the gateway (led 3).
+    r.lines.out.clear();
+    std::string env = "{\"id\":1,\"op\":\"get\",\"path\":\"/peers/peerx/peers/gw/led\"}\n";
+    r.line.feed(env.data(), env.size());
+    // The read is parked while the id is learned: no relay frame yet.
+    for (const datagram_cases::Net::Frame& f : r.net.frames)
+        CHECK(f.text.find("gw/led") == std::string::npos);
+    r.net.run();
+    CHECK_EQ(r.lines.out.size(), 1u);
+    if (!r.lines.out.empty()) {
+        CHECK(r.lines.out[0].find("\"status\":\"ok\"") != std::string::npos);
+        CHECK(r.lines.out[0].find("\"body\":7") != std::string::npos);  // the other device's led
+    }
+    // With the other device's id cached, the next read of the name relays
+    // without asking again: the relay frame is on the wire at once.
+    r.lines.out.clear();
+    r.line.feed(env.data(), env.size());
+    bool relayed = false;
+    for (const datagram_cases::Net::Frame& f : r.net.frames)
+        if (f.text.find("gw/led") != std::string::npos) relayed = true;
+    CHECK(relayed);
+    r.net.run();
+    CHECK_EQ(r.lines.out.size(), 1u);
+    if (!r.lines.out.empty()) CHECK(r.lines.out[0].find("\"body\":7") != std::string::npos);
+
+    // The read of the suffixed name: the stub shows the gateway's own id, and
+    // the read is served from the gateway's tree -- no relay of its rest, and
+    // the gateway's led (3) answers.
+    r.lines.out.clear();
+    std::string env2 = "{\"id\":2,\"op\":\"get\",\"path\":\"/peers/peerx/peers/gw-75f301/led\"}\n";
+    r.line.feed(env2.data(), env2.size());
+    for (const datagram_cases::Net::Frame& f : r.net.frames)
+        CHECK(f.text.find("gw-75f301/led") == std::string::npos);
+    r.net.run();
+    CHECK_EQ(r.lines.out.size(), 1u);
+    if (!r.lines.out.empty()) {
+        CHECK(r.lines.out[0].find("\"status\":\"ok\"") != std::string::npos);
+        CHECK(r.lines.out[0].find("\"body\":3") != std::string::npos);
+    }
+    // With the id cached, a second read puts nothing on the wire at all.
+    r.lines.out.clear();
+    r.line.feed(env2.data(), env2.size());
+    CHECK_EQ(r.net.frames.size(), 0u);
+    r.net.run();
+    CHECK_EQ(r.lines.out.size(), 1u);
+    if (!r.lines.out.empty()) CHECK(r.lines.out[0].find("\"body\":3") != std::string::npos);
+    // The peer took nothing for any of it.
+    CHECK_EQ(peerApi.subscriptionCount(), 0u);
+}
+
 TEST(remote_renewals_are_deadlines) {
     Rig r;
     constexpr uint32_t none = 1000000;

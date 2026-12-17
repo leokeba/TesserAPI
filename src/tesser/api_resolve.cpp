@@ -100,8 +100,6 @@ bool askLoopbackId(Api& api, RemoteNode& remote, const Request& req, std::string
     p.subscriber = req.subscriber;
     p.query = req.query;
     auto done = [&api, &remote, p](Status s, JsonVariantConst answer) {
-        Reply* to = p.call->take();
-        if (!to) return;  // dropped: the last copy to go answered it
         if (s == Status::Ok) {
             std::string id;
             JsonVariantConst child = answer["children"][p.name->c_str()];
@@ -109,6 +107,8 @@ bool askLoopbackId(Api& api, RemoteNode& remote, const Request& req, std::string
             remote.learnedDeviceId(*p.name, id);
             if (id == *p.self) {
                 // The node is this one: serve the read from the local tree.
+                Reply* to = p.call->take();
+                if (!to) return;  // dropped: the last copy to go answered it
                 Request local;
                 local.op = p.op;
                 local.path = *p.below;
@@ -122,7 +122,9 @@ bool askLoopbackId(Api& api, RemoteNode& remote, const Request& req, std::string
             }
         }
         // Another device under the name, or no answer: relay the read as
-        // forward() would, with the parked reply.
+        // forward() would. The reply is not taken here: relayWith's handlers
+        // take it (Forwarded::take() is once), and a relayWith that fails at
+        // once answers it through fail().
         Request relay;
         relay.op = p.op;
         relay.path = *p.rest;
