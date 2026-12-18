@@ -6,6 +6,7 @@
 #include <deque>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "core_cases.h"
 
@@ -404,6 +405,57 @@ TEST(datagram_request_json_variant_body) {
     CHECK_EQ(r.status, Status::Ok);
     CHECK(dev.lamp.on);
     CHECK_EQ(dev.lamp.brightness, 128);  // untouched: the body set only "on"
+}
+
+// A typed object argument for the datagram cases: the shape of action_cases'
+// Target/Fixture (test/action_cases.h), kept local so the datagram cases need
+// nothing from action_cases.h.
+struct Target {
+    std::string name = "New target";
+    float az = 180;
+    float el = 30;
+};
+
+inline void describe(tesser::Object& o, Target& t) {
+    o.value("name", t.name);
+    o.value("az", t.az).range(0, 360).unit("°");
+    o.value("el", t.el).range(-90, 90);
+}
+
+struct Fixture {
+    tesser::Api api;
+    std::vector<Target> added;
+
+    Fixture() { api.object("helio").action("add", [this](const Target& t) { added.push_back(t); }); }
+};
+
+TEST(datagram_object_arg_body) {
+    // A typed object action over a datagram request: the client's Op::Set
+    // carries the argument as the envelope's JSON object body, and the server
+    // Api fills the typed argument and runs the action (docs/DESIGN.md
+    // sections 4.2 and 10.1). Until this case the object-body delivery on
+    // this path was verified only by code reading: object_arg_envelope_body
+    // covers the LineTransport and object_arg_call the direct cases::set.
+    Fixture f;
+    Net net;
+    DatagramEndpoint server(&f.api, tesser::TransportKind::NowTP, net.sender(addr(2)), net.clockFn());
+    DatagramEndpoint client(nullptr, tesser::TransportKind::NowTP, net.sender(addr(1)), net.clockFn());
+    net.nodes = {{addr(1), &client}, {addr(2), &server}};
+    Result r;
+    JsonDocument doc;
+    doc["name"] = "Mercury";
+    doc["az"] = 90;
+    CHECK(client.request(addr(2), tesser::Op::Set, "/helio/add", doc, capture(r)));
+    net.run();
+    CHECK(r.called);
+    CHECK_EQ(r.status, Status::Ok);
+    CHECK_EQ(r.body, "null");  // the action returns nothing
+    CHECK_EQ(f.added.size(), 1u);
+    if (f.added.size() == 1u) {
+        CHECK_EQ(f.added[0].name, "Mercury");
+        CHECK_EQ(f.added[0].az, 90.0f);
+        CHECK_EQ(f.added[0].el, 30.0f);  // omitted: the default
+    }
 }
 
 TEST(datagram_queued_subscribe_keeps_subscriber) {
