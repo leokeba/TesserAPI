@@ -33,8 +33,9 @@ Done: the run ends with e2e_failback_dedupe's "E2E pass=23 fail=0" (its
 current pass count) and the boards back on their build's firmware.
 
 Usage:
-  python3 test/run_failback_hil.py [A B]     (default A devkit-2, B gledopto-c)
-Takes about twenty minutes: a build, two flashes, the two suites, two restores.
+  python3 test/run_failback_hil.py [--skip-build] [A B]   (default A devkit-2, B gledopto-c)
+Takes about twenty minutes: a build, two flashes, the two suites, two restores;
+--skip-build reuses the build directory for the second and later runs.
 """
 import argparse
 import os
@@ -158,6 +159,8 @@ def main():
                                              'their nightly firmware.')
     ap.add_argument('boards', nargs='*', metavar='NAME',
                     help=f'the two board names, A B (default {" ".join(DEFAULT_BOARDS)})')
+    ap.add_argument('--skip-build', action='store_true',
+                    help='reuse the build directory instead of rebuilding')
     args = ap.parse_args()
     if len(args.boards) not in (0, 2):
         ap.error('give no board names or exactly two: A B')
@@ -167,10 +170,15 @@ def main():
     build_dir = os.path.join(TASK, BUILD_DIR_NAME)
     touched = False  # a board flashed with the test firmware? then both get their nightly back
     try:
-        rc, _ = run.run(['tk', 'build', 'hardware', '--example', os.path.join(REPO, 'test', 'hardware'),
-                         '--dir', build_dir], timeout=2400)
-        run.check('build: test/hardware firmware', rc == 0 and os.path.exists(os.path.join(build_dir, 'flash_args')),
-                  f'exit {rc}')
+        if args.skip_build:
+            ready = os.path.exists(os.path.join(build_dir, 'flash_args'))
+            run.check('build reused with --skip-build', ready,
+                      f'{build_dir} has no flash_args: run once without --skip-build first')
+        else:
+            rc, _ = run.run(['tk', 'build', 'hardware', '--example', os.path.join(REPO, 'test', 'hardware'),
+                             '--dir', build_dir], timeout=2400)
+            run.check('build: test/hardware firmware', rc == 0 and os.path.exists(os.path.join(build_dir, 'flash_args')),
+                      f'exit {rc}')
         if not all(run.results):
             run.note('no firmware: the boards were not touched')
             return finish(run)
