@@ -487,6 +487,71 @@ TEST(remote_change_mid_failback_relayed_once) {
     CHECK_EQ(client.last(), "{\"op\":\"change\",\"path\":\"/kitchen/lamp\",\"body\":{\"brightness\":50}}");
 }
 
+TEST(remote_mirror_mid_failback_once) {
+    // A change made mid-failback on a mirrored node notifies a subscriber on
+    // the mirror once (docs/DESIGN.md section 14.3, "Subscriptions follow"):
+    // the same window as remote_change_mid_failback_relayed_once, with
+    // r.kitchen.mirror(0, 30000) and a local subscriber on the mirrored copy.
+    // The device holds both mirror subscriptions (UDP old, NowTP renewed) and
+    // notifies on both routes as the preferred route comes back; the mirror
+    // branch of UpstreamCache::notified() merges the copy and calls
+    // node.changed() per accepted frame, so measure what the client gets.
+    TwoRoutes r;
+    r.kitchen.mirror(0, 30000);
+    r.net.run();
+    CHECK(r.kitchen.hasCopy());
+    CHECK_EQ(r.device.api.subscriptionCount(), 1u);
+    subscription_cases::FakeSubscriber client;
+    CHECK_EQ(subscribeWaiting(r, &client, "/", cases::keys("kitchen")),
+             "{\"kitchen\":{\"lamp\":{\"on\":false,\"brightness\":128,\"label\":\"desk\"},"
+             "\"sensors\":{\"temperature\":21.5,\"serial\":4242},"
+             "\"config\":{\"gain\":0.25,\"level\":3,\"owner\":\"leo\",\"version\":\"1.2.0\","
+             "\"numbers\":{\"big\":-9007199254740993,\"huge\":18446744073709551615}},\"button\":{}}}");
+    CHECK_EQ(r.device.api.subscriptionCount(), 1u);
+
+    // Fail over to NowTP: the UDP route goes down, nothing flows it, and the
+    // device still holds the mirror's old UDP subscription.
+    r.kitchen.setRouteOnline(&r.gatewayUdp, addr(4), false, r.net.clock);
+    r.net.setLinkDown(addr(3), addr(4), true);
+    r.net.run();
+    CHECK(r.kitchen.endpoint() == &r.gatewayEnd);
+    CHECK_EQ(r.device.api.subscriptionCount(), 2u);
+
+    // Failback: the link comes back, but the gateway's UDP route stays
+    // offline until a frame from the device re-onlines it, while the device
+    // still holds both mirror subscriptions.
+    r.net.setLinkDown(addr(3), addr(4), false);
+
+    // The change made mid-failback: notified on both routes.
+    cases::set(r.device.api, "/lamp/on", "true");
+    r.device.api.poll(1000);
+    r.net.run();
+    r.gateway.poll(1000);
+
+    // One change, one notification, and the switch settles: one mirror
+    // subscription left, which carries the next change once.
+    CHECK_EQ(client.messages.size(), 1u);
+    if (!client.messages.empty())
+        CHECK_EQ(client.last(),
+                 "{\"op\":\"change\",\"path\":\"/\",\"body\":{\"kitchen\":{\"lamp\":{\"on\":true,\"brightness\":128,"
+                 "\"label\":\"desk\"},\"sensors\":{\"temperature\":21.5,\"serial\":4242},"
+                 "\"config\":{\"gain\":0.25,\"level\":3,\"owner\":\"leo\",\"version\":\"1.2.0\","
+                 "\"numbers\":{\"big\":-9007199254740993,\"huge\":18446744073709551615}},\"button\":{}}}}");
+    CHECK(r.kitchen.endpoint() == &r.gatewayUdp);
+    CHECK_EQ(r.device.api.subscriptionCount(), 1u);
+    cases::set(r.device.api, "/lamp/brightness", "50");
+    r.device.api.poll(2000);
+    r.net.run();
+    r.gateway.poll(2000);
+    CHECK_EQ(client.messages.size(), 2u);
+    if (!client.messages.empty())
+        CHECK_EQ(client.last(),
+                 "{\"op\":\"change\",\"path\":\"/\",\"body\":{\"kitchen\":{\"lamp\":{\"on\":true,\"brightness\":50,"
+                 "\"label\":\"desk\"},\"sensors\":{\"temperature\":21.5,\"serial\":4242},"
+                 "\"config\":{\"gain\":0.25,\"level\":3,\"owner\":\"leo\",\"version\":\"1.2.0\","
+                 "\"numbers\":{\"big\":-9007199254740993,\"huge\":18446744073709551615}},\"button\":{}}}}");
+}
+
 TEST(remote_event_mid_failback_delivered_once) {
     // An event fired mid-failback is delivered once: the same window as
     // remote_change_mid_failback_relayed_once, on the "event" branch of
