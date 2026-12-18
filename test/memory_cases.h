@@ -189,8 +189,9 @@ TEST(memory_notification_waits_for_room) {
 TEST(memory_notification_backs_off) {
     // A notification the heap can't hold isn't built again at every poll()
     // (every 10 ms on target) while it can't go: the wait doubles, from
-    // 50 ms to 2 s. Measured on DEVKIT-R1 before this: a 5-6 KB change
-    // notification rebuilt and refused every 10 ms.
+    // 50 ms. Measured on DEVKIT-R1 before this: a 5-6 KB change
+    // notification rebuilt and refused every 10 ms. After the fourth try an
+    // empty patch with "overflow" goes instead (next case).
     cases::Device d;
     std::string big(3000, 'x');
     auto& bigNode = d.api.value("big", big);
@@ -202,21 +203,122 @@ TEST(memory_notification_backs_off) {
         big.assign(3000, 'y');
         bigNode.changed();
         uint32_t before = tesser::memoryBudget().refused();
-        for (uint32_t t = 1000; t <= 11000; t += 10) d.api.poll(t);
-        tries = tesser::memoryBudget().refused() - before;
+        for (uint32_t t = 1000; t < 1350; t += 10) d.api.poll(t);
         CHECK(sub.messages.empty());
+        for (uint32_t t = 1350; t <= 11000; t += 10) d.api.poll(t);
+        tries = tesser::memoryBudget().refused() - before;
     }
-    // 1000, 1050, 1150, 1350, 1750, 2550, then every 2 s: 10, not 1001.
-    CHECK(tries >= 8 && tries <= 12);
-    // Room again: it goes within the longest wait.
-    for (uint32_t t = 11010; t <= 13010 && sub.messages.empty(); t += 10) d.api.poll(t);
+    // 1000, 1050, 1150, 1350: 4, not 1001; then nothing more is built.
+    CHECK_EQ(tries, 4u);
     CHECK_EQ(sub.messages.size(), 1u);
-    CHECK(sub.last().find("yyyy") != std::string::npos);
-    // Sent, the next change goes at once.
+    CHECK_EQ(sub.last(), std::string("{\"op\":\"change\",\"path\":\"/\",\"body\":{},\"overflow\":true}"));
+    // The next change goes at once, whole, without the flag.
     big.assign(3000, 'z');
     bigNode.changed();
-    d.api.poll(13020);
+    d.api.poll(11010);
     CHECK_EQ(sub.messages.size(), 2u);
+    CHECK(sub.last().find("zzzz") != std::string::npos);
+    CHECK(sub.last().find("\"overflow\"") == std::string::npos);
+}
+
+TEST(memory_notification_too_large_overflows) {
+    // A change no block of the heap will hold -- a long list, rendered whole
+    // into the patch (ballet-photophonique's /recorder/notes, ~70 KB against
+    // a 36 KB block) -- waited for ever before this, its client hearing
+    // nothing. Now an empty patch with "overflow" goes after the fourth try,
+    // and the client re-reads; the subscription moves on.
+    cases::Device d;
+    std::vector<int> notes;
+    auto& rec = d.api.object("recorder");
+    int length = 0;
+    rec.value("length", length);
+    auto& list = rec.list("notes", notes, [](tesser::Object& e, int& n) { e.value("n", n); });
+    subscription_cases::FakeSubscriber sub;
+    CHECK_EQ(subscription_cases::subscribe(d.api, &sub, "/recorder").status, Status::Ok);
+    Heap heap(4000);
+    notes.assign(1000, 60);
+    list.changed();
+    for (uint32_t t = 100; t <= 600; t += 10) d.api.poll(t);
+    CHECK_EQ(sub.messages.size(), 1u);
+    CHECK_EQ(sub.last(), std::string("{\"op\":\"change\",\"path\":\"/recorder\",\"body\":{},\"overflow\":true}"));
+    // Advanced: nothing more for that change, and a small one goes plainly.
+    for (uint32_t t = 610; t <= 3000; t += 10) d.api.poll(t);
+    CHECK_EQ(sub.messages.size(), 1u);
+    length = 5;
+    d.api.changed("/recorder/length");
+    d.api.poll(3010);
+    CHECK_EQ(sub.messages.size(), 2u);
+    CHECK_EQ(sub.last(), std::string("{\"op\":\"change\",\"path\":\"/recorder\",\"body\":{\"length\":5}}"));
+    // The re-read streams: a get of the list doesn't need it in one block.
+}
+
+TEST(memory_value_notification_keeps_waiting) {
+    // Subscribed to the list itself, the body is the value: there is no empty
+    // patch to send, so it waits for room as before.
+    cases::Device d;
+    std::vector<int> notes;
+    auto& list = d.api.list("notes", notes, [](tesser::Object& e, int& n) { e.value("n", n); });
+    subscription_cases::FakeSubscriber sub;
+    CHECK_EQ(subscription_cases::subscribe(d.api, &sub, "/notes").status, Status::Ok);
+    Heap heap(4000);
+    notes.assign(1000, 60);
+    list.changed();
+    for (uint32_t t = 100; t <= 5000; t += 10) d.api.poll(t);
+    CHECK(sub.messages.empty());
+    heap.set(SIZE_MAX);
+    for (uint32_t t = 5010; t <= 7100 && sub.messages.empty(); t += 10) d.api.poll(t);
+    CHECK_EQ(sub.messages.size(), 1u);
+    CHECK(sub.last().find("\"overflow\"") == std::string::npos);
+}
+
+TEST(memory_gateway_overflow_takes_the_copy_again) {
+    // The device couldn't build a change for the gateway's mirror and sent
+    // an empty patch with "overflow" instead: the copy is behind, so it goes,
+    // and is taken again whole within 2 s, with the change.
+    remote_cases::Rig r;
+    std::string big(3000, 'x');
+    auto& bigNode = r.device.api.value("big", big);
+    r.kitchen.mirror(0, 30000);
+    r.net.run();
+    CHECK(r.kitchen.hasCopy());
+    {
+        Heap heap(2000);
+        big.assign(3000, 'y');
+        bigNode.changed();
+        for (uint32_t t = 1000; t <= 1400; t += 10) r.device.api.poll(t);
+        r.net.run();
+    }
+    CHECK(!r.kitchen.hasCopy());
+    r.net.clock += 2100;
+    r.net.run();
+    CHECK(r.kitchen.hasCopy());
+    CHECK(r.ask("{\"id\":1,\"op\":\"get\",\"path\":\"/kitchen/big\"}").find("yyyy") != std::string::npos);
+}
+
+TEST(memory_gateway_overflow_renews_a_relayed_subscription) {
+    // The same for a subscription forwarded below the remote node: its copy
+    // is renewed within 2 s, and the client gets the change from that.
+    remote_cases::Rig r;
+    std::string big(3000, 'x');
+    auto& bigNode = r.device.api.object("rec").value("big", big);
+    int n = 0;
+    r.device.api.object("rec").value("n", n);
+    subscription_cases::FakeSubscriber client;
+    CHECK(remote_cases::subscribeWaiting(r, &client, "/kitchen/rec").find("xxxx") != std::string::npos);
+    size_t before = client.messages.size();
+    {
+        Heap heap(2000);
+        big.assign(3000, 'y');
+        bigNode.changed();
+        for (uint32_t t = 1000; t <= 1400; t += 10) r.device.api.poll(t);
+        r.net.run();
+    }
+    r.net.clock += 2100;
+    r.net.run();
+    r.device.api.poll(5000);
+    r.net.run();
+    CHECK(client.messages.size() > before);
+    CHECK(client.last().find("yyyy") != std::string::npos);
 }
 
 TEST(memory_json_member) {

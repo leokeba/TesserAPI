@@ -16,6 +16,9 @@ namespace {
 
 constexpr uint32_t kNotifyBackoffMs = 50;      // a notification put off, first wait
 constexpr uint32_t kNotifyBackoffMaxMs = 2000;  // and longest
+// Tries the heap refuses in a row (at 0, 50, 150 and 350 ms) before an
+// object's notification goes as an empty patch with "overflow".
+constexpr uint8_t kNotifyMemoryTries = 4;
 
 // Registry of live APIs, so an EventNode can find the tree it belongs to.
 // Registration is a lock-free push: APIs are often globals, constructed
@@ -444,17 +447,20 @@ void Api::flush(Subscription& sub, uint32_t nowMs) {
     // Rendered straight into the envelope (no separate body to copy), and
     // refused, to be tried again at the next flush, if the heap can't hold
     // it: an abort would take the device down.
-    std::string msg;
-    {
-        StringSink head(msg, 0, true);
-        JsonWriter m(head);
+    std::string_view wire = sub.wirePath.empty() ? std::string_view(sub.path) : std::string_view(sub.wirePath);
+    auto writeHead = [&](JsonWriter& m) {
         m.beginObject();
         m.key("op");
         m.string("change");
         m.key("path");
-        std::string_view wire = sub.wirePath.empty() ? std::string_view(sub.path) : std::string_view(sub.wirePath);
         m.string(wire.empty() ? std::string_view("/") : wire);
         m.key("body");
+    };
+    std::string msg;
+    {
+        StringSink head(msg, 0, true);
+        JsonWriter m(head);
+        writeHead(m);
         if (head.lowMemory) {
             putOff();
             return;
@@ -476,21 +482,57 @@ void Api::flush(Subscription& sub, uint32_t nowMs) {
         detail::writeLeaf(w, n, options);
         any = true;
     }
+    // The heap can't hold this one. Put off a few times, for a dip to pass;
+    // then, for an object, an empty patch goes instead, with "overflow", and
+    // the client re-reads (its get streams in pieces). A change larger than
+    // any block the heap will have -- a long list, rendered whole into the
+    // patch -- otherwise waited for ever, its client hearing nothing. A single
+    // value has no empty patch: its subscription keeps waiting.
+    auto refused = [&] {
+        if (sub.memoryRefusals < kNotifyMemoryTries) sub.memoryRefusals++;
+        if (sub.memoryRefusals < kNotifyMemoryTries || n.type() != NodeType::Object) {
+            putOff();
+            return;
+        }
+        std::string().swap(msg);  // the refused one's bytes go first
+        StringSink small(msg, 0, true);
+        JsonWriter m(small);
+        writeHead(m);
+        m.beginObject();
+        m.endObject();
+        if (small.lowMemory || !growFor(msg, msg.size() + 48)) {
+            putOff();
+            return;
+        }
+        sub.subscriber->missed = false;  // this one says it
+        closeEnvelope(msg, true, sub.ceiling);
+        if (sub.subscriber->notifyOwned(std::move(msg), Delivery::Reliable)) {
+            sub.since = gen;
+            sub.lastFlushMs = nowMs;
+            sub.backoffMs = 0;
+            sub.memoryRefusals = 0;
+        } else {
+            sub.subscriber->missed = true;
+            putOff();
+        }
+    };
     if (sink.lowMemory) {
-        putOff();
+        refused();
         return;
     }
     if (!any) {
         sub.since = gen;
+        sub.memoryRefusals = 0;
         return;
     }
     // Room for the envelope's end, through the accountant: a string the
     // sink grew to its exact size would otherwise double for one more byte
     // (libstdc++), unchecked.
     if (!growFor(msg, msg.size() + 48)) {
-        putOff();
+        refused();
         return;
     }
+    sub.memoryRefusals = 0;
     bool overflow = sub.subscriber->missed.exchange(false);
     closeEnvelope(msg, overflow, sub.ceiling);
     if (sub.subscriber->notifyOwned(std::move(msg), Delivery::Reliable)) {

@@ -395,13 +395,18 @@ bool UpstreamCache::notified(RemoteContext node, const DatagramEndpoint& by, con
                              std::string_view rest, Access level, std::string_view op, JsonObjectConst envelope) {
     bool forMirror = mirror_ && level == mirrorLevel_;
     if (op == "change") {
-        if (!forMirror || !rest.empty()) return relayChange(node, by, from, rest, level, envelope["body"]);
+        // "overflow": the device lost changes on the way (a notification it
+        // couldn't build or deliver), so the copy can't be patched up to date.
+        bool lost = envelope["overflow"] | false;
+        if (!forMirror || !rest.empty()) return relayChange(node, by, from, rest, level, envelope["body"], lost);
         {
             MutexGuard guard(mutex_);
             // Merged, the change takes about twice its text more in the
-            // copy: only within the budget (docs/DESIGN.md section 15). Else
-            // the copy goes, and is taken again whole within 2 s.
-            Reservation room = memoryBudget().reserve(2 * measureJson(envelope["body"]), 0, false, true, Pool::Large);
+            // copy: only within the budget (docs/DESIGN.md section 15). Else,
+            // or when changes were lost, the copy goes, and is taken again
+            // whole within 2 s.
+            Reservation room;
+            if (!lost) room = memoryBudget().reserve(2 * measureJson(envelope["body"]), 0, false, true, Pool::Large);
             if (!room) {
                 copy_.clear();
                 hasCopy_ = false;
@@ -784,7 +789,7 @@ void UpstreamCache::answered(RemoteContext node, const std::string& rest, Access
 }
 
 bool UpstreamCache::relayChange(RemoteContext node, const DatagramEndpoint& by, const PeerAddress& from,
-                                std::string_view rest, Access level, JsonVariantConst patch) {
+                                std::string_view rest, Access level, JsonVariantConst patch, bool lost) {
     Api* api = node.api();
     if (!api) return false;
     MutexGuard apiGuard(api->mutex());
@@ -798,6 +803,9 @@ bool UpstreamCache::relayChange(RemoteContext node, const DatagramEndpoint& by, 
     // from the route in use only, so a change isn't delivered twice). The
     // copy already holds the first one's; renew() takes the state again.
     if (u->routeE && (u->routeE != &by || u->routeP != from)) return true;
+    // Changes lost on the device's side: the copy is renewed within 2 s, its
+    // subscribers getting the state if it differs. What came is relayed.
+    if (lost) u->stale = true;
     // Only within the budget (docs/DESIGN.md section 15): else the change
     // isn't relayed, and the subscription is renewed soon, its subscribers
     // getting the whole state if it differs.

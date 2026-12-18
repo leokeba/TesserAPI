@@ -65,6 +65,11 @@ struct Subscription {
     // again; 0 when the last one went.
     uint32_t backoffMs = 0;
     uint32_t retryAtMs = 0;
+    // Tries in a row whose notification the heap couldn't hold. At
+    // kNotifyMemoryTries, an object's goes as an empty patch with
+    // "overflow" instead, and the client re-reads (docs/DESIGN.md
+    // section 11, "Failure").
+    uint8_t memoryRefusals = 0;
     // Forwarded below a remote node (docs/DESIGN.md section 14): the remote
     // node relays its changes; poll() leaves it alone.
     bool forwarded = false;

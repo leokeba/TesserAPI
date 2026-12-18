@@ -140,7 +140,7 @@ private:
     bool send(RemoteContext node, const std::string& rest, Access level, uint32_t interval, bool renew);
     void answered(RemoteContext node, const std::string& rest, Access level, Status status, JsonVariantConst body);
     bool relayChange(RemoteContext node, const DatagramEndpoint& by, const PeerAddress& from, std::string_view rest,
-                     Access level, JsonVariantConst patch);
+                     Access level, JsonVariantConst patch, bool lost);
 
     bool mirror_ = false;
     Access mirrorLevel_ = Access::Public;
