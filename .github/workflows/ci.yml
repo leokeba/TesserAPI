@@ -100,6 +100,19 @@ jobs:
           esp_idf_version: ${{ matrix.idf }}
           target: ${{ matrix.target }}
           path: examples/idf/http_api
+      # The example constructs no remote node, so it must link none of the
+      # remote and datagram code: 0618562..3ee3199 called RemoteNode's
+      # non-virtual members from api_resolve.cpp and put 23.5 KB (esp32c3)
+      # into every app, overflowing the 1 MB partition on ESP-IDF master.
+      # b5852da moved the self-loopback behind RemoteNode::loopback(); this
+      # checks the linked ELF (docs/DESIGN.md, the remote_loopback.cpp line).
+      - name: Check the HTTP example links no remote code
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: ${{ matrix.idf }}
+          target: ${{ matrix.target }}
+          path: examples/idf/http_api
+          command: bash ../../../test/tools/check_no_remote_links.sh build
 
   arduino:
     runs-on: ubuntu-latest
