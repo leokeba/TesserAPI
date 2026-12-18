@@ -592,7 +592,7 @@ void Api::emitEvent(std::string_view path, const std::function<void(JsonWriter&)
     struct Variant {
         Access ceiling;
         bool overflow;
-        std::string wire;
+        std::string wire;  // empty: the event's own path
         std::shared_ptr<const std::string> message;
     };
     std::vector<Variant> variants;
@@ -603,7 +603,7 @@ void Api::emitEvent(std::string_view path, const std::function<void(JsonWriter&)
         }
         if (!room) return nullptr;
         auto held = std::make_shared<Held>();
-        if (wire == path) {
+        if (wire.empty()) {
             if (!built || !growFor(held->text, base.size() + 48)) return nullptr;
             held->text = base;
         } else {
@@ -653,7 +653,7 @@ void Api::emitEvent(std::string_view path, const std::function<void(JsonWriter&)
             continue;
         }
         std::string wireBuf;
-        std::string_view wire = ev;
+        std::string_view wire;  // empty: the event's own path
         if (!sub.wirePath.empty()) {
             wireBuf = sub.wirePath;
             wireBuf.append(after.data(), after.size());
