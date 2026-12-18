@@ -200,7 +200,7 @@ bool RemoteNode::loopback(Api& api, const Request& req, std::string_view rest, s
     q.keys = name;
     q.ceiling = req.client.level();
     std::string askPath = remotePathOf("/peers");
-    if (!r.endpoint->request(r.peer, Op::Get, askPath, JsonVariantConst(), done, q, timeoutMs(), this)) {
+    if (!r.endpoint->request(r.peer, Op::Get, askPath, std::string_view(), done, q, timeoutMs(), this)) {
         if (p->parked) api.takeParkedSubscriber(p->parked);
         p->call->fail(Status::Busy, Reason::Unreachable, "couldn't send to the remote node");
     }
