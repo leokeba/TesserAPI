@@ -25,10 +25,11 @@ test/hil.py build/flash/wait_up, with this repo's firmware and the bench's
   4. run:     test/e2e_routes.py <ip-A> <ip-B>, then
               test/e2e_failback_dedupe.py <ip-A> <ip-B>
   5. save:    every command's output in <task>/run-failback-<timestamp>-<A>-<B>.log
-  6. restore: board flash devkit-2 /home/leo/nightly/work/hil/build-classic
-              board flash gledopto-c /home/leo/nightly/work/hil/build-classic-gledopto
+  6. restore: board flash devkit-2 <nightly builds>/build-classic
+              board flash gledopto-c <nightly builds>/build-classic-gledopto
               in a finally, for whatever build `board list` names: a failed
-              run still puts the nightly firmware back
+              run still puts the nightly firmware back (the nightly builds
+              are $HIL_BUILDS, or $NIGHTLY_HOME/work/hil)
 Done: the run ends with e2e_failback_dedupe's "E2E pass=23 fail=0" (its
 current pass count) and the boards back on their build's firmware.
 
@@ -47,7 +48,27 @@ import time
 HERE = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.dirname(HERE)
 TASK = os.path.dirname(REPO)
-HIL_BUILDS = '/home/leo/nightly/work/hil'
+
+
+def hil_builds():
+    """Where the nightly firmware builds are: $HIL_BUILDS, else
+    $NIGHTLY_HOME/work/hil, else <work>/hil beside a task checkout's tasks
+    directory."""
+    explicit = os.environ.get('HIL_BUILDS')
+    if explicit:
+        return explicit
+    home = os.environ.get('NIGHTLY_HOME')
+    if home:
+        return os.path.join(home, 'work', 'hil')
+    # A task checkout is <work>/tasks/<task>/<repo>; the builds sit beside
+    # tasks, at <work>/hil.
+    tasks = os.path.dirname(TASK)
+    if os.path.basename(tasks) == 'tasks':
+        return os.path.join(os.path.dirname(tasks), 'hil')
+    return os.path.join(TASK, 'hil')
+
+
+HIL_BUILDS = hil_builds()
 DEFAULT_BOARDS = ('devkit-2', 'gledopto-c')  # A = the gateway, B = the board whose UDP toggles
 BUILD_DIR_NAME = 'build-hardware-esp32'
 SCRIPTS = ('test/e2e_routes.py', 'test/e2e_failback_dedupe.py')
