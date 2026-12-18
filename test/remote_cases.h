@@ -1411,6 +1411,208 @@ TEST(remote_worker_serves_while_the_api_is_used) {
         }
     }
 }
+// Host-only: the same reason as remote_worker_serves_while_the_api_is_used
+// above — on target a std::thread gets a 3 KB stack, which case code doesn't
+// fit.
+//
+// Scenario (card tsan-remote-renewals): a worker thread advances net.clock
+// atomically (+100 ms per loop) while the main thread holds a forwarded
+// subscription — a StreamSubscriber open on /kitchen/lamp — and does local
+// sets and reads and forwarded gets. After 30 s of clock the gateway renews
+// the upstream subscription: observable through RemoteNode::nextTick's delay
+// going back to 30000 (remote_renewals_are_deadlines above) and the device
+// endpoint's stats().requests. The link then stops hearing the device (as
+// NowTP's discovery does: linkLost), and the advancing clock carries past
+// the loss grace (kLossGraceMs), so the deferred loss matures and the peer
+// is dropped: forwarded gets then answer Status::Timeout "peer offline"
+// (RemoteNode::forward's !online() branch, remote.cpp) instead of hanging.
+// The advance carries to the route's next probe, whose reply puts the route
+// back; the case then ceases the advance and the gets succeed again. Every
+// wait bounded, as in the first case.
+TEST(remote_worker_renews_and_peer_goes_offline_while_the_api_is_used) {
+    // On target a gateway's remote worker task runs the link
+    // (DatagramEndpoint::process()/nextTick(): queued messages, call
+    // timeouts, remote nodes' timers — the forwarded subscriptions' renewals
+    // and the routes' probes) on its own, while the application task uses
+    // the gateway's Api. The suite drove the worker and the Api from one
+    // thread only (the Rig fixture is synchronous; remote_renewals_are_deadlines
+    // above). Here one thread does the worker's work and advances the link's
+    // clock (+100 ms per loop, atomically) while the main thread holds a
+    // forwarded subscription and does local sets and reads and forwarded gets
+    // on the gateway's Api under ThreadSanitizer: the renewals fire, and the
+    // peer goes offline and comes back while the two race.
+    Rig r;
+    std::atomic<bool> mainDone{false};
+    std::atomic<bool> workerDone{false};
+    std::atomic<bool> advancing{true};  // the worker advances the clock until the case ceases it
+    std::thread worker([&] {
+        auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while (!mainDone.load() && std::chrono::steady_clock::now() < limit) {
+            r.net.run();  // the worker's work: deliver, process both endpoints
+            r.device.api.poll();  // the device's task: flush its changes, as poll() does on target
+            if (advancing.load()) r.net.clock += 100;  // the clock the renewals and probes go by
+            tesser::Deadline d(r.net.clock);
+            r.gatewayEnd.nextTick(d);  // its timers: renewals, probes, call timeouts
+            r.deviceEnd.nextTick(d);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        workerDone = true;
+    });
+    // The application's task meanwhile: a subscription open below the remote
+    // node (it waits for the worker to deliver the snapshot), held through
+    // the case, then local sets and reads and forwarded gets — every remote
+    // op answered by the worker. Bounded by the 20 s deadline should the
+    // worker hang, as udp_worker_serves_while_the_api_is_used is.
+    std::vector<std::string> lines;
+    std::mutex linesMutex;  // the stream's callback runs on the worker's thread
+    std::atomic<int> notified{0};
+    tesser::StreamSubscriber stream(r.gateway, [&](const tesser::StreamSubscriber::Piece& piece) {
+        {
+            std::lock_guard<std::mutex> guard(linesMutex);
+            lines.push_back(piece.str());
+        }
+        notified++;
+        return true;
+    });
+    tesser::Request sub;
+    sub.path = "/kitchen/lamp";
+    sub.query.keys = "on";
+    tesser::StringReply openError;
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    CHECK_EQ(stream.open(sub, openError), Status::Ok);
+    // The open's snapshot answered the forwarded subscription's call:
+    // nothing left pending, so the polls below wait for their own call.
+    CHECK_EQ(r.gateway.pending(), 0);
+    const uint32_t openedAt = r.net.clock.load();
+    // A forwarded get of a stable leaf: the answer lands on the worker's
+    // thread and pending() drops to 0 after it wrote (Forwarded::finish,
+    // remote.cpp), so reading out once it is 0 is ordered.
+    auto forwardedGet = [&](std::string& out) {
+        WaitReply gr;
+        tesser::Request greq;
+        greq.op = tesser::Op::Get;
+        greq.path = "/kitchen/sensors/serial";
+        greq.client.access = tesser::Access::Admin;
+        greq.client.authenticated = true;
+        r.gateway.handle(greq, gr);
+        auto d = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (r.gateway.pending() > 0 && std::chrono::steady_clock::now() < d) {
+            std::this_thread::yield();
+        }
+        out = *gr.out;
+    };
+    // Local sets and reads of the gateway's own tree (no worker involved)
+    // and forwarded gets, until the clock is a second short of the
+    // subscription's 30 s — the renewal's due.
+    int mainBad = 0;
+    for (int k = 1; r.net.clock.load() < openedAt + 29000 && std::chrono::steady_clock::now() < deadline; k++) {
+        cases::set(r.gateway, "/local", std::to_string(k).c_str());
+        auto lr = cases::get(r.gateway, "/local");
+        if (lr.status != Status::Ok || lr.body != std::to_string(k)) mainBad++;
+        std::string out;
+        forwardedGet(out);
+        if (out != "4242") mainBad++;  // the device's serial
+    }
+    CHECK_EQ(mainBad, 0);
+    // The renewal: the clock carries 30 s past the open and the gateway
+    // renews the upstream subscription (UpstreamCache::renew, every
+    // refreshMs: the Unsubscribe and the Subscribe go to the device).
+    // Observable through RemoteNode::nextTick's delay going back to 30000
+    // (remote_renewals_are_deadlines pins it; before the renewal the delay
+    // counts down to 0, and nextProbe adds nothing while the route is
+    // online) and the device endpoint's stats().requests: the renewal's
+    // requests arriving there, with nothing else crossing the link meanwhile.
+    const uint32_t requestsBase = r.deviceEnd.stats().requests;
+    bool renewed = false;
+    auto renewDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!renewed && std::chrono::steady_clock::now() < renewDeadline) {
+        tesser::Deadline at(r.net.clock);
+        r.kitchen.nextTick(r.gatewayEnd, at);
+        renewed = at.delay(1000000) >= 29000u;
+        if (!renewed) std::this_thread::yield();
+    }
+    CHECK(renewed);
+    bool grew = false;
+    auto grewDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!grew && std::chrono::steady_clock::now() < grewDeadline) {
+        grew = r.deviceEnd.stats().requests > requestsBase;
+        if (!grew) std::this_thread::yield();
+    }
+    CHECK(grew);
+    // The loss: the link stops hearing the device — as NowTP's discovery
+    // does when it loses a peer (DatagramEndpoint::linkLost) — and the
+    // worker's advancing clock carries past the loss grace (kLossGraceMs):
+    // the deferred loss matures and dropDeferred() drops the peer
+    // (deferLoss/dropDeferred, datagram_peers.cpp).
+    //
+    // The window the node shows offline is between the drop and the route's
+    // first probe's answer (any answer from the device puts it back). The
+    // drop happens kLossGraceMs after the device was last heard; the probe
+    // is due one probeMs after the loss marks the route down. Letting the
+    // clock carry kStaleMs first — nothing crossing the link meanwhile, so
+    // the last answer goes stale within the grace — the drop precedes the
+    // probe's due by kStaleMs and the window is kStaleMs of clock wide
+    // instead of a single worker loop.
+    const uint32_t kStaleMs = 3000;
+    uint32_t staleUntil = r.net.clock.load() + kStaleMs;
+    bool staleReached = false;
+    auto staleDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!staleReached && std::chrono::steady_clock::now() < staleDeadline) {
+        staleReached = r.net.clock.load() >= staleUntil;  // the worker kept advancing
+        if (!staleReached) std::this_thread::yield();
+    }
+    CHECK(staleReached);
+    r.gatewayEnd.linkLost(addr(2));
+    bool dropped = false;
+    auto dropDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!dropped && std::chrono::steady_clock::now() < dropDeadline) {
+        // lossPending cleared and the node offline: the grace elapsed on
+        // the advancing clock and the peer was dropped — a state neither
+        // the deferred loss nor the probe's answer leaves.
+        dropped = !r.kitchen.online() && !r.gatewayEnd.lossPending(addr(2));
+        if (!dropped) std::this_thread::yield();
+    }
+    CHECK(dropped);
+    // A forwarded get now answers at once — the gateway knows the peer is
+    // gone (RemoteNode::forward's !online() branch, remote.cpp) — instead
+    // of hanging on a call the peer will never answer: nothing is sent and
+    // no pending slot is held.
+    {
+        WaitReply gr;
+        tesser::Request greq;
+        greq.op = tesser::Op::Get;
+        greq.path = "/kitchen/sensors/serial";
+        greq.client.access = tesser::Access::Admin;
+        greq.client.authenticated = true;
+        r.gateway.handle(greq, gr);
+        CHECK_EQ(r.gateway.pending(), 0);  // answered at once: nothing was sent
+        const std::string out = *gr.out;
+        CHECK(out.find("\"error\":\"timeout\"") != std::string::npos);
+        CHECK(out.find("\"reason\":\"peer_offline\"") != std::string::npos);
+        CHECK(out.find("\"message\":\"peer offline\"") != std::string::npos);
+    }
+    // Back: the advancing clock carries to the route's first probe — due
+    // one probeMs after the loss marked the route down (dueProbes,
+    // remote_routes.cpp) — and the device's answer to it puts the route
+    // back. Then the case ceases the advance and the gets succeed again,
+    // and stay succeeding with the clock no longer running.
+    bool back = false;
+    auto backDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!back && std::chrono::steady_clock::now() < backDeadline) {
+        back = r.kitchen.online();
+        if (!back) std::this_thread::yield();
+    }
+    CHECK(back);
+    advancing = false;
+    for (int k = 0; k < 3 && std::chrono::steady_clock::now() < deadline; k++) {
+        std::string out;
+        forwardedGet(out);
+        CHECK_EQ(out, "4242");
+    }
+    mainDone = true;
+    worker.join();
+    CHECK(workerDone.load());
+}
 #endif  // !ESP_PLATFORM: a std::thread's 3 KB stack cannot hold case code
 
 }  // namespace remote_cases
