@@ -408,8 +408,10 @@ void startNetwork(tesser::Api& api) {
     // TesserAPI peers are mounted under /peers as they are discovered
     // (test/e2e_gateway.py), and shown offline when lost.
     g_now->onPeerEvent([](nowtp::PeerEvent e, const nowtp::PeerInfo& p) { g_nowApi->peerEvent(e, p); });
-    printf("NOWTP %s mac=%s channel=%u port=%u\n", nowOk ? "started" : nowtp::toString(ns), g_mac,
-           unsigned(g_now->channel()), unsigned(g_nowApi->port()));
+    // poll= is what an application without a worker (begin(false)) would wait
+    // before its next poll(): the endpoint's next deadline, a second at most.
+    printf("NOWTP %s mac=%s channel=%u port=%u poll=%u\n", nowOk ? "started" : nowtp::toString(ns), g_mac,
+           unsigned(g_now->channel()), unsigned(g_nowApi->port()), unsigned(g_nowApi->pollDelayMs()));
 
     describeNet(api.object("net"));
     g_nowApi->mountPeers(api.object("peers").doc("TesserAPI boards around, mounted as they are discovered"));
