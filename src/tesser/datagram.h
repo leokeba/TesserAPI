@@ -65,9 +65,17 @@ public:
     bool process();
     // When process() next has something to do, into `d`: now with messages
     // waiting, else its calls' timeouts and its remote nodes' timers. For a
-    // worker that sleeps until then (UdpLink::nextDelayMs()). What adds
-    // to it from another task calls wake(). From the task that calls process().
+    // worker that sleeps until then (nextDelayMs(), UdpLink::nextDelayMs()).
+    // What adds to it from another task calls wake(). From the task that calls
+    // process().
     void nextTick(Deadline& d);
+    // How long a worker sleeping until the endpoint's next deadline waits at
+    // most: nextTick()'s answer, capped at `most` for what has no deadline to
+    // tell (a changed tree's advertisement, a route order set for the Api),
+    // which is then seen within the cap. 0 when it has something to do now.
+    // From the task that calls process(). (UdpLink::nextDelayMs() is this,
+    // plus the link's own deadlines.)
+    uint32_t nextDelayMs(uint32_t most);
     // How soon a tick looks again at what it can only retry.
     static constexpr uint32_t kRetryMs = 20;
 

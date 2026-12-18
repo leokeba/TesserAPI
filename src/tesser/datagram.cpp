@@ -277,6 +277,13 @@ void DatagramEndpoint::nextTick(Deadline& d) {
     for (RemoteNode* r : remotes.nodes) r->nextTick(*this, d);
 }
 
+uint32_t DatagramEndpoint::nextDelayMs(uint32_t most) {
+    Deadline d(now());
+    nextTick(d);
+    uint32_t delay = d.delay(most);
+    return delay < most ? delay : most;
+}
+
 namespace {
 
 constexpr size_t kNone = std::string_view::npos;
