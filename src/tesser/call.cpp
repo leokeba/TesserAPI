@@ -117,6 +117,13 @@ void Pending::fail(Status status, const char* message) {
     finish(r);
 }
 
+void Pending::fail(Status status, std::string_view path, const char* message) {
+    Reply* r = take();
+    if (!r) return;
+    writeError(*r, status, path, message);
+    finish(r);
+}
+
 Pending Call::defer() {
     if (!reply_ || replied_ || deferred_) return Pending();
     if (!api_.pendingBegin()) {

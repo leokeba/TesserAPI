@@ -174,6 +174,8 @@ o.action("moveTo", [](float deg, tesser::Call& call) {
 
 The schema reports `arg` (and `params`) with `"deferred": true`. A deferred action that takes only `Call&` reports `"arg": "any"`, since it may read `call.arg()`.
 
+**Failing with a path.** `pending.fail(status, message)` names the action's own path in the error body. A node forwarding a request to a peer takes the refusal's own path instead, with `pending.fail(status, path, message)`: the peer's refusal is reported at the peer's path (`{"error": "invalid_value", "path": "/lamp", "message": "expected object"}`), so the client reads it as the peer refusing the write, not as the forwarding action's argument being refused. An empty path reads as `/`.
+
 ### 4.3 Composition
 
 Any class can describe itself into an object. `mount` creates a child object and calls `describe(Object&, T&)`, found by argument-dependent lookup:

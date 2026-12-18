@@ -60,6 +60,10 @@ public:
     // Writes an arbitrary JSON body.
     void replyWith(const std::function<void(JsonWriter&)>& write);
     void fail(Status status, const char* message = nullptr);
+    // Fails naming a path of its own in the error body: a node forwarding a
+    // request to a peer reports the peer's refusal at the peer's path, not
+    // the forwarding action's. An empty path reads as "/".
+    void fail(Status status, std::string_view path, const char* message = nullptr);
 
 private:
     friend class Call;

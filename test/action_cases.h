@@ -243,4 +243,45 @@ TEST(deferred_reply_forms) {
     if (!lines.out.empty()) CHECK_EQ(lines.out[0], "{\"id\":3,\"status\":\"ok\",\"body\":{\"built\":true}}");
 }
 
+// A deferred action's refusal can name a path of its own: a node that
+// forwards a write to a peer reports the peer's refusal at the peer's path
+// in the error body, not at the forwarding action's own path (docs/DESIGN.md
+// section 4.2, the card udp-send-error-path-field).
+TEST(deferred_fail_with_path) {
+    Api api;
+    tesser::Pending pending;
+    api.action("later", [&](tesser::Call& call) { pending = call.defer(); });
+    cases::Lines lines;
+    tesser::LineTransport t(api, [&](const char* d, size_t n) { lines.add(d, n); });
+
+    // The client asks /later; the action defers and stays open.
+    const char* req = "{\"id\":1,\"op\":\"set\",\"path\":\"/later\"}\n";
+    t.feed(req, strlen(req));
+    CHECK_EQ(lines.out.size(), 0u);
+
+    // The peer refuses the forwarded write at /lamp: "expected object". The
+    // refusal's own path goes in the error body, not the action's.
+    pending.fail(Status::InvalidValue, "/lamp", "expected object");
+    CHECK_EQ(lines.out.size(), 1u);
+    if (!lines.out.empty())
+        CHECK_EQ(lines.out[0],
+                 "{\"id\":1,\"status\":\"invalid_value\",\"body\":{\"error\":\"invalid_value\","
+                 "\"path\":\"/lamp\",\"message\":\"expected object\"}}");
+
+    // Without the path, the error still names the action's own path.
+    Api api2;
+    tesser::Pending pending2;
+    api2.action("later", [&](tesser::Call& call) { pending2 = call.defer(); });
+    cases::Lines lines2;
+    tesser::LineTransport t2(api2, [&](const char* d, size_t n) { lines2.add(d, n); });
+    const char* req2 = "{\"id\":2,\"op\":\"set\",\"path\":\"/later\"}\n";
+    t2.feed(req2, strlen(req2));
+    pending2.fail(Status::Busy, "motor busy");
+    CHECK_EQ(lines2.out.size(), 1u);
+    if (!lines2.out.empty())
+        CHECK_EQ(lines2.out[0],
+                 "{\"id\":2,\"status\":\"busy\",\"body\":{\"error\":\"busy\",\"path\":\"/later\","
+                 "\"message\":\"motor busy\"}}");
+}
+
 }  // namespace action_cases
