@@ -26,6 +26,7 @@ set(TESSER_CORE_SRCS
     src/tesser/storage.cpp
     src/tesser/remote.cpp
     src/tesser/remote_relay.cpp
+    src/tesser/remote_loopback.cpp
     src/tesser/remote_hooks.cpp
     src/tesser/remote_routes.cpp
     src/tesser/remote_stream.cpp

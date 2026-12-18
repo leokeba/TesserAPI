@@ -261,6 +261,15 @@ public:
     // by the request handler, under the API lock.
     virtual void forward(Api& api, const Request& request, std::string_view rest, std::string_view base,
                          Reply& reply);
+    // A read of the gateway itself through this peer (docs/DESIGN.md
+    // section 14.1): when `rest` names one of the peer's peers whose stub
+    // shows this node's device id, serves it from the local tree (asking the
+    // peer for the stub first when the id isn't known, the reply parked).
+    // True when handled here; false: forward() or subscribe() as before. Get
+    // and Subscribe, after the access check, under the API lock. Virtual like
+    // forward().
+    virtual bool loopback(Api& api, const Request& request, std::string_view rest, std::string_view base,
+                          Reply& reply);
     // Relays `request`'s `rest` to the peer with the reply `call` holds --
     // already detached, its pending slot taken. forward() calls it with a
     // reply it just detached; the loopback ask (docs/DESIGN.md section
