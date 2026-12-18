@@ -113,6 +113,16 @@ jobs:
           target: ${{ matrix.target }}
           path: examples/idf/http_api
           command: bash ../../../test/tools/check_no_remote_links.sh build
+      # The image must not grow over its committed budget: 0618562..3ee3199
+      # put 23.5 KB into every app unnoticed. Growth is a decision -- raise
+      # the budget in a commit that gives the reason.
+      - name: Check the HTTP example's size budget
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: ${{ matrix.idf }}
+          target: ${{ matrix.target }}
+          path: examples/idf/http_api
+          command: bash ../../../test/tools/check_size_budget.sh build size-budget.json ${{ matrix.idf }} ${{ matrix.target }}
 
   arduino:
     runs-on: ubuntu-latest
