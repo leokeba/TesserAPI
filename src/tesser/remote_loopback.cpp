@@ -49,7 +49,7 @@ struct ParkedRead {
     Query query;  // shallow: its views are replaced from the owned strings
 
     // The parked request again, at `path`, its views over the owned strings.
-    Request request(std::string_view path) const {
+    __attribute__((noinline)) Request request(std::string_view path) const {
         Request r;
         r.op = op;
         r.path = path;
