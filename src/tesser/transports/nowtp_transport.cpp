@@ -67,10 +67,12 @@ struct HasSendBuffer<T, decltype(void(std::declval<T&>().sendBuffer(
 // reallocates.
 constexpr size_t kSendSlack = 32;
 
-// How long the worker sleeps at most between wake-ups: DatagramEndpoint's
-// next deadline (nextTick()), capped for what has no deadline to tell (a
-// changed tree's advertisement, a route order set for the Api), which is
-// then seen within the cap. As UdpLink::kMaxDelayMs caps the UDP worker's.
+// How long the worker sleeps at most between wake-ups, and what
+// pollDelayMs() answers at most for an application without one:
+// DatagramEndpoint's next deadline (nextTick()), capped for what has no
+// deadline to tell (a changed tree's advertisement, a route order set for
+// the Api), which is then seen within the cap. As UdpLink::kMaxDelayMs caps
+// the UDP worker's.
 constexpr uint32_t kSleepCapMs = 1000;
 
 // NowTP deadc54 and later know each peer's largest message, from its
@@ -277,6 +279,10 @@ void NowTpTransport::end() {
     // Only our worker's hook: without a task, the application's stays.
     if (ownHook_) endpoint_.onQueued(nullptr);
     ownHook_ = false;
+}
+
+uint32_t NowTpTransport::pollDelayMs() {
+    return endpoint_.nextDelayMs(kSleepCapMs);
 }
 
 void NowTpTransport::taskEntry(void* arg) {

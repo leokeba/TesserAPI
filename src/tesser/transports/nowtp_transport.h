@@ -50,13 +50,20 @@ public:
     NowTpTransport& operator=(const NowTpTransport&) = delete;
 
     // Listens on the port. With runTask, a worker task handles requests and
-    // client callbacks; otherwise call poll() from loop(), or from a task
-    // that endpoint().onQueued() wakes (begin() and end() leave that hook
-    // alone then). Requests never run
+    // client callbacks; otherwise call poll() from loop() when pollDelayMs()
+    // says, or from a task that endpoint().onQueued() wakes (begin() and
+    // end() leave that hook alone then). Requests never run
     // inside NowTP's own callbacks (which hold NowTP's lock).
     bool begin(bool runTask = true, uint32_t stackSize = 6144, UBaseType_t priority = 4);
     void end();
     void poll() { endpoint_.process(); }
+    // Without a worker (begin(false)): how long poll() can wait, in ms, from
+    // the task that calls it. Until the endpoint's next deadline — a call's
+    // timeout, a remote node's probe — a second at most, the same cap the
+    // worker's sleep takes; onQueued() fires for what arrives sooner (begin()
+    // leaves the hook to the application then). As UdpTransport's, which adds
+    // the socket's own 20 ms on top.
+    uint32_t pollDelayMs();
 
     // Client calls to another node. `done` runs in the worker task (or poll()).
     bool get(const nowtp::Mac& to, std::string_view path, DatagramEndpoint::ResponseHandler done,
