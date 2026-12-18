@@ -2,6 +2,7 @@
 // transport, tested without radios.
 #pragma once
 
+#include <atomic>
 #include <deque>
 #include <mutex>
 #include <string>
@@ -30,7 +31,10 @@ struct Net {
     std::deque<Frame> frames;
     std::mutex mutex;  // the link: sender() and run() may run on different threads
     std::vector<std::pair<PeerAddress, DatagramEndpoint*>> nodes;
-    uint32_t clock = 1000;
+    // The link's clock: a case's worker thread may advance it while the
+    // endpoint reads it (its clock function), as on target the worker task
+    // and the application task race there.
+    std::atomic<uint32_t> clock{1000};
     bool dropAll = false;
 
     // A link down between two endpoints: its frames are lost, as with
@@ -65,7 +69,7 @@ struct Net {
         };
     }
     DatagramEndpoint::ClockFn clockFn() {
-        return [this] { return clock; };
+        return [this] { return clock.load(); };
     }
     // Delivers and processes until quiet. The link's lock is only held while
     // popping, so a reply sent from within a delivery can re-enter sender().
