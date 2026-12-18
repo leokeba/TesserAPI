@@ -46,6 +46,10 @@ struct Subscription {
     Subscriber* subscriber = nullptr;
     Node* node = nullptr;  // the subscribed node: never removed while subscribed
     std::string path;      // normalized, "" for the root
+    // The path reported to the client when it differs from path: a loopback
+    // subscription served from this node's tree through a peer (docs/DESIGN.md
+    // section 14.1). Empty: path.
+    std::string wirePath;
     std::string keys;
     std::string exclude;
     int depth = Query::kUnlimited;
@@ -79,6 +83,7 @@ class RemoteNode;
 class TransferHolder;
 class Api;
 namespace detail {
+class Forwarded;
 void handleNested(Api& api, const Request& request, Reply& reply);
 }
 
@@ -297,6 +302,20 @@ public:
     // Removes every subscription of a client. Transports call it when a
     // connection closes and before destroying a Subscriber.
     void dropSubscriber(Subscriber* subscriber);
+    // A deferred read parked while it waits on a peer (docs/DESIGN.md section
+    // 14.1): the client's Subscriber must stay alive until the ask's answer
+    // takes the ticket, and dropSubscriber() cancels the parked call if it
+    // goes first. Under the API lock: parkSubscriber(), takeParkedSubscriber().
+    // hasParkedSubscriber(): any task (transports' idle subscriber cleanup).
+    struct ParkedSubscriber {
+        Subscriber* subscriber = nullptr;
+        std::weak_ptr<detail::Forwarded> call;
+        bool cancelled = false;
+    };
+    std::shared_ptr<ParkedSubscriber> parkSubscriber(Subscriber* subscriber,
+                                                     const std::shared_ptr<detail::Forwarded>& call);
+    bool takeParkedSubscriber(const std::shared_ptr<ParkedSubscriber>& ticket);
+    bool hasParkedSubscriber(const Subscriber* subscriber) const;
     size_t subscriptionCount() const;
     // Whether a subscription is on `node`, or forwarded below it (a remote
     // node). Under the API lock.
@@ -428,6 +447,7 @@ private:
     mutable Mutex mutex_{kRankApi, "api"};
     std::atomic<int> pending_{0};
     std::vector<Subscription> subs_;
+    std::vector<std::shared_ptr<ParkedSubscriber>> parked_;  // under mutex_
     struct Transfer {
         std::string path;
         TransferHolder* holder;

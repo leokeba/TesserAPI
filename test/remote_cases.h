@@ -1327,6 +1327,225 @@ TEST(remote_self_loopback_unauthorized_is_refused) {
     CHECK_EQ(r.gateway.pending(), 0);
 }
 
+TEST(remote_self_loopback_offline_answers_peer_offline) {
+    // The loopback hook doesn't change an offline peer's answer: a read
+    // fails at once with peer_offline instead of being served from the local
+    // tree (cached id) or parked for a timeout (unknown id), and sends
+    // nothing on the wire.
+    Rig r;
+    tesser::Api peerApi;
+    tesser::DatagramEndpoint peerEnd(&peerApi, tesser::TransportKind::NowTP, r.net.sender(addr(3)), r.net.clockFn());
+    r.net.nodes.push_back({addr(3), &peerEnd});
+    int led = 3;
+    r.gateway.value("led", led);
+    r.gateway.setDeviceId(addr(1).bytes);
+    r.gatewayEnd.mountPeers(r.gateway.object("peers"));
+    r.gatewayEnd.peerSeen(addr(3), "peerx", 0x1234);
+    peerEnd.mountPeers(peerApi.object("peers"));
+    peerEnd.peerSeen(addr(1), "gw", 0x5678);
+    r.net.run();
+    r.gatewayEnd.process();
+    peerEnd.process();
+    r.net.run();
+    tesser::RemoteNode* peerNode = tesser::RemoteNode::byDevice(r.gateway.object("peers"), addr(3));
+    CHECK(peerNode);
+    if (!peerNode) return;
+    std::string env = "{\"id\":1,\"op\":\"get\",\"path\":\"/peers/peerx/peers/gw/led\"}\n";
+    peerNode->setOnline(false);
+    r.lines.out.clear();
+    r.line.feed(env.data(), env.size());
+    CHECK_EQ(r.net.frames.size(), 0u);  // no ask either
+    r.net.run();
+    CHECK_EQ(r.lines.out.size(), 1u);
+    if (!r.lines.out.empty()) {
+        CHECK(r.lines.out[0].find("\"status\":\"timeout\"") != std::string::npos);
+        CHECK(r.lines.out[0].find("\"reason\":\"peer_offline\"") != std::string::npos);
+    }
+    CHECK_EQ(r.gateway.pending(), 0);
+
+    // Online again: the first read asks, learns the id and serves locally.
+    peerNode->setOnline(true);
+    r.lines.out.clear();
+    r.line.feed(env.data(), env.size());
+    r.net.run();
+    CHECK_EQ(r.lines.out.size(), 1u);
+    if (!r.lines.out.empty()) {
+        CHECK(r.lines.out[0].find("\"status\":\"ok\"") != std::string::npos);
+        CHECK(r.lines.out[0].find("\"body\":3") != std::string::npos);
+    }
+    // Cached id, peer offline: still peer_offline, not the local value.
+    peerNode->setOnline(false);
+    r.lines.out.clear();
+    r.line.feed(env.data(), env.size());
+    CHECK_EQ(r.net.frames.size(), 0u);
+    r.net.run();
+    CHECK_EQ(r.lines.out.size(), 1u);
+    if (!r.lines.out.empty()) {
+        CHECK(r.lines.out[0].find("\"status\":\"timeout\"") != std::string::npos);
+        CHECK(r.lines.out[0].find("\"reason\":\"peer_offline\"") != std::string::npos);
+    }
+    CHECK_EQ(r.gateway.pending(), 0);
+}
+
+TEST(remote_self_loopback_set_is_not_served_locally) {
+    // Loopback is for reads only. A set to the gateway's own name relays as
+    // before (serving it locally through handleNested would skip Api's
+    // unsaved/writers hooks); the relay reaches the gateway again and applies.
+    Rig r;
+    tesser::Api peerApi;
+    tesser::DatagramEndpoint peerEnd(&peerApi, tesser::TransportKind::NowTP, r.net.sender(addr(3)), r.net.clockFn());
+    r.net.nodes.push_back({addr(3), &peerEnd});
+    int led = 3;
+    r.gateway.value("led", led);
+    r.gateway.setDeviceId(addr(1).bytes);
+    r.gatewayEnd.mountPeers(r.gateway.object("peers"));
+    r.gatewayEnd.peerSeen(addr(3), "peerx", 0x1234);
+    peerEnd.mountPeers(peerApi.object("peers"));
+    peerEnd.peerSeen(addr(1), "gw", 0x5678);
+    r.net.run();
+    r.gatewayEnd.process();
+    peerEnd.process();
+    r.net.run();
+    // Cache the gateway's id with a read.
+    std::string env = "{\"id\":1,\"op\":\"get\",\"path\":\"/peers/peerx/peers/gw/led\"}\n";
+    r.lines.out.clear();
+    r.line.feed(env.data(), env.size());
+    r.net.run();
+    CHECK_EQ(r.lines.out.size(), 1u);
+    // A set with the id cached relays to the peer (a frame carries it).
+    r.lines.out.clear();
+    std::string setenv = "{\"id\":2,\"op\":\"set\",\"path\":\"/peers/peerx/peers/gw/led\",\"body\":9}\n";
+    r.line.feed(setenv.data(), setenv.size());
+    bool relayed = false;
+    for (const datagram_cases::Net::Frame& f : r.net.frames)
+        if (f.text.find("\"op\":\"set\"") != std::string::npos && f.text.find("gw/led") != std::string::npos) relayed = true;
+    CHECK(relayed);
+    r.net.run();
+    CHECK_EQ(r.lines.out.size(), 1u);
+    if (!r.lines.out.empty()) {
+        CHECK(r.lines.out[0].find("\"status\":\"ok\"") != std::string::npos);
+        CHECK(r.lines.out[0].find("\"body\":9") != std::string::npos);
+    }
+    CHECK_EQ(cases::get(r.gateway, "/led").body, "9");
+}
+
+TEST(remote_self_loopback_sub_through_datagram_peer) {
+    // A subscription coming in over a datagram link (the peer's id is all
+    // the gateway sees of it): the parked ask keeps the peer's Subscriber
+    // alive past EndpointServer's idle cleanup, the local subscription takes
+    // the client's snapshot reply, and later changes reach it over the link.
+    Rig r;
+    tesser::Api peerApi;
+    tesser::DatagramEndpoint peerEnd(&peerApi, tesser::TransportKind::NowTP, r.net.sender(addr(3)), r.net.clockFn());
+    r.net.nodes.push_back({addr(3), &peerEnd});
+    tesser::Api clientApi;
+    tesser::DatagramEndpoint clientEnd(&clientApi, tesser::TransportKind::NowTP, r.net.sender(addr(4)), r.net.clockFn());
+    r.net.nodes.push_back({addr(4), &clientEnd});
+    clientApi.remote("gw", clientEnd, addr(1));
+    int led = 3;
+    r.gateway.value("led", led);
+    r.gateway.setDeviceId(addr(1).bytes);
+    r.gatewayEnd.mountPeers(r.gateway.object("peers"));
+    r.gatewayEnd.peerSeen(addr(3), "peerx", 0x1234);
+    peerEnd.mountPeers(peerApi.object("peers"));
+    peerEnd.peerSeen(addr(1), "gw", 0x5678);
+    r.net.run();
+    r.gatewayEnd.process();
+    peerEnd.process();
+    r.net.run();
+
+    subscription_cases::FakeSubscriber clientSub;
+    tesser::Request req;
+    req.op = tesser::Op::Subscribe;
+    req.path = "/gw/peers/peerx/peers/gw/led";
+    req.subscriber = &clientSub;
+    req.client.access = tesser::Access::Admin;
+    req.client.authenticated = true;
+    WaitReply reply;
+    std::shared_ptr<std::string> out = reply.out;
+    clientApi.handle(req, reply);
+    r.net.run();
+    CHECK_EQ(*out, "3");
+    CHECK_EQ(r.gateway.subscriptionCount(), 1u);
+    CHECK_EQ(peerApi.subscriptionCount(), 0u);
+    CHECK_EQ(clientApi.subscriptionCount(), 1u);
+
+    cases::set(r.gateway, "/led", "4");
+    r.gateway.poll(1000);
+    r.net.run();
+    CHECK_EQ(clientSub.messages.size(), 1u);
+    if (!clientSub.messages.empty())
+        CHECK_EQ(clientSub.last(), "{\"op\":\"change\",\"path\":\"/gw/peers/peerx/peers/gw/led\",\"body\":4}");
+}
+
+TEST(remote_self_loopback_parked_sub_cancelled_when_client_drops) {
+    // A subscribe parked on the ask is cancelled by dropSubscriber (the line
+    // reset here): no pending slot is left, and the late ask answer doesn't
+    // open a subscription for the gone client.
+    Rig r;
+    tesser::Api peerApi;
+    tesser::DatagramEndpoint peerEnd(&peerApi, tesser::TransportKind::NowTP, r.net.sender(addr(3)), r.net.clockFn());
+    r.net.nodes.push_back({addr(3), &peerEnd});
+    int led = 3;
+    r.gateway.value("led", led);
+    r.gateway.setDeviceId(addr(1).bytes);
+    r.gatewayEnd.mountPeers(r.gateway.object("peers"));
+    r.gatewayEnd.peerSeen(addr(3), "peerx", 0x1234);
+    peerEnd.mountPeers(peerApi.object("peers"));
+    peerEnd.peerSeen(addr(1), "gw", 0x5678);
+    r.net.run();
+    r.gatewayEnd.process();
+    peerEnd.process();
+    r.net.run();
+
+    r.lines.out.clear();
+    std::string env = "{\"id\":2,\"op\":\"sub\",\"path\":\"/peers/peerx/peers/gw/led\"}\n";
+    r.line.feed(env.data(), env.size());
+    CHECK_EQ(r.gateway.pending(), 1);
+    r.line.reset();
+    CHECK_EQ(r.gateway.pending(), 0);
+    r.net.run();
+    CHECK_EQ(r.gateway.pending(), 0);
+    CHECK_EQ(r.gateway.subscriptionCount(), 0u);
+    CHECK_EQ(peerApi.subscriptionCount(), 0u);
+}
+
+TEST(remote_self_loopback_other_device_sub_watches_upstream) {
+    // Subscribing another device mounted under the gateway's name serves the
+    // snapshot and keeps watching upstream: later changes reach the client.
+    Rig r;
+    tesser::Api peerApi;
+    tesser::DatagramEndpoint peerEnd(&peerApi, tesser::TransportKind::NowTP, r.net.sender(addr(3)), r.net.clockFn());
+    r.net.nodes.push_back({addr(3), &peerEnd});
+    tesser::Api otherApi;
+    int otherLed = 7;
+    otherApi.value("led", otherLed);
+    tesser::DatagramEndpoint otherEnd(&otherApi, tesser::TransportKind::NowTP, r.net.sender(addr(4)), r.net.clockFn());
+    r.net.nodes.push_back({addr(4), &otherEnd});
+    int led = 3;
+    r.gateway.value("led", led);
+    r.gateway.setDeviceId(addr(1).bytes);
+    r.gatewayEnd.mountPeers(r.gateway.object("peers"));
+    r.gatewayEnd.peerSeen(addr(3), "peerx", 0x1234);
+    peerEnd.mountPeers(peerApi.object("peers"));
+    peerEnd.peerSeen(addr(4), "gw", 0x9999);
+    peerEnd.peerSeen(addr(1), "gw", 0x5678);
+    r.net.run();
+    r.gatewayEnd.process();
+    peerEnd.process();
+    r.net.run();
+
+    subscription_cases::FakeSubscriber client;
+    CHECK_EQ(subscribeWaiting(r, &client, "/peers/peerx/peers/gw/led"), "7");
+    CHECK_EQ(r.gateway.subscriptionCount(), 1u);
+    cases::set(otherApi, "/led", "8");
+    otherApi.poll(1000);
+    r.net.run();
+    CHECK_EQ(client.messages.size(), 1u);
+    if (!client.messages.empty())
+        CHECK_EQ(client.last(), "{\"op\":\"change\",\"path\":\"/peers/peerx/peers/gw/led\",\"body\":8}");
+}
+
 TEST(remote_renewals_are_deadlines) {
     Rig r;
     constexpr uint32_t none = 1000000;

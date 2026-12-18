@@ -56,7 +56,44 @@ struct ParkedRead {
     Op op = Op::Get;
     Client client;
     Subscriber* subscriber = nullptr;
+    std::shared_ptr<Api::ParkedSubscriber> parked;  // Subscribe: keeps subscriber alive until the answer
     Query query;  // shallow: its views are replaced from the owned strings
+};
+
+// The reply a parked Subscribe hands to RemoteNode::subscribe() once the ask
+// says the node is another device (or the ask failed): answers go to the
+// parked call's reply, and its release() finishes the parked call (the reply
+// and the ask's pending slot). UpstreamCache detaches it when the snapshot
+// has to wait for the upstream subscription.
+class TransferReply : public Reply {
+public:
+    TransferReply(std::shared_ptr<detail::Forwarded> call, Reply* inner)
+        : call_(std::move(call)), inner_(inner) {}
+    Sink& begin(Status s) override { return inner_->begin(s); }
+    void end() override { inner_->end(); }
+    bool endOwned(OwnedBody& body) override { return inner_->endOwned(body); }
+    bool rollback() override { return inner_->rollback(); }
+    Reply* detach() override {
+        if (detached_) return nullptr;
+        detached_ = true;
+        return new TransferReply(call_, inner_, true);
+    }
+    void release() override {
+        call_->finish();
+        delete this;
+    }
+    bool outOfMemory() const override { return inner_->outOfMemory(); }
+    size_t limit() const override { return inner_->limit(); }
+    bool wantsDrain() const override { return inner_->wantsDrain(); }
+    void drain() override { inner_->drain(); }
+    bool detached() const { return detached_; }
+
+private:
+    TransferReply(std::shared_ptr<detail::Forwarded> call, Reply* inner, bool detached)
+        : call_(std::move(call)), inner_(inner), detached_(detached) {}
+    std::shared_ptr<detail::Forwarded> call_;
+    Reply* inner_;
+    bool detached_ = false;
 };
 
 // The query the parked read carries, with its views over the owned strings.
@@ -99,27 +136,50 @@ bool askLoopbackId(Api& api, RemoteNode& remote, const Request& req, std::string
     p.client = req.client;
     p.subscriber = req.subscriber;
     p.query = req.query;
+    if (p.op == Op::Subscribe && p.subscriber) p.parked = api.parkSubscriber(p.subscriber, p.call);
     auto done = [&api, &remote, p](Status s, JsonVariantConst answer) {
+        MutexGuard guard(api.mutex());
+        if (p.parked && !api.takeParkedSubscriber(p.parked)) return;  // the client went meanwhile
+        bool isSelf = false;
         if (s == Status::Ok) {
             std::string id;
             JsonVariantConst child = answer["children"][p.name->c_str()];
             if (!child.isNull() && child["id"].is<const char*>()) id = child["id"].as<std::string>();
             remote.learnedDeviceId(*p.name, id);
-            if (id == *p.self) {
-                // The node is this one: serve the read from the local tree.
-                Reply* to = p.call->take();
-                if (!to) return;  // dropped: the last copy to go answered it
-                Request local;
-                local.op = p.op;
-                local.path = *p.below;
-                local.query = parkedQuery(p);
-                local.body = *p.body;
-                local.client = p.client;
-                local.subscriber = p.subscriber;
-                detail::handleNested(api, local, *to);
-                p.call->finish();
-                return;
-            }
+            isSelf = id == *p.self;
+        }
+        if (isSelf) {
+            // The node is this one: serve the read from the local tree.
+            Reply* to = p.call->take();
+            if (!to) return;  // dropped: the last copy to go answered it
+            Request local;
+            local.op = p.op;
+            local.path = *p.below;
+            if (p.op == Op::Subscribe) local.clientPath = *p.base;
+            local.query = parkedQuery(p);
+            local.body = *p.body;
+            local.client = p.client;
+            local.subscriber = p.subscriber;
+            detail::handleNested(api, local, *to);
+            p.call->finish();
+            return;
+        }
+        if (p.op == Op::Subscribe) {
+            // Another device under the name, or no answer: subscribe the way
+            // remote.subscribe() would, so later changes reach the client too.
+            Reply* to = p.call->take();
+            if (!to) return;
+            Request relay;
+            relay.op = p.op;
+            relay.path = *p.base;
+            relay.query = parkedQuery(p);
+            relay.body = *p.body;
+            relay.client = p.client;
+            relay.subscriber = p.subscriber;
+            TransferReply transfer(p.call, to);
+            remote.subscribe(api, relay, *p.rest, *p.base, transfer);
+            if (!transfer.detached()) p.call->finish();
+            return;
         }
         // Another device under the name, or no answer: relay the read as
         // forward() would. The reply is not taken here: relayWith's handlers
@@ -143,8 +203,10 @@ bool askLoopbackId(Api& api, RemoteNode& remote, const Request& req, std::string
     q.keys = name;
     q.ceiling = req.client.level();
     std::string askPath = remote.remotePathOf("/peers");
-    if (!r.endpoint->request(r.peer, Op::Get, askPath, JsonVariantConst(), done, q, remote.timeoutMs(), &remote))
+    if (!r.endpoint->request(r.peer, Op::Get, askPath, JsonVariantConst(), done, q, remote.timeoutMs(), &remote)) {
+        if (p.parked) api.takeParkedSubscriber(p.parked);
         p.call->fail(Status::Busy, Reason::Unreachable, "couldn't send to the remote node");
+    }
     return true;
 }
 
@@ -159,6 +221,10 @@ bool askLoopbackId(Api& api, RemoteNode& remote, const Request& req, std::string
 // ask's answer; false when it goes on as before.
 bool loopbackByDeviceId(Api& api, RemoteNode& remote, const Request& req, std::string_view rest, std::string_view base,
                         Reply& reply) {
+    // Offline: let forward()/subscribe() answer peer_offline at once, as
+    // they would without the loopback (a cached id would serve the read
+    // locally, and an unknown one would park it for a timeout).
+    if (!remote.online()) return false;
     std::string self = api.deviceIdHex();
     if (self.empty()) return false;  // the node doesn't know its device id
     std::string_view name, below;
@@ -168,6 +234,7 @@ bool loopbackByDeviceId(Api& api, RemoteNode& remote, const Request& req, std::s
         if (id != self) return false;  // another device under this name
         Request local = req;
         local.path = below;
+        if (local.op == Op::Subscribe) local.clientPath = base;
         detail::handleNested(api, local, reply);
         return true;
     }
@@ -196,7 +263,8 @@ void Handler::run() {
     // check above: an unauthorized client is refused before the gateway asks
     // the peer anything, and a read of another device under the name relays
     // only for a client the gateway takes.
-    if (target->type() == NodeType::Remote && !remoteRest_.empty() && req_.op != Op::Unsubscribe &&
+    if (target->type() == NodeType::Remote && !remoteRest_.empty() &&
+        (req_.op == Op::Get || (req_.op == Op::Subscribe && req_.subscriber)) &&
         loopbackByDeviceId(api_, static_cast<RemoteNode&>(*target), req_, remoteRest_, base_, reply_))
         return;
     if (target->type() == NodeType::Remote) {

@@ -285,7 +285,7 @@ void EndpointServer::dropIdleSubscribers(const Subscriber* only) {
             i++;
             continue;
         }
-        if (ep_.api_->queuedRequests(s)) {
+        if (ep_.api_->queuedRequests(s) || ep_.api_->hasParkedSubscriber(s)) {
             idleCheck_ = true;
         } else if (!ep_.api_->subscriptionsOf(s)) {
             delete s;

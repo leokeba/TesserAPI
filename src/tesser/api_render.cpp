@@ -595,6 +595,9 @@ void Handler::subscribe(Node& target) {
     sub.subscriber = req_.subscriber;
     sub.node = &target;
     sub.path.assign(base_.data(), base_.size());
+    if (!req_.clientPath.empty() && req_.clientPath != base_) {
+        sub.wirePath.assign(req_.clientPath.data(), req_.clientPath.size());
+    }
     sub.keys.assign(req_.query.keys.data(), req_.query.keys.size());
     sub.exclude.assign(req_.query.exclude.data(), req_.query.exclude.size());
     sub.depth = req_.query.depth;

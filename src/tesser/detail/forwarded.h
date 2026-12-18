@@ -24,8 +24,14 @@ public:
     // The reply, once: null if it went already. finish() after writing.
     Reply* take() { return answered_.exchange(true) ? nullptr : detached_; }
     void finish() {
+        if (finished_.exchange(true)) return;
         detached_->release();
         api_->pendingDone();
+    }
+    // Releases the reply without writing: the client is gone (dropSubscriber).
+    void cancel() {
+        if (!take()) return;
+        finish();
     }
     void fail(Status s, Reason reason, const char* message) {
         Reply* r = take();
@@ -39,6 +45,7 @@ private:
     Api* api_;
     std::string path_;
     std::atomic<bool> answered_{false};
+    std::atomic<bool> finished_{false};
 };
 
 }  // namespace detail

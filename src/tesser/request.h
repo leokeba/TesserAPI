@@ -189,6 +189,10 @@ struct Request {
     JsonVariantConst body;  // Set: value or patch. Get: optional shape.
     Client client;
     Subscriber* subscriber = nullptr;  // persistent transports; required for Subscribe
+    // Subscribe: the client-facing path when it differs from path (a read
+    // of this node through a peer served locally, docs/DESIGN.md section
+    // 14.1). Empty: path.
+    std::string_view clientPath;
 };
 
 // Receives a response. Implemented by transports. The core calls begin()

@@ -6,6 +6,7 @@
 #include "tesser/api.h"
 #include "tesser/budget.h"
 #include "tesser/call.h"
+#include "tesser/detail/forwarded.h"
 #include "tesser/detail/lazy_patch.h"
 #include "tesser/remote.h"
 
@@ -185,7 +186,9 @@ size_t Api::removeSubscriptions(Subscriber* subscriber, std::string_view path, A
     MutexGuard guard(mutex_);
     std::vector<Subscription> gone;
     for (size_t i = 0; i < subs_.size();) {
-        if (subs_[i].subscriber == subscriber && subs_[i].path == path && subs_[i].ceiling == ceiling) {
+        const Subscription& s = subs_[i];
+        std::string_view clientPath = s.wirePath.empty() ? std::string_view(s.path) : std::string_view(s.wirePath);
+        if (s.subscriber == subscriber && clientPath == path && s.ceiling == ceiling) {
             gone.push_back(std::move(subs_[i]));
             subs_.erase(subs_.begin() + static_cast<std::ptrdiff_t>(i));
         } else {
@@ -268,6 +271,33 @@ void Api::tokensChanged() {
     for (Subscriber* s : lowered) s->levelLowered();
 }
 
+std::shared_ptr<Api::ParkedSubscriber> Api::parkSubscriber(Subscriber* subscriber,
+                                                         const std::shared_ptr<detail::Forwarded>& call) {
+    auto ticket = std::make_shared<ParkedSubscriber>();
+    ticket->subscriber = subscriber;
+    ticket->call = call;
+    parked_.push_back(ticket);
+    return ticket;
+}
+
+bool Api::takeParkedSubscriber(const std::shared_ptr<ParkedSubscriber>& ticket) {
+    if (!ticket || ticket->cancelled) return false;
+    for (size_t i = 0; i < parked_.size(); i++) {
+        if (parked_[i].get() != ticket.get()) continue;
+        parked_.erase(parked_.begin() + static_cast<std::ptrdiff_t>(i));
+        return true;
+    }
+    return false;
+}
+
+bool Api::hasParkedSubscriber(const Subscriber* subscriber) const {
+    MutexGuard guard(mutex_);
+    for (const auto& ticket : parked_) {
+        if (!ticket->cancelled && ticket->subscriber == subscriber) return true;
+    }
+    return false;
+}
+
 void Api::dropSubscriber(Subscriber* subscriber) {
     {
         // Queued requests from this client can't be answered any more. One
@@ -285,6 +315,16 @@ void Api::dropSubscriber(Subscriber* subscriber) {
         }
     }
     MutexGuard guard(mutex_);
+    for (size_t i = 0; i < parked_.size();) {
+        if (parked_[i]->subscriber != subscriber) {
+            i++;
+            continue;
+        }
+        std::shared_ptr<ParkedSubscriber> ticket = parked_[i];
+        parked_.erase(parked_.begin() + static_cast<std::ptrdiff_t>(i));
+        ticket->cancelled = true;
+        if (auto call = ticket->call.lock()) call->cancel();
+    }
     std::vector<Subscription> gone;
     for (size_t i = 0; i < subs_.size();) {
         if (subs_[i].subscriber == subscriber) {
@@ -412,7 +452,8 @@ void Api::flush(Subscription& sub, uint32_t nowMs) {
         m.key("op");
         m.string("change");
         m.key("path");
-        m.string(sub.path.empty() ? std::string_view("/") : std::string_view(sub.path));
+        std::string_view wire = sub.wirePath.empty() ? std::string_view(sub.path) : std::string_view(sub.wirePath);
+        m.string(wire.empty() ? std::string_view("/") : wire);
         m.key("body");
         if (head.lowMemory) {
             putOff();
@@ -476,29 +517,32 @@ void Api::emitEvent(std::string_view path, const std::function<void(JsonWriter&)
     // burst. The subscribers it was for are marked missed.
     bool room = heapAbove(0);
 
-    std::string base;
-    StringSink sink(base, 0, true);  // guarded: refused on a short heap
-    JsonWriter w(sink);
-    bool built = false;
-    if (room) {
+    auto render = [&](JsonWriter& w, std::string_view wire) {
         w.beginObject();
         w.key("op");
         w.string("event");
         w.key("path");
-        w.string(path);
+        w.string(wire.empty() ? std::string_view("/") : wire);
         w.key("body");
         if (write) {
             write(w);
         } else {
             w.null();
         }
+    };
+    std::string base;
+    StringSink sink(base, 0, true);  // guarded: refused on a short heap
+    JsonWriter w(sink);
+    bool built = false;
+    if (room) {
+        render(w, path);
         built = w.ok();
     }
 
     Access need = readNeed(*this, path);
 
-    // One message per variant (level, overflow), shared by every subscriber
-    // it goes to, with its bytes counted while any of them holds it.
+    // One message per variant (level, overflow, path), shared by every
+    // subscriber it goes to, with its bytes counted while any of them holds it.
     struct Held {
         std::string text;
         Reservation bytes;
@@ -506,27 +550,41 @@ void Api::emitEvent(std::string_view path, const std::function<void(JsonWriter&)
     struct Variant {
         Access ceiling;
         bool overflow;
+        std::string wire;
         std::shared_ptr<const std::string> message;
     };
     std::vector<Variant> variants;
-    auto messageFor = [&](Access ceiling, bool overflow) -> std::shared_ptr<const std::string> {
+    auto messageFor = [&](Access ceiling, bool overflow,
+                          std::string_view wire) -> std::shared_ptr<const std::string> {
         for (const Variant& v : variants) {
-            if (v.ceiling == ceiling && v.overflow == overflow) return v.message;
+            if (v.ceiling == ceiling && v.overflow == overflow && v.wire == wire) return v.message;
         }
-        if (!built) return nullptr;
+        if (!room) return nullptr;
         auto held = std::make_shared<Held>();
-        if (!growFor(held->text, base.size() + 48)) return nullptr;
-        held->text = base;
+        if (wire == path) {
+            if (!built || !growFor(held->text, base.size() + 48)) return nullptr;
+            held->text = base;
+        } else {
+            StringSink alt(held->text, 0, true);
+            JsonWriter aw(alt);
+            render(aw, wire);
+            if (!aw.ok() || !growFor(held->text, held->text.size() + 48)) return nullptr;
+        }
         closeEnvelope(held->text, overflow, ceiling);
         held->bytes = memoryBudget().reserve(held->text.capacity(), 0, false, false);
         std::shared_ptr<const std::string> m(held, &held->text);
-        variants.push_back(Variant{ceiling, overflow, m});
+        variants.push_back(Variant{ceiling, overflow, std::string(wire), m});
         return m;
     };
 
     // Once per client and level: a gateway holding subscriptions at two
     // levels gets the event for each.
-    std::vector<std::pair<Subscriber*, Access>> notified;
+    struct Notified {
+        Subscriber* subscriber;
+        Access ceiling;
+        std::string wire;
+    };
+    std::vector<Notified> notified;
     for (const Subscription& sub : subs_) {
         if (!sub.events || sub.waiting || sub.access < need) continue;
         if (accept && !accept(sub)) continue;
@@ -536,7 +594,8 @@ void Api::emitEvent(std::string_view path, const std::function<void(JsonWriter&)
         std::string_view ev(path);
         std::string_view sp(sub.path);
         if (ev.size() < sp.size() || ev.compare(0, sp.size(), sp) != 0) continue;
-        std::string_view rest = ev.substr(sp.size());
+        std::string_view after = ev.substr(sp.size());
+        std::string_view rest = after;
         if (!rest.empty() && rest.front() != '/') continue;
         if (!rest.empty()) {
             rest.remove_prefix(1);
@@ -551,13 +610,22 @@ void Api::emitEvent(std::string_view path, const std::function<void(JsonWriter&)
             sub.subscriber->missed = true;
             continue;
         }
+        std::string wireBuf;
+        std::string_view wire = ev;
+        if (!sub.wirePath.empty()) {
+            wireBuf = sub.wirePath;
+            wireBuf.append(after.data(), after.size());
+            wire = wireBuf;
+        }
         bool seen = false;
-        for (const auto& n : notified) seen = seen || (n.first == sub.subscriber && n.second == sub.ceiling);
+        for (const auto& n : notified) {
+            seen = seen || (n.subscriber == sub.subscriber && n.ceiling == sub.ceiling && n.wire == wire);
+        }
         if (seen) continue;
-        notified.emplace_back(sub.subscriber, sub.ceiling);
+        notified.push_back(Notified{sub.subscriber, sub.ceiling, std::string(wire)});
 
         bool overflow = sub.subscriber->missed.exchange(false);
-        std::shared_ptr<const std::string> msg = messageFor(sub.ceiling, overflow);
+        std::shared_ptr<const std::string> msg = messageFor(sub.ceiling, overflow, wire);
         if (!msg || !sub.subscriber->notifyShared(msg, Delivery::Reliable)) sub.subscriber->missed = true;
     }
 }
