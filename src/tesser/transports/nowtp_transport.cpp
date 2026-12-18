@@ -285,15 +285,12 @@ void NowTpTransport::taskEntry(void* arg) {
         // Sleep until the endpoint's next deadline — a call's timeout, a
         // remote node's probe or renewal, a streamed set waiting for a
         // retry, an advertisement — or until a message or a wake() ends the
-        // sleep through the onQueued() hook begin() installed. Capped, as
-        // the UDP worker's is (UdpLink::kMaxDelayMs): what has no deadline
-        // to tell is seen within the cap. Rounded up, and a tick at least,
-        // as UdpTransport::workEntry()'s: early, it would find nothing due
-        // and look again.
-        Deadline d(self->endpoint_.now());
-        self->endpoint_.nextTick(d);
-        uint32_t ms = d.delay(kSleepCapMs);
-        if (ms > kSleepCapMs) ms = kSleepCapMs;
+        // sleep through the onQueued() hook begin() installed. Capped at
+        // kSleepCapMs, as the UDP worker's is (UdpLink::kMaxDelayMs): what
+        // has no deadline to tell is seen within the cap. Rounded up, and a
+        // tick at least, as UdpTransport::workEntry()'s: early, it would
+        // find nothing due and look again.
+        uint32_t ms = self->endpoint_.nextDelayMs(kSleepCapMs);
         TickType_t ticks = static_cast<TickType_t>((uint64_t(ms) * configTICK_RATE_HZ + 999) / 1000);
         ulTaskNotifyTake(pdTRUE, ticks ? ticks : 1);
         self->endpoint_.process();
