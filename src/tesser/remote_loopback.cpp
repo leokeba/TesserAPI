@@ -75,7 +75,6 @@ public:
         : call_(std::move(call)), inner_(inner) {}
     Sink& begin(Status s) override { return inner_->begin(s); }
     void end() override { inner_->end(); }
-    bool endOwned(OwnedBody& body) override { return inner_->endOwned(body); }
     bool rollback() override { return inner_->rollback(); }
     Reply* detach() override {
         if (detached_) return nullptr;
@@ -87,9 +86,6 @@ public:
         delete this;
     }
     bool outOfMemory() const override { return inner_->outOfMemory(); }
-    size_t limit() const override { return inner_->limit(); }
-    bool wantsDrain() const override { return inner_->wantsDrain(); }
-    void drain() override { inner_->drain(); }
     bool detached() const { return detached_; }
 
 private:
