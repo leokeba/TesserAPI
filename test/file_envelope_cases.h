@@ -422,6 +422,57 @@ TEST(file_envelope_idle_takeover) {
              "{\"status\":\"ok\",\"body\":{\"bytes\":4}}");
 }
 
+TEST(file_envelope_resume) {
+    Fixture f;
+    Line line(f.api);
+    // Opened with a name, and 4 bytes received.
+    CHECK(line.send("{\"op\":\"upload\",\"path\":\"/sys/firmware\",\"size\":8,\"filename\":\"fw.bin\",\"data\":\"YWJjZA==\"}")
+              .find("\"received\":4") != std::string::npos);
+    // Opened again by the same session, same size and name: it goes on from
+    // 4. The opening's data is a chunk at 0: its first 4 bytes are already
+    // held, so nothing is written.
+    CHECK_EQ(line.send("{\"op\":\"upload\",\"path\":\"/sys/firmware\",\"size\":8,\"filename\":\"fw.bin\","
+                       "\"data\":\"YWJjZA==\"}"),
+             "{\"status\":\"ok\",\"body\":{\"received\":4,\"chunk\":2880}}");
+    CHECK_EQ(f.ram.aborted, 0);
+    // A name left out on a reopen doesn't match "fw.bin": it starts again.
+    CHECK(line.send("{\"op\":\"upload\",\"path\":\"/sys/firmware\",\"size\":8}").find("\"received\":0") !=
+          std::string::npos);
+    CHECK_EQ(f.ram.aborted, 1);
+    // The upload goes on from where it was: 4 bytes sent again, then the rest.
+    CHECK(line.send("{\"op\":\"upload\",\"path\":\"/sys/firmware\",\"offset\":0,\"data\":\"YWJjZA==\"}")
+              .find("\"received\":4") != std::string::npos);
+    CHECK(line.send("{\"op\":\"upload\",\"path\":\"/sys/firmware\",\"offset\":4,\"data\":\"ZWZnaA==\"}")
+              .find("\"bytes\":8") != std::string::npos);
+    CHECK_EQ(f.ram.data, "abcdefgh");
+    CHECK_EQ(f.ram.finished, 1);
+    // A reopen with the whole upload's data, after 4 bytes arrived, writes
+    // the rest and ends it with the upload's reply.
+    CHECK(line.send("{\"op\":\"upload\",\"path\":\"/sys/firmware\",\"size\":8,\"data\":\"YWJjZA==\"}")
+              .find("\"received\":4") != std::string::npos);
+    CHECK_EQ(line.send("{\"op\":\"upload\",\"path\":\"/sys/firmware\",\"size\":8,\"data\":\"YWJjZGVmZ2g=\"}"),
+             "{\"status\":\"ok\",\"body\":{\"bytes\":8}}");
+    CHECK_EQ(f.ram.finished, 2);
+
+    // Another size, or another name, starts again.
+    CHECK(line.send("{\"op\":\"upload\",\"path\":\"/sys/firmware\",\"size\":8,\"filename\":\"a.bin\",\"data\":\"YWJjZA==\"}")
+              .find("\"received\":4") != std::string::npos);
+    CHECK(line.send("{\"op\":\"upload\",\"path\":\"/sys/firmware\",\"size\":8,\"filename\":\"b.bin\"}")
+              .find("\"received\":0") != std::string::npos);
+    CHECK(line.send("{\"op\":\"upload\",\"path\":\"/sys/firmware\",\"size\":9,\"filename\":\"b.bin\"}")
+              .find("\"received\":0") != std::string::npos);
+    CHECK_EQ(f.ram.aborted, 3);
+
+    // A session that didn't open the upload is refused, as before: busy
+    // while the upload is active (transferIdleMs is 30 s in the fixture).
+    Line other(f.api);
+    CHECK(other.send("{\"op\":\"upload\",\"path\":\"/sys/firmware\",\"size\":9,\"filename\":\"b.bin\"}")
+              .find("\"busy\"") != std::string::npos);
+    // An opening at an offset isn't a reopen: it is refused, as before.
+    CHECK(line.send("{\"op\":\"upload\",\"path\":\"/sys/firmware\",\"offset\":4,\"size\":9,\"filename\":\"b.bin\"}")
+              .find("offset 0") != std::string::npos);
+}
+
 TEST(file_envelope_transferring) {
     // transferring(): a transfer under way, not one abandoned.
     Fixture f;

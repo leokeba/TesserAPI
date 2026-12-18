@@ -643,6 +643,7 @@ struct FileSession::State {
     Access level = Access::Public;  // the client's when it opened
     bool upload = false;
     std::string path;  // normalized
+    std::string name;  // the upload's filename as the opening gave it
     // Download.
     int64_t size = -1;  // the file's (download), or the upload's
     uint64_t position = 0;     // bytes sent: where the next chunk starts
@@ -770,6 +771,19 @@ void FileSession::handle(JsonObjectConst envelope, const Client& from, Reply& re
 
 void FileSession::upload(JsonObjectConst envelope, std::string_view raw, std::string_view path, uint64_t offset,
                          const Client& client, Reply& reply) {
+    // Opened again at the upload this session still holds (same path, size
+    // and filename, not idle for transferIdleMs): it goes on from the bytes
+    // already received, not from 0 (docs/DESIGN.md section 10.1.1). The
+    // opening's data, if any, is taken as a chunk at offset 0: the bytes
+    // before `received` are skipped, as for any chunk sent again.
+    JsonVariantConst reopen = envelope["size"];
+    bool resumed = false;
+    if (reopen.is<uint64_t>() && offset == 0 && state_ && state_->upload && state_->path == path &&
+        state_->size == static_cast<int64_t>(reopen.as<uint64_t>()) && !state_->transfer.relay() &&
+        !state_->transfer.expireIfIdle(millis32(), api_.config().transferIdleMs) && state_->transfer.active()) {
+        JsonVariantConst filename = envelope["filename"];
+        resumed = filename.isNull() ? state_->name.empty() : filename.is<const char*>() && text(filename) == state_->name;
+    }
     std::vector<uint8_t> data;
     JsonVariantConst d = envelope["data"];
     // Left out of the parsed envelope: read from its text, a JSON string
@@ -838,7 +852,7 @@ void FileSession::upload(JsonObjectConst envelope, std::string_view raw, std::st
         return;
     }
     JsonVariantConst size = envelope["size"];
-    if (!size.isNull()) {
+    if (!size.isNull() && !resumed) {
         // A size starts a new upload, ending whatever was in progress.
         JsonVariantConst filename = envelope["filename"];
         if (!size.is<uint64_t>()) {
@@ -869,6 +883,7 @@ void FileSession::upload(JsonObjectConst envelope, std::string_view raw, std::st
         state->level = client.level();
         state->size = static_cast<int64_t>(size.as<uint64_t>());
         state->path.assign(path.data(), path.size());
+        state->name.assign(name.data(), name.size());
         state_ = std::move(state);
         if (o == FileTransfer::Open::Remote) return relayUpload(true, size.as<uint64_t>(), name, 0, std::move(data), reply);
     } else if (!state_ || !state_->upload || state_->path != path || !state_->transfer.active()) {
