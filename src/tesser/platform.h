@@ -186,6 +186,8 @@ void setBackgroundStack(uint32_t bytes);
 
 // Milliseconds since boot (wraps after ~49 days).
 uint32_t millis32();
+// Blocks the calling task for `ms` milliseconds (at least a tick on target).
+void sleepMs(uint32_t ms);
 
 // Where a buffer's bytes come from (docs/DESIGN.md section 15). Internal
 // RAM is what runs out: Wi-Fi, lwIP, DMA and task stacks need it. Large is

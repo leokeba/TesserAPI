@@ -422,6 +422,15 @@ uint32_t millis32() {
 #endif
 }
 
+void sleepMs(uint32_t ms) {
+#if defined(ESP_PLATFORM)
+    TickType_t ticks = pdMS_TO_TICKS(ms);
+    vTaskDelay(ticks ? ticks : 1);
+#else
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+#endif
+}
+
 #if defined(ESP_PLATFORM)
 namespace {
 struct PollTask {

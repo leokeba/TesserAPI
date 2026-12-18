@@ -33,6 +33,7 @@ set(TESSER_CORE_SRCS
     src/tesser/remote_upstream.cpp
     src/tesser/client.cpp
     src/tesser/file.cpp
+    src/tesser/upload.cpp
     src/tesser/http_checks.cpp
     src/tesser/query_options.cpp)
 
