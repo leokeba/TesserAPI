@@ -1476,6 +1476,14 @@ TEST(remote_self_loopback_sub_through_datagram_peer) {
     CHECK_EQ(clientSub.messages.size(), 1u);
     if (!clientSub.messages.empty())
         CHECK_EQ(clientSub.last(), "{\"op\":\"change\",\"path\":\"/gw/peers/peerx/peers/gw/led\",\"body\":4}");
+
+    // The gateway's endpoint holds the client's Subscriber: drop it while
+    // the gateway's Api lives. Rig destroys the Api before the endpoint,
+    // whose destructor would otherwise drop it through the destroyed Api's
+    // mutex (macOS's libc++ aborts on that lock; glibc lets it pass).
+    r.gatewayEnd.forgetAll(tesser::PeerLoss::Stopped);
+    r.gatewayEnd.process();
+    CHECK_EQ(r.gateway.subscriptionCount(), 0u);
 }
 
 TEST(remote_self_loopback_parked_sub_cancelled_when_client_drops) {
