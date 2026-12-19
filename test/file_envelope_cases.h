@@ -555,6 +555,51 @@ TEST(file_envelope_websocket) {
     CHECK(!files.busy());
 }
 
+// An upload over a WebSocket connection that goes quiet without closing (a
+// browser tab dies mid-upload) must expire on its own once idle for
+// Config::transferIdleMs: the sink is dropped (the upload is aborted, the
+// device stops being Updating), the path is free for the next upload, and
+// the client's next chunk learns the transfer was idle too long. Today the
+// HttpServer's keep-alive timer only keeps streams' subscriptions alive:
+// nothing pumps a WsClient's FileSession, so the upload stays claimed until
+// the TCP connection drops (the serial bug, over WebSocket).
+TEST(file_envelope_websocket_idle_expiry) {
+    // Scenario: a WebSocket upload of /sys/firmware sends one chunk, then
+    // goes quiet. Pump past the idle bound -- the call the keep-alive timer
+    // makes for each open WsClient (FileSession::expireIfIdle()) -- then the
+    // transfer must have expired on its own: the sink dropped, the path free
+    // for a new upload, the quiet client's next chunk answered timeout/idle.
+    Fixture f;
+    f.api.config().transferIdleMs = 1;
+    FileSession files(f.api);
+    std::string out;
+    auto send = [&](const char* text) {
+        out.clear();
+        tesser::handleEnvelope(f.api, text, f.admin(), [&](const std::string& m) { out = m; }, nullptr, nullptr,
+                               &files);
+        return out;
+    };
+    CHECK(send("{\"id\":1,\"op\":\"upload\",\"path\":\"/sys/firmware\",\"size\":8,\"data\":\"YWJjZA==\"}")
+              .find("\"received\":4") != std::string::npos);
+    // Go quiet past the idle bound, then pump the session, as the server's
+    // keep-alive pump does per open WebSocket: the transfer expires on its
+    // own, without a next claim on the path.
+    uint32_t t0 = tesser::millis32();
+    while (tesser::millis32() - t0 < 3) {
+    }
+    CHECK(files.expireIfIdle(tesser::millis32(), f.api.config().transferIdleMs));
+    CHECK_EQ(f.ram.aborted, 1);  // the abandoned sink was dropped, not finished
+    // The quiet client learns the transfer expired on its next chunk.
+    CHECK_EQ(send("{\"id\":2,\"op\":\"upload\",\"path\":\"/sys/firmware\",\"offset\":4,\"data\":\"ZWZjZA==\"}"),
+             "{\"id\":2,\"status\":\"timeout\",\"body\":{\"error\":\"timeout\",\"reason\":\"idle\","
+             "\"path\":\"/sys/firmware\",\"message\":\"the transfer was idle too long\"}}");
+    // The path is free: a new upload opens and completes.
+    CHECK_EQ(send("{\"id\":3,\"op\":\"upload\",\"path\":\"/sys/firmware\",\"size\":6,\"data\":\"YWJjZGVm\"}"),
+             "{\"id\":3,\"status\":\"ok\",\"body\":{\"bytes\":6}}");
+    CHECK_EQ(f.ram.data, "abcdef");
+    CHECK_EQ(f.ram.finished, 1);
+}
+
 TEST(file_envelope_nowtp) {
     using datagram_cases::addr;
     using datagram_cases::Net;
