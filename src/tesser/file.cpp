@@ -1169,6 +1169,11 @@ void FileSession::relayUpload(bool opening, uint64_t size, std::string_view file
         auto held = std::make_shared<std::vector<uint8_t>>(std::move(data));
         relay->openUpload(size, filename, [relay, held, answer](Status s, JsonVariantConst body) {
             if (s != Status::Ok || relay->finished() || held->empty()) return answer(s, body);
+            // A resumed upload (docs/DESIGN.md section 10.1.1): the opening's
+            // data is a chunk at 0, and the peer holds `received` bytes.
+            uint64_t skip = relay->received();
+            if (skip >= held->size()) return answer(s, body);
+            held->erase(held->begin(), held->begin() + static_cast<std::ptrdiff_t>(skip));
             relay->write(std::move(*held), answer);
         });
     } else if (data.empty()) {

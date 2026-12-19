@@ -1598,4 +1598,37 @@ TEST(relay_buffer_released_on_close) {
     CHECK_EQ(t.relayCapacity(), 0u);
 }
 
+
+TEST(relay_upload_resumed) {
+    // A client reopens a relayed upload after a lost link (docs/DESIGN.md
+    // section 10.1.1): the peer still holds it, so it goes on from the
+    // peer's `received`. The opening's data is a chunk at 0, and the bytes
+    // the peer holds aren't sent again: written at `received`, they would
+    // put the file's start in its middle.
+    Rig r;
+    CHECK_EQ(r.ask("{\"op\":\"upload\",\"path\":\"/dev/big\",\"size\":3000,\"data\":\"" + b64(r.big.substr(0, 576)) +
+                   "\"}"),
+             "{\"status\":\"ok\",\"body\":{\"received\":576,\"chunk\":576}}");
+    CHECK_EQ(r.ask("{\"op\":\"upload\",\"path\":\"/dev/big\",\"offset\":576,\"data\":\"" +
+                   b64(r.big.substr(576, 576)) + "\"}"),
+             "{\"status\":\"ok\",\"body\":{\"received\":1152}}");
+    CHECK_EQ(r.ask("{\"op\":\"upload\",\"path\":\"/dev/big\",\"size\":3000,\"data\":\"" + b64(r.big.substr(0, 576)) +
+                   "\"}"),
+             "{\"status\":\"ok\",\"body\":{\"received\":1152,\"chunk\":576}}");
+    // Reopened without data: the same.
+    CHECK_EQ(r.ask("{\"op\":\"upload\",\"path\":\"/dev/big\",\"size\":3000}"),
+             "{\"status\":\"ok\",\"body\":{\"received\":1152,\"chunk\":576}}");
+    // With data reaching past what the peer holds: only the rest goes on.
+    CHECK_EQ(r.ask("{\"op\":\"upload\",\"path\":\"/dev/big\",\"size\":3000,\"data\":\"" +
+                   b64(r.big.substr(0, 1500)) + "\"}"),
+             "{\"status\":\"ok\",\"body\":{\"received\":1500,\"chunk\":576}}");
+    for (size_t at = 1500; at < r.big.size(); at += 576) {
+        std::string reply = r.ask("{\"op\":\"upload\",\"path\":\"/dev/big\",\"offset\":" + std::to_string(at) +
+                                  ",\"data\":\"" + b64(r.big.substr(at, 576)) + "\"}");
+        CHECK(reply.find("\"status\":\"ok\"") != std::string::npos);
+    }
+    CHECK(r.got == r.big);
+    CHECK_EQ(r.gateway.pending(), 0);
+}
+
 }  // namespace relay_cases
