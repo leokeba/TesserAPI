@@ -24,12 +24,14 @@ struct Resp {
     std::string body;
 };
 
-inline Resp request(Api& api, tesser::Op op, const char* path, const char* body = nullptr, Query q = Query()) {
+inline Resp request(Api& api, tesser::Op op, const char* path, const char* body = nullptr, Query q = Query(),
+                    tesser::Client client = tesser::Client()) {
     JsonDocument doc;
     tesser::Request req;
     req.op = op;
     req.path = path;
     req.query = q;
+    req.client = client;
     if (body) {
         DeserializationError err = deserializeJson(doc, body);
         if (err) return {Status::Internal, std::string("test body is not JSON: ") + body};
@@ -797,6 +799,87 @@ TEST(schema_hash) {
     int extra = 0;
     a.api.value("extra", extra);
     CHECK(a.api.schemaHash() != before);
+}
+
+// The root hash is a function of the schema revision and the client's
+// access level (docs/DESIGN.md section 7), so view=hash and view=info
+// at the root reuse the last hash computed for that level until the schema
+// changes. Without the cache every one of them renders the whole schema:
+// TesserUI asks view=info twice after every action, and a 45 KB tree took
+// 148 µs and 260 allocations per hash on the host (est. 40-95 ms on a
+// classic ESP32 under the API lock).
+
+TEST(schema_hash_cache) {
+    // The list's describe lambda builds the prototype once per schema
+    // render, so `builds` counts the renders: two view=hash GETs of the
+    // root render the schema twice without the cache, once with it.
+    Api api;
+    std::vector<int> rows;
+    int builds = 0;
+    api.list("rows", rows, [&](tesser::Object& o, int& r) { builds++; o.value("x", r); });
+    Query q;
+    q.view = View::Hash;
+    Resp first = request(api, tesser::Op::Get, "/", nullptr, q);
+    Resp second = request(api, tesser::Op::Get, "/", nullptr, q);
+    CHECK_EQ(first.status, Status::Ok);
+    CHECK_EQ(second.status, Status::Ok);
+    CHECK_EQ(first.body, second.body);  // the same hash
+    CHECK_EQ(builds, 1);                // the second GET rendered nothing
+    // view=info at the root carries the same hash, and reuses the cache.
+    Query info;
+    info.view = View::Info;
+    Resp shown = request(api, tesser::Op::Get, "/", nullptr, info);
+    CHECK_EQ(shown.status, Status::Ok);
+    CHECK(shown.body.find(second.body) != std::string::npos);
+    CHECK_EQ(builds, 1);
+}
+
+TEST(schema_hash_cache_label) {
+    // A label change is a schema change: the hash differs, and matches the
+    // one a fresh Api of the same shape gives.
+    Query q;
+    q.view = View::Hash;
+    Api api;
+    int x = 0;
+    auto& v = api.value("x", x);
+    v.label("First");
+    Resp first = request(api, tesser::Op::Get, "/", nullptr, q);
+    std::string before = first.body;
+    v.label("Renamed");
+    Resp second = request(api, tesser::Op::Get, "/", nullptr, q);
+    std::string after = second.body;
+    CHECK_EQ(first.status, Status::Ok);
+    CHECK_EQ(second.status, Status::Ok);
+    CHECK(before != after);
+    Api fresh;
+    int y = 0;
+    fresh.value("x", y).label("Renamed");
+    Resp third = request(fresh, tesser::Op::Get, "/", nullptr, q);
+    CHECK_EQ(third.status, Status::Ok);
+    CHECK_EQ(after, third.body);
+}
+
+TEST(schema_hash_cache_access) {
+    // A node only admins read: anonymous and admin clients hash what they
+    // can read, and each level keeps its own hash across GETs.
+    Api api;
+    int open = 0;
+    int hidden = 0;
+    api.value("open", open);
+    api.value("hidden", hidden).readAccess(tesser::Access::Admin);
+    Query q;
+    q.view = View::Hash;
+    tesser::Client admin;
+    admin.authenticated = true;  // level() is Admin
+    Resp anon1 = request(api, tesser::Op::Get, "/", nullptr, q);
+    Resp admin1 = request(api, tesser::Op::Get, "/", nullptr, q, admin);
+    Resp anon2 = request(api, tesser::Op::Get, "/", nullptr, q);
+    Resp admin2 = request(api, tesser::Op::Get, "/", nullptr, q, admin);
+    CHECK_EQ(anon1.status, Status::Ok);
+    CHECK_EQ(admin1.status, Status::Ok);
+    CHECK(anon1.body != admin1.body);
+    CHECK_EQ(anon1.body, anon2.body);
+    CHECK_EQ(admin1.body, admin2.body);
 }
 
 // ---- composition -------------------------------------------------------

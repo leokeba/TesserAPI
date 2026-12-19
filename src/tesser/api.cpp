@@ -436,6 +436,23 @@ uint32_t Api::schemaHash() {
     return reply.body.size() == 10 ? static_cast<uint32_t>(strtoul(reply.body.c_str() + 1, nullptr, 16)) : 0;
 }
 
+// Under the API lock (Handler::hashHex): the entry for `level` if it was
+// computed at `revision`, false when there is none or the schema moved on.
+bool Api::cachedRootHash(Access level, uint32_t revision, uint32_t& hash) const {
+    const RootHashEntry& entry = rootHashes_[static_cast<size_t>(level)];
+    if (!entry.valid || entry.revision != revision) return false;
+    hash = entry.hash;
+    return true;
+}
+
+// Under the API lock (Handler::hashHex), after a render at `revision`.
+void Api::rememberRootHash(Access level, uint32_t revision, uint32_t hash) {
+    RootHashEntry& entry = rootHashes_[static_cast<size_t>(level)];
+    entry.revision = revision;
+    entry.hash = hash;
+    entry.valid = true;
+}
+
 size_t Api::queuedRequests() const {
     MutexGuard guard(queueMutex_);
     return queue_.size();

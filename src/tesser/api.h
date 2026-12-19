@@ -410,6 +410,15 @@ public:
     // a schema under it.
     uint32_t schemaHash();
 
+    // The root schema hash cache (docs/DESIGN.md section 7): the hash
+    // is a function of the schema revision and the client's access level,
+    // so view=hash and view=info at the root reuse the last hash computed
+    // for that level while the revision still matches, instead of rendering
+    // the whole schema again (TesserUI asks view=info twice after every
+    // action). Handler::hashHex; under the API lock.
+    bool cachedRootHash(Access level, uint32_t revision, uint32_t& hash) const;
+    void rememberRootHash(Access level, uint32_t revision, uint32_t hash);
+
     // Host tests only: the room the persisted defaults' vector holds.
     // captureDefaults() gives back the slack emplace_back's doubling keeps
     // (docs/DESIGN.md section 12); a test pins that it equals the entry count.
@@ -449,6 +458,17 @@ private:
     bool atDefault(const Node& n) const;
 
     Config config_;
+    // Root schema hash, one per access level (Access: Public, User, Admin):
+    // the hash is a function of the schema revision and the level, so the
+    // handler reuses it while both match (cachedRootHash()/rememberRootHash(),
+    // docs/DESIGN.md section 7). Under mutex_, like the requests that
+    // fill it.
+    struct RootHashEntry {
+        uint32_t revision = 0;
+        uint32_t hash = 0;
+        bool valid = false;
+    };
+    RootHashEntry rootHashes_[3];
     mutable Mutex mutex_{kRankApi, "api"};
     std::atomic<int> pending_{0};
     std::vector<Subscription> subs_;

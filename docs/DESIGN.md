@@ -476,6 +476,7 @@ GET /lamp?view=schema
 - It covers the whole schema the client may read (§13.1): `depth` doesn't apply, and `keys`, `exclude` or a shape are `bad_request`.
 - It covers the structure, not the state of remote nodes: their `online` and `schema` keys (§14.1) are left out of the hash. They change with peers, and subscribers of the parent hear about them as changes. Were they hashed, two gateways mounting each other would change each other's hash on every advertisement, forever.
 - The root's hash for a client with full access is `Api::schemaHash()`, the one advertised in discovery metadata (§10.3).
+- At the root the node caches the last hash per access level, keyed by the schema revision (§10.3): the hash is a function of the tree and the level, so `view=hash` and `view=info` reuse it while the revision is unchanged instead of rendering the whole schema again. A schema change bumps the revision, which retires the entries. Rendering is the expensive part of the request (a 34 KB schema: 155 µs per `view=info` on the host, 1 µs from the cache; on a classic ESP32, milliseconds under the API lock, and TesserUI asks `view=info` twice after every action), so a client asking twice in a row pays for one render. Below the root, every hash is computed.
 - Below a remote node, the request is forwarded like any read, so the remote computes its own hash.
 
 ### 7.1 Presentation metadata

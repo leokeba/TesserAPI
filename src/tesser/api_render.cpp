@@ -68,12 +68,31 @@ void renderValue(JsonWriter& w, const Node& n, int depth, const RenderOptions& o
 // nodes (online, advertised hash), which changes with peers and reaches
 // subscribers as changes. Otherwise two gateways mounting each other
 // would re-advertise each other's hashes forever. 8 hex digits.
+//
+// At the root the hash is a function of the schema revision and the
+// client's level, so it is cached per level in the Api (docs/DESIGN.md
+// section 7): view=hash and view=info ask for it repeatedly (TesserUI
+// asks view=info twice after every action), and rendering the whole schema
+// again costs milliseconds on a classic ESP32 under the API lock. The
+// lookup, the render and the store all run under the API lock (the reply
+// has not begun, so nothing yields mid-render), and a schema change bumps
+// the revision, which retires every entry.
 void Handler::hashHex(Node& target, char (&hex)[9]) {
+    const bool root = &target == &api_;
+    const uint32_t revision = root ? schemaRevision() : 0;
+    if (root) {
+        uint32_t cached;
+        if (api_.cachedRootHash(level_, revision, cached)) {
+            snprintf(hex, sizeof(hex), "%08lx", static_cast<unsigned long>(cached));
+            return;
+        }
+    }
     HashSink sink;
     JsonWriter hw(sink);
     hashing_ = true;
     renderSchema(hw, target, api_.config().maxDepth, Filter());
     hashing_ = false;
+    if (root) api_.rememberRootHash(level_, revision, sink.hash);
     snprintf(hex, sizeof(hex), "%08lx", static_cast<unsigned long>(sink.hash));
 }
 
