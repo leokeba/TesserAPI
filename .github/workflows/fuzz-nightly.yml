@@ -61,11 +61,14 @@ jobs:
       # after two 30 s runs: 1894 files, 731 edges; merged into an empty
       # directory, 826 files and the same 731 edges). The merged directory is
       # what the run reads and what goes back into the artifact, which keeps
-      # it small enough to carry nightly.
+      # it small enough to carry nightly. Merge is crash-resistant: an input
+      # that crashes the target is left out of the merged corpus and its crash
+      # file goes to the prefix (verified with a null-write target) instead of
+      # failing the merge, so the prefix collects it for the check below.
       - name: Merge the corpora
         run: |
           "build-fuzz/test/fuzz/fuzz_${{ matrix.harness }}" \
-            -max_len=4096 -merge=1 \
+            -max_len=4096 -merge=1 -artifact_prefix=build-fuzz/crashes/ \
             build-fuzz/corpus build-fuzz/prev "build-fuzz/seeds/${{ matrix.harness }}"
       # Inputs the run finds new coverage for are written to the first corpus
       # directory (libFuzzer's output corpus); the seeds are read-only input.
@@ -80,17 +83,28 @@ jobs:
       # covers (measured: a 30-minute fuzz_json night wrote 10459 files and
       # 5.9 MB; merging them kept 928 files and 250 KB with the same 736
       # edges). Prune in place before the upload so the artifact carries the
-      # coverage instead of the duplicates. If the merge fails -- an input in
-      # the corpus crashing the target, say -- the step stops before the swap
-      # and the raw corpus goes back instead.
+      # coverage instead of the duplicates. If the merge fails for any other
+      # reason the step stops before the swap and the raw corpus goes back
+      # instead of an empty or partial one.
       - name: Prune the corpus
         run: |
           mkdir -p build-fuzz/pruned
           "build-fuzz/test/fuzz/fuzz_${{ matrix.harness }}" \
-            -max_len=4096 -merge=1 \
+            -max_len=4096 -merge=1 -artifact_prefix=build-fuzz/crashes/ \
             build-fuzz/pruned build-fuzz/corpus
           rm -rf build-fuzz/corpus
           mv build-fuzz/pruned build-fuzz/corpus
+      # A merge that skips a crashing input exits 0, so a push that broke an
+      # input an earlier night found would otherwise pass the night silently;
+      # fail on any crash file the merges left. On a night the fuzz run itself
+      # crashed, the job is red already and the run wrote the file itself.
+      - name: Report crashes found by the merges
+        if: always()
+        run: |
+          if [ -n "$(ls -A build-fuzz/crashes 2>/dev/null)" ]; then
+            ls -la build-fuzz/crashes
+            exit 1
+          fi
       # Whatever the run found goes back for the next night: the pruned corpus,
       # a few hundred KB to a MB per harness (measured), so 30 days of
       # generations stay well inside the repo's artifact storage; a longer
@@ -103,10 +117,11 @@ jobs:
           name: corpus-${{ matrix.harness }}
           path: build-fuzz/corpus
           retention-days: 30
-      # A crash stops its harness and leaves the input and the report here;
-      # replay with build-fuzz/test/fuzz/fuzz_<harness> <crash file>, then
-      # reduce it to a host test case as test/fuzz/README.md says. Named by
-      # run number so the next night's crash doesn't overwrite this one.
+      # A crash -- found by the run or skipped by a merge -- fails the job and
+      # leaves the input and the report here; replay with
+      # build-fuzz/test/fuzz/fuzz_<harness> <crash file>, then reduce it to a
+      # host test case as test/fuzz/README.md says. Named by run number so the
+      # next night's crash doesn't overwrite this one.
       - name: Upload the crash
         if: failure()
         uses: actions/upload-artifact@v4
