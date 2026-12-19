@@ -100,6 +100,25 @@ struct CountedHeap {
     ~CountedHeap() { tesser::setLargestFreeBlockProbe(nullptr); }
 };
 
+// A free-heap probe that counts its calls, as CountedHeap does for the
+// largest block: growFor()'s check for a buffer under 256 bytes asks
+// freeHeap() once per growth (and the accountant once per growth past
+// 256), so the count says how much a reply's growth churned the heap (the
+// case below). Restored after.
+inline size_t g_freeCalls = 0;
+inline size_t countedFreeProbe() {
+    g_freeCalls++;
+    return 100000;
+}
+struct CountedFree {
+    NoPsram noPsram;
+    CountedFree() {
+        g_freeCalls = 0;
+        tesser::setFreeHeapProbe(&countedFreeProbe);
+    }
+    ~CountedFree() { tesser::setFreeHeapProbe(nullptr); }
+};
+
 TEST(memory_growfor_exact_churn) {
     // A buffer short of the 1.5x growth jumps once, not once per write:
     // when the half doesn't fit but the need does, growFor() takes exactly
@@ -134,6 +153,40 @@ TEST(memory_growfor_exact_churn) {
     CHECK(g_largestCalls >= 1);
     // ...that did not churn: at most 10 heap walks for the whole reply.
     CHECK(g_largestCalls <= 10);
+}
+
+TEST(memory_growfor_first_growth_floors) {
+    // A guarded buffer's first growth takes 128 bytes, not the inline
+    // buffer's half again (15 -> 22 -> 33 -> ... -> 244): every growth
+    // under 256 bytes asks freeHeap() once and allocates, so the steps up
+    // to 256 cost more heap walks and copies than one block. Measured on
+    // the host with the probe above, a GET of a 260-byte object (31 int
+    // values v0..v30) through StringReply: 7 freeHeap() calls before the
+    // floor, 3 after. On TesserKIT's tree, measured the same way: a get of
+    // /sys/status 7 -> 3 allocations (961 -> 611 B allocated), a change
+    // notification with 16 subscribers 67 -> 17.6 per change (4,251 ->
+    // 2,148 B), a whole-tree get 17 -> 13.
+    CountedFree counted;
+    cases::Resp r;
+    {
+        std::vector<int> values(31);
+        std::vector<std::string> names;
+        names.reserve(31);  // the names outlive the API, which keeps them
+        tesser::Api api;
+        for (int i = 0; i < 31; i++) {
+            values[i] = i;
+            names.push_back("v" + std::to_string(i));
+            api.value(names.back().c_str(), values[i]);
+        }
+        r = cases::request(api, tesser::Op::Get, "/");
+    }
+    printf("memory_growfor_first_growth_floors: status=%d body=%u bytes, %u freeHeap calls\n",
+           (int)r.status, (unsigned)r.body.size(), (unsigned)g_freeCalls);
+    CHECK_EQ(r.status, Status::Ok);
+    CHECK(r.body.size() > 244);  // past the last under-256 growth step
+    // The steps from the inline buffer to 256 are gone: the reply grows
+    // 128, 192, then past the small check in one reservation.
+    CHECK(g_freeCalls <= 4);
 }
 
 TEST(memory_growfor_reply_fits_at_9000) {

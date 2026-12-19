@@ -331,6 +331,14 @@ void reserveExactly(std::string& s, size_t capacity) {
 bool growFor(std::string& s, size_t need) {
     if (need <= s.capacity()) return true;
     size_t grown = s.capacity() + s.capacity() / 2;
+    // The first growth takes 128 bytes, not the inline buffer's half again
+    // (15 -> 22 -> 33 -> ... -> 244): every growth under 256 bytes asks
+    // freeHeap() once and allocates, and the steps up to 256 cost more
+    // walks and copies than one block (measured on TesserKIT's tree on the
+    // host: a get of /sys/status 7 -> 3 allocations, 961 -> 611 B). Past
+    // it the half-again rule stands, and a need over 128 is unaffected:
+    // grown only sets the first try, the need stays the last resort.
+    if (grown < 128) grown = 128;
     Reservation held;
     auto fits = [&](size_t capacity) {
         // Small buffers (error replies) go without the floor: refusing them
