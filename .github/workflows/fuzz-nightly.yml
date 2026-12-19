@@ -75,10 +75,27 @@ jobs:
             -max_len=4096 -max_total_time=2700 \
             -artifact_prefix=build-fuzz/crashes/ \
             build-fuzz/corpus "build-fuzz/seeds/${{ matrix.harness }}"
-      # Whatever the run found goes back for the next night. 30 days of
-      # generations stay in the repo's artifact storage (a merged corpus is a
-      # few hundred KB, measured); a longer outage falls back to the seeds,
-      # which rebuild the corpus within a night or two.
+      # The run writes an input for every new coverage feature it finds, and
+      # most of what a night writes covers what an input before it already
+      # covers (measured: a 30-minute fuzz_json night wrote 10459 files and
+      # 5.9 MB; merging them kept 928 files and 250 KB with the same 736
+      # edges). Prune in place before the upload so the artifact carries the
+      # coverage instead of the duplicates. If the merge fails -- an input in
+      # the corpus crashing the target, say -- the step stops before the swap
+      # and the raw corpus goes back instead.
+      - name: Prune the corpus
+        run: |
+          mkdir -p build-fuzz/pruned
+          "build-fuzz/test/fuzz/fuzz_${{ matrix.harness }}" \
+            -max_len=4096 -merge=1 \
+            build-fuzz/pruned build-fuzz/corpus
+          rm -rf build-fuzz/corpus
+          mv build-fuzz/pruned build-fuzz/corpus
+      # Whatever the run found goes back for the next night: the pruned corpus,
+      # a few hundred KB to a MB per harness (measured), so 30 days of
+      # generations stay well inside the repo's artifact storage; a longer
+      # outage falls back to the seeds, which rebuild the corpus within a
+      # night or two.
       - name: Upload the corpus
         if: always()
         uses: actions/upload-artifact@v4
