@@ -120,6 +120,11 @@ public:
         }
         if (!in.empty()) line_.feed(in.data(), in.size());
         line_.flush();
+        // The line's time-driven work: a transfer whose client went quiet
+        // without going away expires within Config::transferIdleMs
+        // (FileSession::expireIfIdle()), so an interrupted upload leaves the
+        // device no longer Updating (docs/DESIGN.md, abandoned transfers).
+        line_.tick(millis32());
     }
 
     // Stops the BLE stack and gives its memory back (BLEDevice::deinit(false),

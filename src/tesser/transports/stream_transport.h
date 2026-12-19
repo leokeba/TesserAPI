@@ -7,6 +7,7 @@
 #include <Arduino.h>
 
 #include "tesser/line_transport.h"
+#include "tesser/platform.h"
 
 namespace tesser {
 
@@ -24,6 +25,11 @@ public:
             if (c < 0) break;
             line_.feed(static_cast<char>(c));
         }
+        // The line's time-driven work: a transfer whose client went quiet
+        // without going away expires within Config::transferIdleMs
+        // (FileSession::expireIfIdle()), so an interrupted upload leaves the
+        // device no longer Updating (docs/DESIGN.md, abandoned transfers).
+        line_.tick(millis32());
     }
 
     LineTransport& lines() { return line_; }

@@ -321,6 +321,13 @@ void BleTransport::taskEntry(void* arg) {
         if (!in.empty()) self->line_.feed(in.data(), in.size());
         in.clear();
         self->line_.flush();
+        // The line's time-driven work: a transfer whose client went quiet
+        // without going away expires within Config::transferIdleMs
+        // (FileSession::expireIfIdle()), so an interrupted upload leaves the
+        // device no longer Updating. The notify take wakes the task at least
+        // every second even when the client is quiet, so an idle transfer
+        // expires within a second of the bound.
+        self->line_.tick(millis32());
     }
     vTaskDelete(nullptr);
 }
