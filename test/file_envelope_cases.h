@@ -655,6 +655,74 @@ TEST(file_envelope_nowtp) {
               .find("no upload in progress") != std::string::npos);
 }
 
+// A NowTP peer that goes quiet without going away (its route stays up, it
+// just has nothing more to send) must not hold its file session past
+// Config::transferIdleMs: DESIGN.md section 13.3 drops a peer's session
+// "when the peer is lost (below) or after transferIdleMs without a request".
+// file_envelope_idle_expiry and file_envelope_websocket_idle_expiry pin the
+// line and WebSocket sides; this pins the datagram (NowTP) side. The worker
+// (transports/nowtp_transport.cpp taskEntry) calls DatagramEndpoint::process()
+// at every wake, which drops idle sessions (EndpointServer::dropFiles,
+// datagram_server.cpp); the endpoint's nextTick() wakes the worker at
+// usedMs + transferIdleMs, so expiry needs no traffic.
+//
+// Scenario: a trusted peer uploads the first chunk of /sys/firmware, then
+// goes quiet. The endpoint's nextTick() must report the idle bound as its
+// next deadline (what the worker sleeps on). Past the bound, one process() --
+// what the worker does at each wake -- must drop the peer's session: the sink
+// dropped (aborted, not finished), api.transferring() false, a continuation
+// chunk answered "no upload in progress", and the path free for the next
+// upload, which opens and completes.
+TEST(datagram_peer_files_idle_expiry) {
+    using datagram_cases::addr;
+    using datagram_cases::Net;
+    using datagram_cases::Result;
+    using tesser::DatagramEndpoint;
+    constexpr uint32_t idleMs = 1000;
+    constexpr uint32_t none = 1000000;  // "nothing set", as the tests use
+    Fixture f;
+    f.api.config().transferIdleMs = idleMs;
+    Net net;
+    DatagramEndpoint server(&f.api, tesser::TransportKind::NowTP, net.sender(addr(2)), net.clockFn());
+    DatagramEndpoint client(nullptr, tesser::TransportKind::NowTP, net.sender(addr(1)), net.clockFn());
+    server.trust([](const tesser::PeerAddress&) { return true; });
+    net.nodes = {{addr(1), &client}, {addr(2), &server}};
+    auto call = [&](const char* envelope) {
+        JsonDocument doc;
+        deserializeJson(doc, envelope);
+        Result r;
+        CHECK(client.request(addr(2), doc.as<JsonObjectConst>(), datagram_cases::capture(r)));
+        net.run();
+        return std::string(tesser::toString(r.status)) + " " + r.body;
+    };
+    // The peer uploads the first chunk of /sys/firmware, then goes quiet.
+    CHECK_EQ(call("{\"op\":\"upload\",\"path\":\"/sys/firmware\",\"size\":8,\"data\":\"YWJjZA==\"}"),
+             "ok {\"received\":4,\"chunk\":2880}");
+    CHECK_EQ(server.fileSessions(), 1u);
+    // The endpoint tells the worker when to look again: the idle bound
+    // (EndpointServer::nextTick()'s d.at(usedMs + idleMs)), not "nothing set"
+    // -- the worker sleeps until then even with no traffic (nowtp_transport's
+    // taskEntry caps it at kSleepCapMs).
+    tesser::Deadline at(net.clock);
+    server.nextTick(at);
+    CHECK_EQ(at.delay(none), idleMs);
+    // Quiet past the bound: one process() -- what the worker does at each
+    // wake -- drops the peer's session on its own, without a next request.
+    net.clock += idleMs + 1;
+    server.process();
+    CHECK_EQ(server.fileSessions(), 0u);
+    CHECK_EQ(f.ram.aborted, 1);  // the abandoned sink was dropped, not finished
+    CHECK(!f.api.transferring());
+    // The quiet client learns the transfer was dropped on its next chunk.
+    CHECK(call("{\"op\":\"upload\",\"path\":\"/sys/firmware\",\"offset\":4,\"data\":\"ZWZjZA==\"}")
+              .find("no upload in progress") != std::string::npos);
+    // The path is free: a new upload opens and completes.
+    CHECK_EQ(call("{\"op\":\"upload\",\"path\":\"/sys/firmware\",\"size\":6,\"data\":\"YWJjZGVm\"}"),
+             "ok {\"bytes\":6}");
+    CHECK_EQ(f.ram.data, "abcdef");
+    CHECK_EQ(f.ram.finished, 1);
+}
+
 TEST(file_envelope_kept_through_a_link_loss) {
     // NowTP loses a peer whose announcements it missed, though its chunks
     // keep coming (measured relaying a firmware image from DEVKIT-V3 to
