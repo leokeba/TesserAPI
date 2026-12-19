@@ -531,6 +531,55 @@ TEST(file_envelope_idle_expiry) {
     CHECK_EQ(f.ram.finished, 1);
 }
 
+// A line's idle expiry is tick-driven: FileSession::expireIfIdle() runs from
+// LineTransport::tick(), which the task that feeds the line calls between
+// feed() calls -- the UART task (uart_transport.cpp), the Arduino stream's
+// poll() (StreamTransport), and the BLE transport's poll() and request task
+// (BleTransport): a client that goes quiet without closing or disconnecting
+// expires within Config::transferIdleMs instead of holding its path until
+// the next claim. This case pins both sides of that contract on the host:
+// a quiet upload with the line fed but never ticked keeps holding its path
+// (the stale-upload bug those owners had), and once the owner's periodic
+// path ticks the line the transfer expires on its own. The owners' wiring is
+// platform code (Arduino/ESP-IDF only); this case pins the mechanism they
+// call.
+TEST(line_idle_expiry_needs_tick) {
+    // Scenario: an upload of /sys/firmware over the line sends one chunk,
+    // then goes quiet without closing -- the StreamTransport and BLE owner
+    // pattern. Its owner keeps feeding the line but never ticks it: past the
+    // idle bound the transfer still holds the path (nothing has run
+    // expireIfIdle()). When the owner's periodic path ticks the line, the
+    // transfer expires on its own: the sink dropped, the path free for a new
+    // upload, the quiet client's next chunk answered timeout/idle.
+    Fixture f;
+    f.api.config().transferIdleMs = 1;
+    Line line(f.api);
+    CHECK(line.send("{\"op\":\"upload\",\"path\":\"/sys/firmware\",\"size\":8,\"data\":\"YWJjZA==\"}")
+              .find("\"received\":4") != std::string::npos);
+    // Quiet past the idle bound, the line fed but never ticked: the transfer
+    // is idle (api.transferring() says so) but nothing has expired it -- the
+    // sink is still open, holding the path (the bug the owners had).
+    uint32_t t0 = tesser::millis32();
+    while (tesser::millis32() - t0 < 3) {
+    }
+    CHECK(!f.api.transferring());
+    CHECK_EQ(f.ram.aborted, 0);  // no tick: the abandoned sink was not dropped
+    // The owner's periodic path ticks the line (as UartTransport's task
+    // already does): the transfer expires on its own, without a next claim
+    // on the path.
+    line.t.tick(tesser::millis32());
+    CHECK_EQ(f.ram.aborted, 1);  // the abandoned sink was dropped, not finished
+    // The quiet client learns the transfer expired on its next chunk.
+    CHECK_EQ(line.send("{\"op\":\"upload\",\"path\":\"/sys/firmware\",\"offset\":4,\"data\":\"ZWZjZA==\"}"),
+             "{\"status\":\"timeout\",\"body\":{\"error\":\"timeout\",\"reason\":\"idle\",\"path\":\"/sys/firmware\","
+             "\"message\":\"the transfer was idle too long\"}}");
+    // The path is free: a new upload opens and completes.
+    CHECK_EQ(line.send("{\"op\":\"upload\",\"path\":\"/sys/firmware\",\"size\":6,\"data\":\"YWJjZGVm\"}"),
+             "{\"status\":\"ok\",\"body\":{\"bytes\":6}}");
+    CHECK_EQ(f.ram.data, "abcdef");
+    CHECK_EQ(f.ram.finished, 1);
+}
+
 TEST(file_envelope_websocket) {
     // handleEnvelope() (WebSocket) takes the session of the connection.
     Fixture f;
