@@ -556,19 +556,20 @@ TEST(file_envelope_websocket) {
 }
 
 // An upload over a WebSocket connection that goes quiet without closing (a
-// browser tab dies mid-upload) must expire on its own once idle for
+// browser tab dies mid-upload) expires on its own once idle for
 // Config::transferIdleMs: the sink is dropped (the upload is aborted, the
 // device stops being Updating), the path is free for the next upload, and
-// the client's next chunk learns the transfer was idle too long. Today the
-// HttpServer's keep-alive timer only keeps streams' subscriptions alive:
-// nothing pumps a WsClient's FileSession, so the upload stays claimed until
-// the TCP connection drops (the serial bug, over WebSocket).
+// the client's next chunk learns the transfer was idle too long. The
+// server's keep-alive timer, which the handshake starts, pumps every open
+// connection's session from the httpd task (HttpServer::wsIdlePump()), as
+// the line's reader ticks LineTransport::tick().
 TEST(file_envelope_websocket_idle_expiry) {
     // Scenario: a WebSocket upload of /sys/firmware sends one chunk, then
-    // goes quiet. Pump past the idle bound -- the call the keep-alive timer
-    // makes for each open WsClient (FileSession::expireIfIdle()) -- then the
-    // transfer must have expired on its own: the sink dropped, the path free
-    // for a new upload, the quiet client's next chunk answered timeout/idle.
+    // goes quiet. Pump past the idle bound -- the call the server's keep-alive
+    // pump makes for each open WsClient (FileSession::expireIfIdle()) -- then
+    // the transfer must have expired on its own: the sink dropped, the path
+    // free for a new upload, the quiet client's next chunk answered
+    // timeout/idle.
     Fixture f;
     f.api.config().transferIdleMs = 1;
     FileSession files(f.api);

@@ -152,6 +152,9 @@ private:
     void appendCors(std::string& head) const;
     WsClient* wsClient(int fd, bool create);
     void dropWsClient(int fd);
+    // Expires the file sessions of connections that went quiet without
+    // closing, once idle for Config::transferIdleMs (httpd task).
+    void wsIdlePump();
     bool wsSend(int fd, const std::string& message);
     bool wsSend(int fd, std::string&& message);
     bool wsSendShared(int fd, std::shared_ptr<const std::string> message);
@@ -171,6 +174,9 @@ private:
     bool streamSend(Stream* stream, const StreamSubscriber::Piece& piece);
     static void freeStream(void* ctx);
     static void onKeepAlive(void* arg);
+    // Starts the keep-alive timer (shared by streams and WebSocket
+    // connections); called by the first of either.
+    void startKeepAlive();
     void watchAsync(DeferredState* st);
     // Hands a relayed transfer to its own task; false: do it here.
     bool relayAsync(httpd_req_t* req, std::unique_ptr<FileTransfer>& file, bool upload);

@@ -105,15 +105,42 @@ void HttpServer::freeStream(void* ctx) {
 
 void HttpServer::onKeepAlive(void* arg) {
     auto* self = static_cast<HttpServer*>(arg);
-    MutexGuard guard(self->streamsMutex_);
-    uint32_t now = millis32();
-    for (Stream* s : self->streams_) {
-        // Its subscription ended (Api::tokensChanged()): closed.
-        if (s->subscriber.takeRevoked()) {
-            if (s->server.load()) httpd_sess_trigger_close(s->handle, s->fd);
-            continue;
+    {
+        MutexGuard guard(self->streamsMutex_);
+        uint32_t now = millis32();
+        for (Stream* s : self->streams_) {
+            // Its subscription ended (Api::tokensChanged()): closed.
+            if (s->subscriber.takeRevoked()) {
+                if (s->server.load()) httpd_sess_trigger_close(s->handle, s->fd);
+                continue;
+            }
+            s->subscriber.keepAlive(now, self->keepAliveMs_);
         }
-        s->subscriber.keepAlive(now, self->keepAliveMs_);
+    }
+    // A WebSocket connection's file session belongs to the httpd task, where
+    // its envelopes are handled (FileSession's task contract), so the pump
+    // that expires an idle one is queued there too, as frames are
+    // (http_websocket.cpp): an upload whose client went quiet without
+    // closing expires on its own once idle, without the connection dropping.
+    if (httpd_handle_t handle = self->server_) {
+        httpd_queue_work(handle, [](void* arg) { static_cast<HttpServer*>(arg)->wsIdlePump(); }, self);
+    }
+}
+
+// The keep-alive timer, shared by streams and WebSocket connections: the
+// first of either starts it (serveStream(), a WebSocket handshake).
+void HttpServer::startKeepAlive() {
+    if (keepAliveTimer_ || !keepAliveMs_) return;
+    esp_timer_create_args_t args = {};
+    args.callback = &HttpServer::onKeepAlive;
+    args.arg = this;
+    args.name = "tesser_stream";
+    if (esp_timer_create(&args, &keepAliveTimer_) == ESP_OK) {
+        // Checked three times per period: a stream is silent for at most
+        // 5/3 of it.
+        esp_timer_start_periodic(keepAliveTimer_, static_cast<uint64_t>(keepAliveMs_) * 1000 / 3);
+    } else {
+        keepAliveTimer_ = nullptr;
     }
 }
 
@@ -125,19 +152,7 @@ esp_err_t HttpServer::serveStream(httpd_req_t* req, const Request& request, Repl
             return ESP_OK;
         }
     }
-    if (!keepAliveTimer_ && keepAliveMs_) {
-        esp_timer_create_args_t args = {};
-        args.callback = &HttpServer::onKeepAlive;
-        args.arg = this;
-        args.name = "tesser_stream";
-        if (esp_timer_create(&args, &keepAliveTimer_) == ESP_OK) {
-            // Checked three times per period: a stream is silent for at most
-            // 5/3 of it.
-            esp_timer_start_periodic(keepAliveTimer_, static_cast<uint64_t>(keepAliveMs_) * 1000 / 3);
-        } else {
-            keepAliveTimer_ = nullptr;
-        }
-    }
+    startKeepAlive();
     auto* stream = new Stream(*this, req->handle, httpd_req_to_sockfd(req));
     std::string token = requestToken(req);
     stream->subscriber.presented(token, token_ && *token_ && secretEquals(token, token_));

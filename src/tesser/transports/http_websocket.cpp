@@ -52,6 +52,21 @@ void HttpServer::dropWsClient(int fd) {
     delete gone;
 }
 
+// Expires the file sessions of connections that went quiet without closing
+// (a browser tab dies mid-upload): the httpd task, where their envelopes are
+// handled (FileSession's task contract), pumped by the server's keep-alive
+// timer (http_streams.cpp), as the line's reader ticks LineTransport
+// (uart_transport.cpp). The idle session's sink is dropped without finish(),
+// so an interrupted update leaves the device no longer Updating, and the
+// path is free for the next upload (docs/DESIGN.md section 4.6).
+void HttpServer::wsIdlePump() {
+    const uint32_t idleMs = api_.config().transferIdleMs;
+    if (!idleMs) return;  // 0: never
+    uint32_t now = millis32();
+    MutexGuard guard(wsMutex_);
+    for (WsClient* c : wsClients_) c->files.expireIfIdle(now, idleMs);
+}
+
 #if CONFIG_HTTPD_WS_SUPPORT
 namespace {
 struct WsWork {
@@ -211,6 +226,9 @@ esp_err_t HttpServer::onWebSocketHandshake(httpd_req_t* req) {
     int fd = httpd_req_to_sockfd(req);
     self->dropWsClient(fd);
     WsClient* ws = self->wsClient(fd, true);
+    // With no stream ever served, the handshake starts the keep-alive timer:
+    // it pumps this connection's file session (wsIdlePump(), http_streams.cpp).
+    self->startKeepAlive();
     ws->client.transport = TransportKind::WebSocket;
     peerAddress(fd, ws->client);
     ws->generation = self->api_.tokenGeneration();
