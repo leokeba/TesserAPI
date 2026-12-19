@@ -1,0 +1,99 @@
+name: fuzz-nightly
+
+# The long fuzz runs behind test/fuzz/README.md: fuzz-smoke gives each
+# harness 60 s on every push, which finds shallow crashes only; here each
+# harness gets 45 minutes on the corpus its previous night left behind, so
+# mutations deeper than the smoke window are found between pushes. One job
+# per harness (fail-fast: false): a crash fails its harness's job and keeps
+# the input as an artifact, to be reduced to a host test case beside the
+# code it concerns (test/fuzz/README.md's rule), while the other harnesses
+# keep running.
+
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        harness: [json, request, transfer, http, http_query, http_transfer, udp]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build the libFuzzer harnesses (clang, ASan + UBSan)
+        run: |
+          cmake -S . -B build-fuzz -DTESSER_FUZZ=ON -DTESSER_BUILD_TESTS=OFF \
+                -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_FLAGS=-O1
+          cmake --build build-fuzz -j
+      - name: Generate the seed corpora
+        run: python3 test/fuzz/seeds.py build-fuzz/seeds
+      # Artifacts live in the run that made them, so the run whose corpora to
+      # read is looked up here; the first run of the workflow finds no
+      # completed run and starts from the seeds alone. A failure here is not
+      # fatal: the night fuzzes the seeds and uploads what it finds.
+      - name: Find the previous run
+        id: prev
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          id=$(gh run list --workflow=fuzz-nightly.yml --limit=30 --json databaseId,status \
+                | jq -r '[.[] | select(.status == "completed")][0].databaseId // empty' || true)
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+      - name: Download the previous night's corpus
+        if: steps.prev.outputs.id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: corpus-${{ matrix.harness }}
+          run-id: ${{ steps.prev.outputs.id }}
+          # Downloading from another run needs the token (the action's inputs).
+          github-token: ${{ github.token }}
+          path: build-fuzz/prev
+        continue-on-error: true
+      - name: Prepare the corpus and crash directories
+        run: mkdir -p build-fuzz/corpus build-fuzz/prev build-fuzz/crashes
+      # Merge the previous corpus and the seeds into one directory before the
+      # run: merge keeps an input only while it covers a coverage feature no
+      # input before it covers, so the corpus grows with what the fuzzer finds
+      # instead of with the near-duplicates it writes along the way (fuzz_json
+      # after two 30 s runs: 1894 files, 731 edges; merged into an empty
+      # directory, 826 files and the same 731 edges). The merged directory is
+      # what the run reads and what goes back into the artifact, which keeps
+      # it small enough to carry nightly.
+      - name: Merge the corpora
+        run: |
+          "build-fuzz/test/fuzz/fuzz_${{ matrix.harness }}" \
+            -max_len=4096 -merge=1 \
+            build-fuzz/corpus build-fuzz/prev "build-fuzz/seeds/${{ matrix.harness }}"
+      # Inputs the run finds new coverage for are written to the first corpus
+      # directory (libFuzzer's output corpus); the seeds are read-only input.
+      - name: Fuzz for 45 minutes
+        run: |
+          "build-fuzz/test/fuzz/fuzz_${{ matrix.harness }}" \
+            -max_len=4096 -max_total_time=2700 \
+            -artifact_prefix=build-fuzz/crashes/ \
+            build-fuzz/corpus "build-fuzz/seeds/${{ matrix.harness }}"
+      # Whatever the run found goes back for the next night. 30 days of
+      # generations stay in the repo's artifact storage (a merged corpus is a
+      # few hundred KB, measured); a longer outage falls back to the seeds,
+      # which rebuild the corpus within a night or two.
+      - name: Upload the corpus
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: corpus-${{ matrix.harness }}
+          path: build-fuzz/corpus
+          retention-days: 30
+      # A crash stops its harness and leaves the input and the report here;
+      # replay with build-fuzz/test/fuzz/fuzz_<harness> <crash file>, then
+      # reduce it to a host test case as test/fuzz/README.md says. Named by
+      # run number so the next night's crash doesn't overwrite this one.
+      - name: Upload the crash
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: crash-${{ matrix.harness }}-${{ github.run_number }}
+          path: build-fuzz/crashes
+          retention-days: 90
