@@ -98,6 +98,14 @@ public:
     Observed observe(const Route& current, bool online);
     // Whether observe() would have something to say.
     bool unobserved(const Route& current, bool online) const;
+    // The routes that went with the peer's advertisements: offline and
+    // unheard for kStaleRoutePeriods probe periods, removed here (the
+    // 2026-12-19 card: a route to an address that stopped being announced
+    // was probed forever). The node unlists itself from an endpoint whose
+    // last route went: ~RemoteNode() unlists by the routes in hand, so a
+    // node left in an endpoint's list with no route there is a dangling
+    // pointer at the endpoint's next detachAll().
+    std::vector<Route> expire(uint32_t nowMs);
     // The routes to probe now (offline ones, when their wait is over).
     std::vector<Route> dueProbes(uint32_t nowMs);
     // When dueProbes() next gives any.
@@ -160,6 +168,13 @@ private:
     bool ownProbe_ = false;
     static constexpr uint32_t kMaxProbeMs = 60000;
     static constexpr uint32_t kDefaultProbeMs = 5000;
+    // A route offline and unheard for this many probe periods has gone with
+    // the peer's advertisements: it ages out and is removed instead of
+    // probed forever (docs/DESIGN.md section 14.3). Five periods of the
+    // default 5 s advertisement: the three of silence that take the route
+    // offline (UdpLink peerTimeoutMs), then two of grace, so a
+    // multi-interface device re-advertising does not flap (Leo, 2026-12-19).
+    static constexpr uint32_t kStaleRoutePeriods = 5;
 };
 
 }  // namespace detail

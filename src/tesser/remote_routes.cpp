@@ -399,6 +399,33 @@ void RouteTable::inheritProbe(Api* api) {
     if (!ownProbe_) useProbe(ms);
 }
 
+std::vector<RouteTable::Route> RouteTable::expire(uint32_t nowMs) {
+    std::vector<Route> gone;
+    MutexGuard guard(mutex_);
+    // A route offline and unheard for kStaleRoutePeriods probe periods went
+    // with the peer's advertisements (the 2026-12-19 card: gledopto-d probed
+    // an old AutoIP address for days). It is removed, not probed forever;
+    // the address comes back with the peer's next advertisement (the mount
+    // adds the route again). A route never heard (heardMs 0) is not aged:
+    // its address announced nothing to age out of.
+    uint32_t period = probeMs_ ? probeMs_ : kDefaultProbeMs;
+    for (size_t i = 0; i < routes_.size();) {
+        const Route& r = routes_[i].route;
+        if (r.online || !r.heardMs || nowMs - r.heardMs < kStaleRoutePeriods * period) {
+            i++;
+            continue;
+        }
+        if (lastEndpoint_ == r.endpoint && lastPeer_ == r.peer) {
+            lastEndpoint_ = nullptr;
+            lastPeer_ = PeerAddress();
+        }
+        gone.push_back(r);
+        routes_.erase(routes_.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+    if (!gone.empty()) updateOnlineLocked();
+    return gone;
+}
+
 std::vector<RouteTable::Route> RouteTable::dueProbes(uint32_t nowMs) {
     std::vector<Route> probes;
     MutexGuard guard(mutex_);

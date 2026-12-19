@@ -157,6 +157,10 @@ public:
     // be destroyed under the API lock, which that call may be waiting for.
     void addRemote(RemoteNode* remote) { mounts_.addRemote(remote); }
     void removeRemote(RemoteNode* remote) { mounts_.removeRemote(remote); }
+    // The node's last route through this endpoint went (it aged out with the
+    // peer's advertisements): the node leaves the list now, without
+    // removeRemote()'s wait — it lives on by its other routes.
+    void unlistRemote(RemoteNode* remote) { mounts_.unlistRemote(remote); }
     void routeAdded(RemoteNode* remote, const PeerAddress& peer) { mounts_.routeAdded(remote, peer); }
     // Used by PeerClient: notifications from `peer` are queued in `inbox`.
     void addClient(const PeerAddress& peer, std::shared_ptr<ClientInbox> inbox);

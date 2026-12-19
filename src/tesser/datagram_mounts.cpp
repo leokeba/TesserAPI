@@ -45,6 +45,11 @@ void Mounter::removeRemote(RemoteNode* remote) {
     }
 }
 
+void Mounter::unlistRemote(RemoteNode* remote) {
+    MutexGuard guard(ep_.mutex_);
+    unlistLocked(remote);
+}
+
 void Mounter::unlistLocked(const RemoteNode* remote) {
     for (size_t i = 0; i < remotes_.size(); i++) {
         if (remotes_[i] == remote) {

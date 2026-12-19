@@ -30,6 +30,13 @@ inline std::string hex(const uint8_t* b, size_t n) {
     return s;
 }
 
+// Whether any of these routes goes through `peer`.
+inline bool hasPeer(const std::vector<RemoteNode::Route>& routes, const PeerAddress& p) {
+    for (const RemoteNode::Route& r : routes)
+        if (r.peer == p) return true;
+    return false;
+}
+
 // A device at 192.168.1.20 and MAC addr(0x7c), and a master at 192.168.1.1
 // and addr(1) that mounts it under /peers over both links. One clock (the
 // UDP network's) drives everything.
@@ -891,6 +898,67 @@ TEST(route_a_dead_route_probe_goes_once) {
     CHECK_EQ(probes, 1);
     CHECK_EQ(r.gwUdp.stats().failed - failed, 0u);
     CHECK_EQ(r.gwUdp.stats().retransmits - retx, 0u);
+}
+
+// A route to an address the peer no longer announces: the device's UDP
+// advertisements stop reaching the master (as when a device reboots onto a
+// new AutoIP address — the 2026-12-19 card: gledopto-d, 4.7 d uptime, probed
+// gledopto-c's old ethernet address for days, failed 1173→1179, retransmits
+// 6704→6738 over ~55 min, the route in /sys/peers the whole time). The route
+// must age out after several advertisement periods without the address —
+// Leo, 2026-12-19: not just one, so a multi-interface device re-advertising
+// doesn't flap — and a route that comes back must be restored. Nothing
+// removes a route today: RouteTable::detach (src/tesser/remote_routes.cpp:255)
+// is the only removal, and dueProbes (:402) probes an offline route forever.
+TEST(route_stale_address_ages_out) {
+    Defaults d;
+    RemoteNode::setDefaultRouteOrder({TransportKind::Udp, TransportKind::NowTP});
+    Rig r;
+    RemoteNode& n = r.node();
+    CHECK_EQ(n.routes().size(), 2u);
+    CHECK(r.kind() == TransportKind::Udp);
+
+    // The device's UDP goes quiet: its advertisements and replies stop
+    // reaching the master (everything from it is dropped). The peer times
+    // out silent (UdpLink peerTimeoutMs, three advertisement periods), the
+    // route goes offline and traffic fails over to NowTP — the offline route
+    // is probed while it lingers, as route_a_dead_route_probe_goes_once has.
+    uint32_t probes = 0;
+    r.net.lose = [&probes](const udp_cases::Net::Datagram& dm) {
+        if (dm.from == ip(20)) return true;  // the device's UDP: dropped
+        if (dm.to == ip(20)) {
+            probes++;  // the master's probes of the stale route
+            return false;
+        }
+        return false;
+    };
+    r.advance(16000);
+    CHECK(r.kind() == TransportKind::NowTP);  // failed over
+    CHECK(n.online());
+    CHECK(hasPeer(n.routes(), ip(20)));  // offline, not gone
+
+    // Ages out: several advertisement periods without the address (five
+    // default periods from the last message: three of silence take it
+    // offline, two of grace), it is removed instead of probed forever.
+    r.advance(15000);
+    CHECK(!hasPeer(n.routes(), ip(20)));
+    CHECK_EQ(n.routes().size(), 1u);
+    CHECK(n.online());  // NowTP still carries the node
+
+    // Nothing probes the gone address any more (before the fix: one
+    // datagram per round, forever — the card's measured cost).
+    uint32_t afterRemoval = probes;
+    r.advance(25000);  // past the round that would follow: 20 s after the one that took the route
+    CHECK_EQ(probes, afterRemoval);
+
+    // Back: the device's next advertisement restores the route (the mount
+    // re-adds it; the order puts UDP back in use).
+    r.net.lose = nullptr;
+    r.advance(6000);
+    CHECK(hasPeer(n.routes(), ip(20)));
+    CHECK_EQ(n.routes().size(), 2u);
+    CHECK(r.kind() == TransportKind::Udp);
+    CHECK(n.online());
 }
 
 TEST(route_order_text) {
