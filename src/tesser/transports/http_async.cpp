@@ -129,6 +129,9 @@ struct RelayJob {
 }  // namespace
 
 bool HttpServer::relayAsync(httpd_req_t* req, std::unique_ptr<FileTransfer>& file, bool upload) {
+    // Reached when dispatchRemote found both workers busy: the fallback was
+    // taken, counted whatever the task creation makes of it (relayFallbacks()).
+    relayFallbacks_.fetch_add(1);
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 3, 0)
     httpd_req_t* async = nullptr;
     if (httpd_req_async_handler_begin(req, &async) != ESP_OK) return false;

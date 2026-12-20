@@ -124,6 +124,12 @@ public:
     };
     WorkStats workStats() const;
 
+    // How often a file op below a remote node took the relayAsync fallback:
+    // both tesser_remote workers were busy (section 10.2), so the transfer ran
+    // on a tesser_relay task instead of a worker. The path logs nothing, so
+    // this is the only view a running board has of how often it was taken.
+    uint32_t relayFallbacks() const { return relayFallbacks_.load(); }
+
     // Used by deferred replies.
     struct DeferredState;
     void answerAsync(DeferredState* st, bool timedOut);
@@ -209,6 +215,7 @@ private:
     mutable Mutex asyncMutex_{kRankLeaf, "http async"};
     std::vector<DeferredState*> async_;
     std::atomic<int> remoteJobs_{0};  // requests below remote nodes on workers
+    std::atomic<uint32_t> relayFallbacks_{0};  // relayAsync fallbacks taken (relayFallbacks())
     struct esp_timer* asyncTimer_ = nullptr;
     friend class HttpReply;
 };
