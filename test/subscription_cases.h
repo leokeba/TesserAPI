@@ -325,21 +325,29 @@ TEST(sub_watch_baseline_at_subscribe) {
 TEST(sub_limits_unsub_and_drop) {
     cases::Device d;
     FakeSubscriber s, t;
-    for (int i = 0; i < 4; i++) CHECK_EQ(subscribe(d.api, &s, "/lamp").status, Status::Ok);
-    CHECK_EQ(subscribe(d.api, &s, "/lamp").status, Status::Busy);
-    CHECK_EQ(subscribe(d.api, &t, "/config").status, Status::Ok);
-
-    CHECK_EQ(request(d.api, &s, Op::Unsubscribe, "/lamp").body, "4");
-    CHECK_EQ(request(d.api, &s, Op::Unsubscribe, "/lamp").body, "0");
+    // A duplicate subscribe adds nothing (docs/DESIGN.md section 11), so the
+    // per-client budget fills with distinct paths.
+    CHECK_EQ(subscribe(d.api, &s, "/lamp").status, Status::Ok);
+    CHECK_EQ(subscribe(d.api, &s, "/lamp").status, Status::Ok);  // the duplicate: nothing added
     CHECK_EQ(d.api.subscriptionCount(), 1u);
+    CHECK_EQ(subscribe(d.api, &s, "/sensors").status, Status::Ok);
+    CHECK_EQ(subscribe(d.api, &s, "/config").status, Status::Ok);
+    CHECK_EQ(subscribe(d.api, &s, "/config/numbers").status, Status::Ok);
+    CHECK_EQ(d.api.subscriptionCount(), 4u);
+    CHECK_EQ(subscribe(d.api, &s, "/lamp").status, Status::Busy);  // budget full
+
+    CHECK_EQ(subscribe(d.api, &t, "/lamp/on").status, Status::Ok);
+    CHECK_EQ(request(d.api, &s, Op::Unsubscribe, "/lamp").body, "1");
+    CHECK_EQ(request(d.api, &s, Op::Unsubscribe, "/lamp").body, "0");
+    CHECK_EQ(d.api.subscriptionCount(), 4u);  // s: three, t: one
     d.api.dropSubscriber(&t);
-    CHECK_EQ(d.api.subscriptionCount(), 0u);
+    CHECK_EQ(d.api.subscriptionCount(), 3u);
 
     CHECK_EQ(subscribe(d.api, nullptr, "/lamp").status, Status::NotAllowed);
     CHECK_EQ(subscribe(d.api, &s, "/lamp/toggle").status, Status::NotAllowed);
     CHECK_EQ(subscribe(d.api, &s, "/nope").status, Status::NotFound);
     CHECK_EQ(subscribe(d.api, &s, "/lamp", cases::keys("nope")).status, Status::NotFound);
-    CHECK_EQ(d.api.subscriptionCount(), 0u);  // failed snapshots don't subscribe
+    CHECK_EQ(d.api.subscriptionCount(), 3u);  // failed snapshots don't subscribe
 }
 
 TEST(sub_over_line_transport) {

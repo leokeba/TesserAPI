@@ -181,6 +181,27 @@ Status Api::subscriptionAllowed(Subscriber* subscriber) const {
 
 void Api::addSubscription(Subscription&& sub) {
     MutexGuard guard(mutex_);
+    // A second subscribe to one path by the same subscriber adds nothing
+    // (docs/DESIGN.md section 11): it would notify twice per change. The key
+    // is the one removeSubscriptions() matches on, so a single unsubscribe
+    // ends the subscription.
+    std::string_view clientPath = sub.wirePath.empty() ? std::string_view(sub.path) : std::string_view(sub.wirePath);
+    for (const Subscription& s : subs_) {
+        std::string_view have = s.wirePath.empty() ? std::string_view(s.path) : std::string_view(s.wirePath);
+        if (s.subscriber != sub.subscriber || have != clientPath || s.ceiling != sub.ceiling) continue;
+        // Already subscribed. A forwarded subscribe waiting for the remote's
+        // snapshot resolves its own request here: the subscription already
+        // held carries the client's interest, and the snapshot answers it.
+        if (sub.waiting) {
+            JsonWriter w(sub.waiting->begin(Status::Ok));
+            w.null();
+            detail::finishBody(*sub.waiting, w, sub.path);
+            sub.waiting->release();
+            sub.waiting = nullptr;
+            pendingDone();
+        }
+        return;
+    }
     sub.since = currentGeneration();
     subs_.push_back(std::move(sub));
 }

@@ -912,6 +912,8 @@ The §10.1 envelopes between nodes and clients on a LAN, Ethernet or Wi-Fi, thro
 ← {"id": 4, "status": "ok", "body": 1}                                       // subscriptions removed
 ```
 
+A second `sub` by the same client to one path at the same `ceiling` (§13.1) adds nothing: the client holds one subscription, a change notifies it once, and a single `unsub` ends it. Subscriptions at different levels stay distinct (§13.1).
+
 **Options:**
 
 | Option | Meaning |

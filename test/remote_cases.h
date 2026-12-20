@@ -886,7 +886,9 @@ TEST(sub_line_close_frees_the_cap) {
     // The remote holds nothing from the dead sessions...
     CHECK_EQ(r.device.api.subscriptionCount(), 0u);
     // ...and a new session can still subscribe up to the cap: four subs,
-    // none refused, sharing one upstream subscription on the remote.
+    // none refused (the gateway holds one: a duplicate subscribe to one path
+    // adds nothing, docs/DESIGN.md section 11), sharing one upstream
+    // subscription on the remote.
     cases::Lines fresh;
     tesser::LineTransport next(r.gateway, [&](const char* data, size_t n) { fresh.add(data, n); });
     for (int i = 0; i < 4; i++) {
@@ -894,7 +896,7 @@ TEST(sub_line_close_frees_the_cap) {
         next.feed(sub.data(), sub.size());
         r.net.run();
     }
-    CHECK_EQ(r.gateway.subscriptionCount(), 4u);
+    CHECK_EQ(r.gateway.subscriptionCount(), 1u);  // dedup: the four subscribes are one
     CHECK_EQ(r.device.api.subscriptionCount(), 1u);
     CHECK_EQ(fresh.out.size(), 4u);
     for (const std::string& out : fresh.out) CHECK(out.find("\"status\":\"ok\"") != std::string::npos);

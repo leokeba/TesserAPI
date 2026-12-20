@@ -205,10 +205,10 @@ TEST(client_peer) {
 // 157-160). A PeerClient over the in-memory datagram link subscribes to a path
 // twice: the second subscribe finds the path already tracked and takes the
 // known-path branch without adding a second entry (dedup). Unsubscribing takes
-// the same branch and erases that one entry. The server keeps one subscription
-// per subscribe request (no server-side dedup) and a single unsubscribe drops
-// all of a path's subscriptions, so d.api.subscriptionCount() runs 1 -> 2 -> 0
-// and the client's tracked set is empty by the time its destructor runs.
+// the same branch and erases that one entry. The server dedups the second
+// subscribe too (Api::addSubscription, Leo's call 2026-12-19), so
+// d.api.subscriptionCount() runs 1 -> 1 -> 0 and the client's tracked set is
+// empty by the time its destructor runs.
 TEST(client_peer_sub_dedup) {
     cases::Device d;
     datagram_cases::Net net;
@@ -228,7 +228,7 @@ TEST(client_peer_sub_dedup) {
         CHECK(c.subscribe("/lamp", log.handler()));
         net.run();
         c.process();
-        CHECK_EQ(d.api.subscriptionCount(), 2u);  // the server counts per request
+        CHECK_EQ(d.api.subscriptionCount(), 1u);  // the server's addSubscription dedups: nothing added
 
         // Unsubscribe: the known-path branch erases the tracked entry (159) and
         // the server drops the path's subscriptions.
@@ -242,6 +242,53 @@ TEST(client_peer_sub_dedup) {
     net.run();
     CHECK_EQ(d.api.subscriptionCount(), 0u);
     CHECK_EQ(ep.pendingCalls(), 0u);
+}
+
+// A double-subscribe to one path notifies twice per change unless the server
+// dedups it: Api::addSubscription kept one subscription per subscribe request,
+// and both fanned out on poll(), while the client's own tracked set dedups the
+// path (client.cpp 157-162). Leo's call (2026-12-19): a second subscribe to
+// the same path by the same subscriber adds nothing, one change notifies once,
+// and one unsubscribe removes the subscription. Both halves are pinned here.
+TEST(client_peer_double_sub) {
+    cases::Device d;
+    datagram_cases::Net net;
+    tesser::DatagramEndpoint server(&d.api, tesser::TransportKind::NowTP, net.sender(addr(2)), net.clockFn());
+    tesser::DatagramEndpoint ep(nullptr, tesser::TransportKind::NowTP, net.sender(addr(1)), net.clockFn());
+    net.nodes = {{addr(1), &ep}, {addr(2), &server}};
+    Log log;
+    {
+        tesser::PeerClient c(ep, addr(2));
+        log.watch(c);
+        CHECK(c.subscribe("/lamp", log.handler()));
+        CHECK(c.subscribe("/lamp", log.handler()));  // the second subscribe: the card's bug
+        net.run();
+        c.process();
+        CHECK_EQ(d.api.subscriptionCount(), 1u);  // the second subscribe added nothing
+
+        // One change to a watched key: one notification, not one per
+        // subscription.
+        cases::set(d.api, "/lamp/on", "true");
+        d.api.poll(1000);
+        net.run();
+        c.process();
+
+        // How many change notifications did that one change produce?
+        size_t changes = 0;
+        for (const std::string& line : log.lines)
+            if (line.find("{\"op\":\"change\"") == 0) changes++;
+        CHECK_EQ(changes, 1u);
+        CHECK_EQ(log.last(), "{\"op\":\"change\",\"path\":\"/lamp\",\"body\":{\"on\":true}}");
+
+        // One unsubscribe removes the subscription.
+        CHECK(c.unsubscribe("/lamp", log.handler()));
+        net.run();
+        c.process();
+        CHECK_EQ(d.api.subscriptionCount(), 0u);
+    }
+    // The client is gone with nothing left to undo.
+    net.run();
+    CHECK_EQ(d.api.subscriptionCount(), 0u);
 }
 
 }  // namespace client_cases
