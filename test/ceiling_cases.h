@@ -167,15 +167,20 @@ TEST(ceiling_forwarded_requests) {
 
 TEST(ceiling_fan_out) {
     // '*' forwards each match with the client's level.
-    Rig r;
-    tesser::Object& peers = r.gateway.object("peers");
-    peers.remote("a", r.gatewayEnd, addr(2));
-    peers.remote("b", r.gatewayEnd, addr(2));
-    Client anon(r.gateway, Access::Public), admin(r.gateway, Access::Admin);
-    CHECK(anon.call(r, Op::Set, "/peers/*/net/port", "82").status != Status::Ok);
-    CHECK_EQ(r.device.port, 80);
-    CHECK_EQ(admin.call(r, Op::Set, "/peers/*/net/port", "82").status, Status::Ok);
-    CHECK_EQ(r.device.port, 82);
+    // Heap-allocated, not on the stack: TSan's lock-order graph is keyed by
+    // mutex address, and this Rig's endpoints' (and gateway Api's) mutexes
+    // reused stack addresses a FileTransfer's mutex took in
+    // file_busy_per_path, merging the two into a false lock-order-inversion
+    // cycle in full-suite TSan runs.
+    auto r = std::make_unique<Rig>();
+    tesser::Object& peers = r->gateway.object("peers");
+    peers.remote("a", r->gatewayEnd, addr(2));
+    peers.remote("b", r->gatewayEnd, addr(2));
+    Client anon(r->gateway, Access::Public), admin(r->gateway, Access::Admin);
+    CHECK(anon.call(*r, Op::Set, "/peers/*/net/port", "82").status != Status::Ok);
+    CHECK_EQ(r->device.port, 80);
+    CHECK_EQ(admin.call(*r, Op::Set, "/peers/*/net/port", "82").status, Status::Ok);
+    CHECK_EQ(r->device.port, 82);
 }
 
 TEST(ceiling_old_nodes_fail_closed) {
