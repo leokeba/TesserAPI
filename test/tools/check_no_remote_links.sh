@@ -41,12 +41,16 @@ if [ ! -f "$elf" ]; then
     exit 2
 fi
 
-target=$(sed -n 's/^CONFIG_IDF_TARGET="\(.*\)"/\1/p' "$build/sdkconfig" | head -1)
+# The target from the header ESP-IDF generates in every build directory:
+# sdkconfig itself sits in the project directory unless the build passed
+# -DSDKCONFIG (CI's builds don't, the bench's do).
+config=$build/config/sdkconfig.h
+target=$(sed -n 's/^#define CONFIG_IDF_TARGET "\(.*\)"/\1/p' "$config" 2>/dev/null | head -1)
 case $target in
     esp32 | esp32s2 | esp32s3) nm=xtensa-esp32-elf-nm ;;
     esp32c2 | esp32c3 | esp32c5 | esp32c6 | esp32h2 | esp32p4) nm=riscv32-esp-elf-nm ;;
     *)
-        echo "error: unknown target '$target' in $build/sdkconfig" >&2
+        echo "error: unknown target '$target' in $config" >&2
         exit 2
         ;;
 esac
