@@ -119,6 +119,22 @@ public:
     bool liveOn(const DatagramEndpoint& by, const PeerAddress& from) const;
 
 private:
+    // A route left by a switch, held until its renewal on the new route
+    // delivers (or the hold's bound expires): more than one can be held
+    // when a second switch happens while the first renewal is in flight.
+    struct HeldRoute {
+        DatagramEndpoint* endpoint;
+        PeerAddress peer;
+        uint32_t heldSinceMs;  // when rerouted() recorded it (its hold's bound runs from here)
+    };
+    // Records `endpoint`/`peer` as held, unless already held.
+    static void holdRoute(std::vector<HeldRoute>& held, DatagramEndpoint* endpoint, const PeerAddress& peer,
+                          uint32_t nowMs) {
+        for (const auto& h : held)
+            if (h.endpoint == endpoint && h.peer == peer) return;
+        held.push_back(HeldRoute{endpoint, peer, nowMs});
+    }
+
     // One subscription to the remote node, shared by local subscribers at
     // one level.
     struct Upstream {
@@ -137,9 +153,7 @@ private:
         PeerAddress routeP;                  // the device's address on it
         DatagramEndpoint* pendingE = nullptr;  // the route a subscribe in flight went on
         PeerAddress pendingP;
-        DatagramEndpoint* oldE = nullptr;  // the route to unsubscribe once a renewal delivers
-        PeerAddress oldP;
-        uint32_t oldHeldSinceMs = 0;  // when rerouted() recorded oldE (its hold's bound runs from here)
+        std::vector<HeldRoute> oldRoutes;  // routes held until a renewal delivers
     };
     // Under mutex_.
     Upstream* find(std::string_view rest, Access level);
@@ -157,9 +171,7 @@ private:
     uint32_t lastSubscribeMs_ = 0;
     std::atomic<bool> subscribing_{false};
     bool subscribedOnce_ = false;
-    DatagramEndpoint* mirrorOldE_ = nullptr;  // the route to unsubscribe once the mirror renews
-    PeerAddress mirrorOldP_;
-    uint32_t mirrorOldHeldSinceMs_ = 0;  // when rerouted() recorded mirrorOldE_ (its hold's bound)
+    std::vector<HeldRoute> mirrorOldRoutes_;  // routes held until the mirror renews
     // How long a rerouted subscription may hold its old route: the call
     // timeout (`callTimeoutMs`, 0 for the endpoint default), or one
     // stale-renewal retry (2 s), whichever is shorter (docs/DESIGN.md

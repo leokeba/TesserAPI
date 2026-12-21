@@ -289,25 +289,40 @@ void UpstreamCache::renew(RemoteContext node, uint32_t nowMs) {
     std::vector<Expired> expired;
     std::vector<Renewal> renew;
     RemoteRoute cur;
+    bool haveCur = node.route(cur);
     uint32_t callTimeout = node.timeoutMs();
-    if (!callTimeout && node.route(cur)) callTimeout = cur.endpoint->timeoutMs();
+    if (!callTimeout && haveCur) callTimeout = cur.endpoint->timeoutMs();
     uint32_t bound = holdBoundMs(callTimeout);
     {
         MutexGuard guard(mutex_);
         for (auto& u : upstreams_) {
-            if (u->ready && u->oldE && nowMs - u->oldHeldSinceMs >= bound) {
-                // The renewal on the new route hasn't answered within the
-                // hold's bound: drop the old route anyway, and take
-                // notifications from the pending route from here on (its
-                // subscription may be taken by the renewal still in
-                // flight, or by the next retry) (docs/DESIGN.md 14.3).
-                expired.push_back(Expired{u->rest, u->level, u->oldE, u->oldP});
-                u->oldE = nullptr;
-                u->oldHeldSinceMs = 0;
-                if (u->pendingE) {
-                    u->routeE = u->pendingE;
-                    u->routeP = u->pendingP;
+            if (u->ready && !u->oldRoutes.empty()) {
+                std::vector<HeldRoute> kept;
+                for (const auto& h : u->oldRoutes) {
+                    // Never expire the route in use: a second switch may
+                    // have brought a held route back (its entry stays
+                    // until the renewal on it answers).
+                    if (haveCur && h.endpoint == cur.endpoint && h.peer == cur.peer) {
+                        kept.push_back(h);
+                        continue;
+                    }
+                    if (nowMs - h.heldSinceMs >= bound) {
+                        // The renewal on the new route hasn't answered
+                        // within the hold's bound: drop the old route
+                        // anyway, and take notifications from the pending
+                        // route from here on (its subscription may be
+                        // taken by the renewal still in flight, or by the
+                        // next retry) (docs/DESIGN.md 14.3).
+                        expired.push_back(Expired{u->rest, u->level, h.endpoint, h.peer});
+                        if (haveCur && u->pendingE == cur.endpoint && u->pendingP == cur.peer) {
+                            u->routeE = u->pendingE;
+                            u->routeP = u->pendingP;
+                        }
+                    } else {
+                        kept.push_back(h);
+                    }
                 }
+                u->oldRoutes = std::move(kept);
             }
             if (u->subscribing || !u->ready) continue;
             uint32_t every = u->stale ? 2000 : refreshMs_;
@@ -341,9 +356,10 @@ void UpstreamCache::nextTick(Deadline& d) const {
         // retry, 2 s); wake then even while its renewal is in flight, so
         // renew() can drop it (a shorter call timeout wakes earlier, on
         // the call's own deadline).
-        if (u->ready && u->oldE) d.at(u->oldHeldSinceMs + 2000);
+        if (u->ready)
+            for (const auto& h : u->oldRoutes) d.at(h.heldSinceMs + 2000);
     }
-    if (mirrorOldE_) d.at(mirrorOldHeldSinceMs_ + 2000);  // held old route: as for upstreams above
+    for (const auto& h : mirrorOldRoutes_) d.at(h.heldSinceMs + 2000);  // held old routes: as above
     if (!mirror_ || subscribing_) return;
     if (subscribedOnce_) {
         d.at(lastSubscribeMs_ + (hasCopy_ ? refreshMs_ : 2000));
@@ -357,22 +373,24 @@ void UpstreamCache::refreshMirror(RemoteContext node, const RemoteRoute& cur, ui
     // forwarded subscriptions (docs/DESIGN.md section 14.3): drop it
     // anyway when the renewal hasn't answered in time.
     {
-        DatagramEndpoint* oldE = nullptr;
-        PeerAddress oldP;
+        std::vector<HeldRoute> expired;
         {
             MutexGuard guard(mutex_);
-            if (mirrorOldE_ && nowMs - mirrorOldHeldSinceMs_ >= holdBoundMs(node.timeoutMs() ? node.timeoutMs() : cur.endpoint->timeoutMs())) {
-                oldE = mirrorOldE_;
-                oldP = mirrorOldP_;
-                mirrorOldE_ = nullptr;
-                mirrorOldHeldSinceMs_ = 0;
+            std::vector<HeldRoute> kept;
+            uint32_t bound = holdBoundMs(node.timeoutMs() ? node.timeoutMs() : cur.endpoint->timeoutMs());
+            for (const auto& h : mirrorOldRoutes_) {
+                if (nowMs - h.heldSinceMs >= bound) expired.push_back(h);
+                else kept.push_back(h);
             }
+            mirrorOldRoutes_ = std::move(kept);
         }
-        if (oldE && node.node().hasRoute(oldE, oldP)) {
-            Query unsub;
-            unsub.ceiling = mirrorLevel_;
-            oldE->request(oldP, Op::Unsubscribe, node.remotePath(), std::string_view(), [](Status, JsonVariantConst) {},
-                          unsub, node.timeoutMs(), &node.node());
+        for (const auto& h : expired) {
+            if (node.node().hasRoute(h.endpoint, h.peer)) {
+                Query unsub;
+                unsub.ceiling = mirrorLevel_;
+                h.endpoint->request(h.peer, Op::Unsubscribe, node.remotePath(), std::string_view(),
+                                    [](Status, JsonVariantConst) {}, unsub, node.timeoutMs(), &node.node());
+            }
         }
     }
     if (!mirror_ || subscribing_) return;
@@ -390,15 +408,12 @@ void UpstreamCache::refreshMirror(RemoteContext node, const RemoteRoute& cur, ui
     cur.endpoint->request(
         cur.peer, Op::Unsubscribe, node.remotePath(), std::string_view(), [](Status, JsonVariantConst) {}, unsub,
         node.timeoutMs(), &node.node());
-    DatagramEndpoint* oldE = nullptr;
-    PeerAddress oldP;
+    std::vector<HeldRoute> oldRoutes;
     Access mirrorLevel = mirrorLevel_;
     {
         MutexGuard guard(mutex_);
-        if (mirrorOldE_ && (mirrorOldE_ != cur.endpoint || !(mirrorOldP_ == cur.peer))) {
-            oldE = mirrorOldE_;
-            oldP = mirrorOldP_;
-        }
+        for (const auto& h : mirrorOldRoutes_)
+            if (h.endpoint != cur.endpoint || !(h.peer == cur.peer)) oldRoutes.push_back(h);
     }
     Query q;
     q.interval = mirrorIntervalMs_;
@@ -411,7 +426,7 @@ void UpstreamCache::refreshMirror(RemoteContext node, const RemoteRoute& cur, ui
     // heap 2 KB below its floor (DEVKIT-V3 mirroring DEVKIT-R1).
     bool sent = cur.endpoint->requestRaw(
         cur.peer, Op::Subscribe, node.remotePath(), JsonVariantConst(),
-        [node, oldE, oldP, mirrorLevel](OwnedBody body) {
+        [node, oldRoutes, mirrorLevel](OwnedBody body) {
             // The reply's body, a view into the received buffer (valid for
             // this call; parsed synchronously below).
             std::string_view text = body.body();
@@ -428,22 +443,28 @@ void UpstreamCache::refreshMirror(RemoteContext node, const RemoteRoute& cur, ui
                 if (!c.hasCopy_) c.copy_.clear();
             }
             node.changed();
-            // The renewed subscription has delivered: drop the old route's
-            // held mirror subscription (docs/DESIGN.md section 14.3).
-            if (oldE) {
-                bool drop = false;
+            // The renewed subscription has delivered: drop the held old
+            // routes' mirror subscriptions (docs/DESIGN.md section 14.3).
+            {
+                std::vector<HeldRoute> drop;
                 {
                     MutexGuard guard(c.mutex_);
-                    if (c.mirrorOldE_ == oldE && c.mirrorOldP_ == oldP) {
-                        c.mirrorOldE_ = nullptr;
-                        drop = true;
+                    for (const auto& h : oldRoutes) {
+                        for (size_t i = 0; i < c.mirrorOldRoutes_.size(); i++) {
+                            if (c.mirrorOldRoutes_[i].endpoint == h.endpoint && c.mirrorOldRoutes_[i].peer == h.peer) {
+                                drop.push_back(h);
+                                c.mirrorOldRoutes_.erase(c.mirrorOldRoutes_.begin() +
+                                                         static_cast<std::ptrdiff_t>(i));
+                                break;
+                            }
+                        }
                     }
                 }
-                if (drop) {
+                for (const auto& h : drop) {
                     Query oldUnsub;
                     oldUnsub.ceiling = mirrorLevel;
-                    oldE->request(oldP, Op::Unsubscribe, node.remotePath(), std::string_view(),
-                                  [](Status, JsonVariantConst) {}, oldUnsub, node.timeoutMs(), &node.node());
+                    h.endpoint->request(h.peer, Op::Unsubscribe, node.remotePath(), std::string_view(),
+                                        [](Status, JsonVariantConst) {}, oldUnsub, node.timeoutMs(), &node.node());
                 }
             }
         },
@@ -459,23 +480,39 @@ void UpstreamCache::rerouted(RemoteContext node, const RemoteRoute& from, uint32
     // to arrive on. answered() and refreshMirror() drop them then. (A lost
     // route's subscriptions end on their own: the device fails to deliver.)
     bool dropOld = from.endpoint && from.online && node.node().hasRoute(from.endpoint, from.peer);
+    // A switch while a previous renewal is still in flight: the route left
+    // is the one that renewal was heading to, and its subscription is still
+    // held from the first switch. Hold it too, so it isn't forgotten when
+    // the new renewal answers (a lost route's subscription, with no hold
+    // in flight, ends on its own: the device fails to deliver).
+    bool holdLeft = from.endpoint && node.node().hasRoute(from.endpoint, from.peer);
+    // The new route in use: a held entry for it is no longer old -- its
+    // subscription is renewed on the way in, and its hold starts afresh
+    // if a later switch leaves it again.
+    RemoteRoute cur;
+    bool haveCur = node.route(cur);
     MutexGuard guard(mutex_);
     for (auto& u : upstreams_) {
         if (!u->ready) continue;
         u->stale = true;  // renewed below, on the new route
         u->lastSubscribeMs = nowMs - 2000;
-        if (dropOld) {
-            u->oldE = from.endpoint;
-            u->oldP = from.peer;
-            u->oldHeldSinceMs = nowMs;  // the hold is bounded from here (holdBoundMs)
+        if (dropOld || (holdLeft && !u->oldRoutes.empty())) holdRoute(u->oldRoutes, from.endpoint, from.peer, nowMs);
+        if (haveCur) {
+            std::vector<HeldRoute> kept;
+            for (const auto& h : u->oldRoutes)
+                if (h.endpoint != cur.endpoint || !(h.peer == cur.peer)) kept.push_back(h);
+            u->oldRoutes = std::move(kept);
         }
     }
     if (mirror_) {
         subscribedOnce_ = false;  // refreshMirror() subscribes again at once
-        if (dropOld) {
-            mirrorOldE_ = from.endpoint;
-            mirrorOldP_ = from.peer;
-            mirrorOldHeldSinceMs_ = nowMs;
+        if (dropOld || (holdLeft && !mirrorOldRoutes_.empty()))
+            holdRoute(mirrorOldRoutes_, from.endpoint, from.peer, nowMs);
+        if (haveCur) {
+            std::vector<HeldRoute> kept;
+            for (const auto& h : mirrorOldRoutes_)
+                if (h.endpoint != cur.endpoint || !(h.peer == cur.peer)) kept.push_back(h);
+            mirrorOldRoutes_ = std::move(kept);
         }
     }
 }
@@ -748,9 +785,7 @@ void UpstreamCache::answered(RemoteContext node, const std::string& rest, Access
     if (!api) return;
     bool again = false;
     uint32_t interval = 0;
-    bool unsubOld = false;
-    DatagramEndpoint* oldE = nullptr;
-    PeerAddress oldP;
+    std::vector<HeldRoute> unsubOld;
     {
         // Lock order: the API, then this cache.
         MutexGuard apiGuard(api->mutex());
@@ -815,14 +850,12 @@ void UpstreamCache::answered(RemoteContext node, const std::string& rest, Access
                 u->routeE = u->pendingE;
                 u->routeP = u->pendingP;
             }
-            if (u->oldE) {
-                if (u->oldE != u->routeE || u->oldP != u->routeP) {
-                    oldE = u->oldE;
-                    oldP = u->oldP;
-                    unsubOld = true;
-                }
-                u->oldE = nullptr;
+            // The renewal has delivered on the new route: drop every held
+            // old route except the one it just took over.
+            for (const auto& h : u->oldRoutes) {
+                if (h.endpoint != u->routeE || !(h.peer == u->routeP)) unsubOld.push_back(h);
             }
+            u->oldRoutes.clear();
         } else if (wasReady) {
             u->stale = true;  // keep the copy and the subscribers; retry soon
         }
@@ -894,11 +927,13 @@ void UpstreamCache::answered(RemoteContext node, const std::string& rest, Access
             again = true;
         }
     }
-    if (unsubOld && node.node().hasRoute(oldE, oldP)) {
-        Query unsub;
-        unsub.ceiling = level;
-        oldE->request(oldP, Op::Unsubscribe, node.remotePathOf(rest), std::string_view(),
-                      [](Status, JsonVariantConst) {}, unsub, node.timeoutMs(), &node.node());
+    for (const auto& h : unsubOld) {
+        if (node.node().hasRoute(h.endpoint, h.peer)) {
+            Query unsub;
+            unsub.ceiling = level;
+            h.endpoint->request(h.peer, Op::Unsubscribe, node.remotePathOf(rest), std::string_view(),
+                                [](Status, JsonVariantConst) {}, unsub, node.timeoutMs(), &node.node());
+        }
     }
     if (again && !send(node, rest, level, interval, true)) {
         MutexGuard guard(mutex_);
@@ -951,15 +986,13 @@ bool UpstreamCache::relayChange(RemoteContext node, const DatagramEndpoint& by, 
 
 void UpstreamCache::released(RemoteContext node, const std::string& rest, Access level) {
     bool found = false;
-    DatagramEndpoint* oldE = nullptr;
-    PeerAddress oldP;
+    std::vector<HeldRoute> oldRoutes;
     {
         MutexGuard guard(mutex_);
         for (size_t i = 0; i < upstreams_.size(); i++) {
             if (upstreams_[i]->rest != rest || upstreams_[i]->level != level) continue;
             found = upstreams_[i]->ready;  // still subscribing: answered() unsubscribes
-            oldE = upstreams_[i]->oldE;  // held while a renewal is in flight
-            oldP = upstreams_[i]->oldP;
+            oldRoutes = upstreams_[i]->oldRoutes;  // held while a renewal is in flight
             upstreams_.erase(upstreams_.begin() + static_cast<std::ptrdiff_t>(i));
             break;
         }
@@ -971,10 +1004,12 @@ void UpstreamCache::released(RemoteContext node, const std::string& rest, Access
         r.endpoint->request(
             r.peer, Op::Unsubscribe, node.remotePathOf(rest), std::string_view(), [](Status, JsonVariantConst) {},
             unsub, node.timeoutMs(), &node.node());
-        if (oldE && (oldE != r.endpoint || oldP != r.peer) && node.node().hasRoute(oldE, oldP)) {
-            oldE->request(
-                oldP, Op::Unsubscribe, node.remotePathOf(rest), std::string_view(), [](Status, JsonVariantConst) {},
-                unsub, node.timeoutMs(), &node.node());
+        for (const auto& h : oldRoutes) {
+            if ((h.endpoint != r.endpoint || !(h.peer == r.peer)) && node.node().hasRoute(h.endpoint, h.peer)) {
+                h.endpoint->request(
+                    h.peer, Op::Unsubscribe, node.remotePathOf(rest), std::string_view(), [](Status, JsonVariantConst) {},
+                    unsub, node.timeoutMs(), &node.node());
+            }
         }
     }
 }
