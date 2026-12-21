@@ -350,6 +350,49 @@ TEST(sub_limits_unsub_and_drop) {
     CHECK_EQ(d.api.subscriptionCount(), 3u);  // failed snapshots don't subscribe
 }
 
+// At the per-client cap of one line subscriber (maxSubscriptionsPerClient,
+// 4 slots), an events-only subscription (changes:false — the launcher's
+// events stream on "/") is admitted ahead of a changes-only auxiliary one
+// (Leo, 2026-12-19): it evicts a changes-only sub where a changes-only sub
+// would itself be refused Busy, and the cap still refuses further changes
+// subs. Same shape as sub_limits_unsub_and_drop, on the cap path.
+TEST(sub_events_priority_at_cap) {
+    cases::Device d;
+    FakeSubscriber s;
+    // Four changes-only aux subs fill the subscriber's cap (changes stays
+    // true, the default; events is off).
+    Query aux;
+    aux.events = false;
+    CHECK_EQ(subscribe(d.api, &s, "/lamp", aux).status, Status::Ok);
+    CHECK_EQ(subscribe(d.api, &s, "/sensors", aux).status, Status::Ok);
+    CHECK_EQ(subscribe(d.api, &s, "/config", aux).status, Status::Ok);
+    CHECK_EQ(subscribe(d.api, &s, "/config/numbers", aux).status, Status::Ok);
+    CHECK_EQ(d.api.subscriptionCount(), 4u);
+    // The events stream (changes:false, the launcher's "/") is admitted at
+    // the cap: it evicts the most recent changes-only aux sub, here
+    // /config/numbers. One in, one out: the cap is not raised.
+    Query events;
+    events.changes = false;
+    events.snapshot = false;
+    CHECK_EQ(subscribe(d.api, &s, "/", events).status, Status::Ok);
+    CHECK_EQ(d.api.subscriptionCount(), 4u);
+    // The evicted path notifies no more; the parent /config sub still does.
+    s.messages.clear();
+    cases::set(d.api, "/config/numbers/big", "5");
+    d.api.poll(1000);
+    CHECK_EQ(s.messages.size(), 1u);
+    if (s.messages.size() == 1)
+        CHECK_EQ(s.messages[0], "{\"op\":\"change\",\"path\":\"/config\",\"body\":{\"numbers\":{\"big\":5}}}");
+    // The events sub is live: an event under any path reaches it.
+    tesser::EventNode& line = d.api.object("log").event("line");
+    s.messages.clear();
+    line.emit(1);
+    CHECK_EQ(s.last(), "{\"op\":\"event\",\"path\":\"/log/line\",\"body\":1}");
+    // A changes-only sub is refused at the cap: the evicted slot does not
+    // come back to aux subs while the events sub holds it.
+    CHECK_EQ(subscribe(d.api, &s, "/config/numbers", aux).status, Status::Busy);
+}
+
 TEST(sub_over_line_transport) {
     cases::Device d;
     cases::Lines lines;

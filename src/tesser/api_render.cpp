@@ -598,6 +598,12 @@ void Handler::subscribe(Node& target) {
         return replyError(Status::NotAllowed, "subscribe to the list or array itself, not to its elements", base_);
     }
     Status allowed = api_.subscriptionAllowed(req_.subscriber);
+    if (allowed != Status::Ok && !req_.query.changes && req_.query.events) {
+        // Events streams come first at the cap (docs/DESIGN.md section 11):
+        // an events-only sub evicts one of the subscriber's changes-only
+        // subs. Without one to give, it is refused as any other sub is.
+        allowed = api_.evictChangesOnly(req_.subscriber);
+    }
     if (allowed != Status::Ok) return replyError(allowed, Reason::SubscriptionLimit, "too many subscriptions", base_);
     // Without this, the first sample after subscribing would become the
     // baseline, and a change made before it would never be notified.

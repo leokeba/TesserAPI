@@ -335,6 +335,10 @@ public:
     // Used by the request handler and EventNode.
     // Status::Ok, or Busy when a limit is reached.
     Status subscriptionAllowed(Subscriber* subscriber) const;
+    // Frees one of `subscriber`'s changes-only subscriptions (changes true,
+    // events false) for an events-only one at the per-client cap: the most
+    // recent goes first. Ok when one went; Busy when there is none to give.
+    Status evictChangesOnly(Subscriber* subscriber);
     void addSubscription(Subscription&& sub);
     // Samples the watch()ed values at and below `node`, marking those that
     // changed since the last sample. A subscription samples its subtree

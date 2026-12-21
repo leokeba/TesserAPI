@@ -936,7 +936,7 @@ A second `sub` by the same client to one path at the same `ceiling` (§13.1) add
 ```
 
 **Limits and cleanup:**
-- At most `maxSubscriptions` (16) subscriptions in total, and `maxSubscriptionsPerClient` (4) per client. Beyond that, `busy`.
+- At most `maxSubscriptions` (16) subscriptions in total, and `maxSubscriptionsPerClient` (4) per client. Beyond that, `busy`. An events-only subscription (`"changes": false`) takes precedence at the per-client cap: it evicts the subscriber's most recent changes-only subscription (`"events": false`) to take its slot; with none to evict, `busy`.
 - Notifications go through each transport's own bounded queue: NowTP's transmit queue, `httpd_queue_work` for WebSocket and HTTP streams. A slow client never causes unbounded allocation.
 - Subscriptions die with their client: WebSocket close, an HTTP stream's socket closed, NowTP peer lost, a `LineTransport` destroyed, or an explicit `unsub`. Those made above a client's level end when its token is revoked (§13.4).
 

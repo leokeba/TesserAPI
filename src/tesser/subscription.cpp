@@ -179,6 +179,21 @@ Status Api::subscriptionAllowed(Subscriber* subscriber) const {
     return mine >= config_.maxSubscriptionsPerClient ? Status::Busy : Status::Ok;
 }
 
+Status Api::evictChangesOnly(Subscriber* subscriber) {
+    MutexGuard guard(mutex_);
+    for (size_t i = subs_.size(); i > 0;) {
+        --i;
+        if (subs_[i].subscriber == subscriber && subs_[i].changes && !subs_[i].events) {
+            std::vector<Subscription> gone;
+            gone.push_back(std::move(subs_[i]));
+            subs_.erase(subs_.begin() + static_cast<std::ptrdiff_t>(i));
+            subscriptionsRemoved(gone, false);
+            return Status::Ok;
+        }
+    }
+    return Status::Busy;
+}
+
 void Api::addSubscription(Subscription&& sub) {
     MutexGuard guard(mutex_);
     // A second subscribe to one path by the same subscriber adds nothing
