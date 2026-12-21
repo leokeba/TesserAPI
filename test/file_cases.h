@@ -1,6 +1,7 @@
 // File nodes and transfers (docs/DESIGN.md section 4.6).
 #pragma once
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -649,21 +650,25 @@ TEST(file_busy_per_path) {
     Dir dir(api);
     tesser::Client admin;
     admin.authenticated = true;
-    FileTransfer a(api);
+    // Heap-allocated, not on the stack: TSan's lock-order graph is keyed by
+    // mutex address, and a stack FileTransfer here reused the address a
+    // DatagramEndpoint's mutex took in ceiling_fan_out, merging the two into
+    // a false lock-order-inversion cycle in full-suite TSan runs.
+    auto a = std::make_unique<FileTransfer>(api);
     tesser::StringReply reply;
-    CHECK(a.openUpload("/files/entries/cal.json/content", admin, 4, reply) == FileTransfer::Open::Ok);
+    CHECK(a->openUpload("/files/entries/cal.json/content", admin, 4, reply) == FileTransfer::Open::Ok);
     // The same file is busy (with or without a trailing slash), another isn't.
     CHECK(upload(api, "/files/entries/cal.json/content", "abcd", admin).find("\"busy\"") != std::string::npos);
     CHECK(download(api, "/files/entries/cal.json/content/", admin).find("\"busy\"") != std::string::npos);
     CHECK_EQ(download(api, "/files/entries/notes.txt/content", admin), "hello");
-    CHECK(a.write(reinterpret_cast<const uint8_t*>("abcd"), 4, reply));
-    a.finish(reply);
+    CHECK(a->write(reinterpret_cast<const uint8_t*>("abcd"), 4, reply));
+    a->finish(reply);
     CHECK_EQ(reply.body, "\"cal.json\"");
     CHECK_EQ(download(api, "/files/entries/cal.json/content", admin), "abcd");
     {
         // An abandoned transfer frees the path too.
-        FileTransfer b(api);
-        CHECK(b.openUpload("/files/entries/cal.json/content", admin, 4, reply) == FileTransfer::Open::Ok);
+        auto b = std::make_unique<FileTransfer>(api);
+        CHECK(b->openUpload("/files/entries/cal.json/content", admin, 4, reply) == FileTransfer::Open::Ok);
     }
     CHECK_EQ(dir.aborted, 1);
     CHECK_EQ(download(api, "/files/entries/cal.json/content", admin), "abcd");
