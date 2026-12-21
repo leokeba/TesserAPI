@@ -7,7 +7,10 @@ the first failback HIL two-board run on 2026-12-18). Run with:
   uv run --with pyserial python3 test/tools/check_serial_read.py
 Prints "pass=<n> fail=<n>"; exit 0 only when every case passes.
 """
+import contextlib
+import io
 import sys
+import types
 
 import serial_read
 
@@ -34,6 +37,47 @@ check('by-path port keeps its colons',
 # working, so a single-colon PORT:LABEL must parse exactly as it did before.
 r = serial_read.parse_ports(['/dev/cu.usbserial-0001:v3'])
 check('cp2102-style port still parses', r == [['/dev/cu.usbserial-0001', 'v3']], r)
+
+# Scenario: the card's done state is that a by-path port opens WHOLE and its
+# lines are labelled. With no board here, run serial_read.main() against a
+# fake serial that records the port string it was opened with and feeds canned
+# lines: the opened port must be the whole by-path path (the old split(':', 1)
+# opened '/dev/serial/by-path/pci-0000') and the printed lines must carry the
+# label from the last colon.
+opened = []
+
+
+class FakeSerial:
+    """Records the port string it was opened with; feeds canned lines."""
+
+    def __init__(self, port, baudrate, timeout):
+        opened.append(port)
+        self._buf = b'first line\nsecond line\n'
+
+    def read(self, n):
+        out, self._buf = self._buf[:n], self._buf[n:]
+        return out
+
+    def close(self):
+        pass
+
+
+out = io.StringIO()
+saved, saved_argv = serial_read.serial, sys.argv
+sys.argv = ['serial_read.py', '0.3',
+            '/dev/serial/by-path/pci-0000:00:14.0-usb-0:1.2:1.0-port0:devkit']
+serial_read.serial = types.SimpleNamespace(Serial=FakeSerial)
+try:
+    with contextlib.redirect_stdout(out):
+        serial_read.main()
+finally:
+    sys.argv, serial_read.serial = saved_argv, saved
+
+text = out.getvalue()
+check('by-path port opens whole and labels lines',
+      opened == ['/dev/serial/by-path/pci-0000:00:14.0-usb-0:1.2:1.0-port0']
+      and '[devkit] first line' in text and '[devkit] second line' in text,
+      {'opened': opened, 'out': text})
 
 print(f'pass={sum(results)} fail={len(results) - sum(results)}')
 sys.exit(0 if all(results) else 1)
