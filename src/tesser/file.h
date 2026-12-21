@@ -122,7 +122,7 @@ public:
 // NotFile, as locally. With Remotes::Return, opening returns Open::Remote
 // with the relay in relay(), for the caller to drive without waiting
 // (FileSession does this).
-class FileTransfer : public TransferHolder {
+class FileTransfer final : public TransferHolder {
 public:
     enum class Open {
         NotFile,  // the path isn't a file node: handle the request as usual
