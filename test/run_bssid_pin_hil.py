@@ -1,0 +1,233 @@
+"""Repeatable two-board HIL run of the BSSID pin (card test-hardware-bssid-pin).
+
+test/hardware's connectWifi() (main/network.cpp:49) joins whichever same-SSID
+access point is strongest where the board sits. On this bench the boards land
+on different ones: devkit-2 on 44:d1:fa:9d:d4:b1 (channel 7), both gledoptos
+on 44:d1:fa:9d:d4:69 (channel 4, four resets never flipped them). ESP-NOW
+needs one channel, so the two-board suites (e2e_nowtp, e2e_gateway, e2e_udp,
+e2e_routes) fail or silently lose their pair unless the boards happen to
+agree -- 2026-12-18's pair run needed gledopto-c + gledopto-d instead of the
+intended pair (run-failback-20261218-072409). TesserKIT's Network pins a
+BSSID for exactly this (hil's "bssid", 44:d1:fa:9d:d7:f3).
+
+The pin: a compile-time define TEST_WIFI_BSSID, read by connectWifi() the way
+TEST_WIFI_SSID is, setting wifi_config_t.sta.bssid_set/bssid before
+esp_wifi_set_config (network.cpp:56-60), so every board of a pair joins the
+one access point and stays on its channel. The joined bssid+channel is
+printf'd at boot: the wifi:connected INFO line already carries it, but the
+test firmware drops the log level to WARN at SERVING, so a run cannot see it
+later (boot_info() below catches the INFO line only while it boots). Out of
+range, the join fails and the boot says so -- no silent roaming. Without the
+define nothing changes: the board roams as today and still logs its channel
+(/net/channel, the NOWTP boot line).
+
+Scenario (the cases of this run, one commit each):
+  1. build:   tk build hardware --example test/hardware with
+              -D TEST_WIFI_BSSID=<PINNED_BSSID> (a cache option of the
+              example's CMakeLists.txt, the way HW_TEST_FILTER is; the
+              empty default leaves the board roaming, as always)
+  2. flash:   board flash gledopto-c <build>, board flash gledopto-d <build>
+              (MAC-checked, 115200 on these CH340 boards)
+  3. boot:    each board's console, reset, to "SERVING" (main.cpp prints it);
+              case 1: both boots name the pinned bssid and channel, visible
+              at the test firmware's WARN level
+  4. run:     test/e2e_nowtp.py <ipA> <ipB>, then test/e2e_gateway.py, with
+              no board reset in between (case 2: /net/channel equal on both;
+              case 3: the two suites pass)
+  5. restore: board flash <name> $HIL_BUILDS/build-<build> for whatever
+              build `board list` names, in a finally: a failed run still puts
+              the nightly firmware back
+
+Done: both boards' boot logs name 44:d1:fa:9d:d4:69 (channel 4) with
+/net/channel equal, the two e2e summaries read "E2E pass=N fail=0" with no
+resets, and a build without the define still roams and logs its channel.
+
+Usage: python3 test/run_bssid_pin_hil.py [--skip-build] [A B]
+(default A gledopto-c, B gledopto-d -- the pair that stays on one AP).
+Takes about twenty minutes: a build, two flashes, two consoles, two suites,
+two restores; --skip-build reuses the build directory.
+"""
+import argparse
+import os
+import re
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+REPO = os.path.dirname(HERE)
+TASK = os.path.dirname(REPO)
+
+
+def hil_builds():
+    """Where the nightly firmware builds are: $HIL_BUILDS, else
+    $NIGHTLY_HOME/work/hil, else <work>/hil beside a task checkout's tasks
+    directory."""
+    explicit = os.environ.get('HIL_BUILDS')
+    if explicit:
+        return explicit
+    home = os.environ.get('NIGHTLY_HOME')
+    if home:
+        return os.path.join(home, 'work', 'hil')
+    # A task checkout is <work>/tasks/<task>/<repo>; the builds sit beside
+    # tasks, at <work>/hil.
+    tasks = os.path.dirname(TASK)
+    if os.path.basename(tasks) == 'tasks':
+        return os.path.join(os.path.dirname(tasks), 'hil')
+    return os.path.join(TASK, 'hil')
+
+
+HIL_BUILDS = hil_builds()
+DEFAULT_BOARDS = ('gledopto-c', 'gledopto-d')  # the pair that stays on one access point
+PINNED_BSSID = '44:d1:fa:9d:d4:69'  # the bench AP both gledoptos join (channel 4)
+BUILD_DIR_NAME = 'build-hardware-bssid-esp32'
+SCRIPTS = ('test/e2e_nowtp.py', 'test/e2e_gateway.py')  # case 3; the pin's point
+
+
+class Run:
+    """The run's checks and log: every command's output, timestamped, in
+    <task>/run-bssid-pin-<timestamp>-<A>-<B>.log. Checks print PASS/FAIL and a
+    count, like the e2e scripts."""
+
+    def __init__(self, a, b):
+        self.results = []
+        self.path = os.path.join(TASK, f'run-bssid-pin-{time.strftime("%Y%m%d-%H%M%S")}-{a}-{b}.log')
+        self.note(f'run_bssid_pin_hil: A={a} B={b} pin={PINNED_BSSID}')
+
+    def note(self, text=''):
+        line = f'{time.strftime("%H:%M:%S")} {text}' if text else ''
+        print(line, flush=True)
+        with open(self.path, 'a') as f:
+            f.write(line + '\n')
+
+    def check(self, name, cond, detail=''):
+        self.results.append(bool(cond))
+        self.note(('PASS ' if cond else 'FAIL ') + name + ('' if cond else ': ' + str(detail)))
+
+    def run(self, cmd, timeout=None):
+        """cmd with its output in the log and on the console; (exit, output)."""
+        self.note('$ ' + ' '.join(cmd))
+        try:
+            p = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, timeout=timeout)
+            out, rc = (p.stdout or '') + (p.stderr or ''), p.returncode
+        except subprocess.TimeoutExpired:
+            self.note('  -> timed out')
+            return None, ''
+        for ln in out.splitlines():
+            self.note('  ' + ln)
+        self.note(f'  -> {rc}')
+        return rc, out
+
+
+def nightly_builds():
+    """{board: build} from `board list` (~/nightly/config.json): the build
+    each board runs nightly, which is what the run restores afterwards."""
+    p = subprocess.run(['board', 'list'], capture_output=True, text=True, timeout=30)
+    builds = {}
+    for line in p.stdout.splitlines():
+        f = line.split()
+        if len(f) > 2 and 'build' in f:
+            i = f.index('build')
+            if i + 1 < len(f):
+                builds[f[0]] = f[i + 1]
+    return builds
+
+
+def boot_info(run, name, seconds=90):
+    """Reset the board and read its console: SERVING, its Wi-Fi address
+    (test/hardware's "WIFI connected ip="), and the access point and channel
+    it joined -- the pin build's "WIFI joined bssid=... channel=..." printf
+    (a printf, so visible at the test firmware's WARN level), else the ESP
+    log's "wifi:connected ... bssid =" INFO line while the level is still
+    INFO. Or Nones."""
+    _rc, out = run.run(['tk', 'monitor', name, '--reset', '--seconds', str(seconds)],
+                       timeout=seconds + 60)
+    ip = bssid = channel = None
+    for m in re.finditer(r'WIFI connected ip=(\S+)', out):
+        ip = m.group(1)  # the last one: a reconnect renews it
+    for m in re.finditer(r'WIFI joined bssid=([0-9a-f:]+) channel=(\d+)', out):
+        bssid, channel = m.group(1), int(m.group(2))
+    for m in re.finditer(r'wifi:connected.*channel (\d+).*bssid = ([0-9a-f:]+)', out):
+        if bssid is None:
+            bssid, channel = m.group(2), int(m.group(1))
+    return 'SERVING' in out, ip, bssid, channel
+
+
+def finish(run):
+    passed = sum(run.results)
+    run.note(f'RUN pass={passed} fail={len(run.results) - passed}; log {run.path}')
+    return 0 if passed == len(run.results) else 1
+
+
+def main():
+    ap = argparse.ArgumentParser(description='Build, flash and test two boards on the pinned '
+                                             'access point, then restore their nightly firmware.')
+    ap.add_argument('boards', nargs='*', metavar='NAME',
+                    help=f'the two board names, A B (default {" ".join(DEFAULT_BOARDS)})')
+    ap.add_argument('--skip-build', action='store_true',
+                    help='reuse the build directory instead of rebuilding')
+    args = ap.parse_args()
+    if len(args.boards) not in (0, 2):
+        ap.error('give no board names or exactly two: A B')
+    a_name, b_name = args.boards or DEFAULT_BOARDS
+
+    run = Run(a_name, b_name)
+    build_dir = os.path.join(TASK, BUILD_DIR_NAME)
+    touched = False  # a board flashed with the test firmware? then both get their nightly back
+    try:
+        if args.skip_build:
+            ready = os.path.exists(os.path.join(build_dir, 'flash_args'))
+            run.check('build reused with --skip-build', ready,
+                      f'{build_dir} has no flash_args: run once without --skip-build first')
+        else:
+            rc, _ = run.run(['tk', 'build', 'hardware', '--example', os.path.join(REPO, 'test', 'hardware'),
+                             '-D', 'TEST_WIFI_BSSID=' + PINNED_BSSID, '--dir', build_dir], timeout=2400)
+            run.check('build: test/hardware firmware', rc == 0 and os.path.exists(os.path.join(build_dir, 'flash_args')),
+                      f'exit {rc}')
+        if not all(run.results):
+            run.note('no firmware: the boards were not touched')
+            return finish(run)
+
+        for name in (a_name, b_name):
+            rc, _ = run.run(['board', 'flash', name, build_dir], timeout=1200)
+            run.check(f'{name}: flashed test/hardware (MAC-checked)', rc == 0)
+            touched = True
+        if not all(run.results):
+            run.note('a board did not take the test firmware: restoring')
+            return finish(run)
+
+        # One boot each, no reset rounds: the pin makes the access point a
+        # build-time fact (the failback runner's wait_boards reset loop is
+        # this card's reason to exist).
+        ups = {}
+        for name in (a_name, b_name):
+            serving, ip, bssid, channel = boot_info(run, name)
+            run.note(f'  {name}: serving={serving} ip={ip} bssid={bssid} channel={channel}')
+            ups[name] = (serving, ip, bssid, channel)
+
+        # Case 1: both boards SERVING, each boot log naming the pinned access
+        # point (the pin build printf's the joined bssid+channel at the test
+        # firmware's WARN level; an out-of-range pin fails the join and the
+        # boot says so instead of roaming).
+        run.check(f'{a_name} and {b_name}: SERVING on the pinned BSSID {PINNED_BSSID}',
+                  all(v[0] and v[2] == PINNED_BSSID for v in ups.values()),
+                  f'serving={[(n, ups[n][0]) for n in ups]} joined={[(n, ups[n][2], ups[n][3]) for n in ups]}')
+        if not all(run.results):
+            return finish(run)
+
+        # Cases 2 and 3 (channel equal, e2e suites) come next.
+    finally:
+        if touched:
+            builds = nightly_builds()
+            for name in (a_name, b_name):
+                build = builds.get(name)
+                if not build:
+                    run.check(f'{name}: nightly firmware restored', False, 'board list names no build for it')
+                    continue
+                rc, _ = run.run(['board', 'flash', name, os.path.join(HIL_BUILDS, f'build-{build}')], timeout=1200)
+                run.check(f'{name}: nightly firmware restored (build-{build})', rc == 0)
+    return finish(run)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

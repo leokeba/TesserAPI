@@ -56,6 +56,19 @@ bool connectWifi() {
     wifi_config_t wc = {};
     strncpy(reinterpret_cast<char*>(wc.sta.ssid), TEST_WIFI_SSID, sizeof(wc.sta.ssid));
     strncpy(reinterpret_cast<char*>(wc.sta.password), TEST_WIFI_PASSWORD, sizeof(wc.sta.password));
+#if defined(TEST_WIFI_BSSID)
+    // The bench SSID has several access points and ESP-NOW needs both boards
+    // of a pair on one channel: pin the one they join (as TesserKIT's Network
+    // "bssid" does). Out of range, the join fails and the boot says so --
+    // no silent roaming. A malformed define is logged and not pinned.
+    unsigned b[6];
+    if (sscanf(TEST_WIFI_BSSID, "%x:%x:%x:%x:%x:%x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) == 6) {
+        for (int i = 0; i < 6; i++) wc.sta.bssid[i] = static_cast<uint8_t>(b[i]);
+        wc.sta.bssid_set = 1;
+    } else {
+        printf("WIFI pin malformed: '%s' is not aa:bb:cc:dd:ee:ff; not pinning\n", TEST_WIFI_BSSID);
+    }
+#endif
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wc));
     ESP_ERROR_CHECK(esp_wifi_start());
@@ -65,6 +78,20 @@ bool connectWifi() {
     esp_wifi_set_max_tx_power(60);
     esp_wifi_connect();
     EventBits_t bits = xEventGroupWaitBits(g_events, kGotIp, pdFALSE, pdTRUE, pdMS_TO_TICKS(20000));
+#if defined(TEST_WIFI_BSSID)
+    if (bits & kGotIp) {
+        // The wifi:connected INFO line carries this, but the firmware drops
+        // the log level to WARN at SERVING; a printf is visible at any level,
+        // so a run can see which access point and channel the board joined.
+        wifi_ap_record_t ap = {};
+        if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+            printf("WIFI joined bssid=%02x:%02x:%02x:%02x:%02x:%02x channel=%u\n", ap.bssid[0], ap.bssid[1],
+                   ap.bssid[2], ap.bssid[3], ap.bssid[4], ap.bssid[5], unsigned(ap.primary));
+        }
+    } else {
+        printf("WIFI pin unreachable: no join to " TEST_WIFI_BSSID " in 20 s; the board is not roaming\n");
+    }
+#endif
     return bits & kGotIp;
 #else
     return false;

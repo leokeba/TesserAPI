@@ -7,6 +7,14 @@ set(HW_TEST_FILTER "" CACHE STRING "Run only the self-test cases whose name cont
 if(HW_TEST_FILTER)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE HW_TEST_FILTER="${HW_TEST_FILTER}")
 endif()
+# The access point the test firmware joins when several share the SSID's name
+# (the bench's, and a pair's two boards must share one channel for ESP-NOW):
+#   tk build hardware --example test/hardware -D TEST_WIFI_BSSID=44:d1:fa:9d:d4:69
+# Empty (the default): the board roams, as it always did.
+set(TEST_WIFI_BSSID "" CACHE STRING "Pin the joined access point by BSSID (aa:bb:cc:dd:ee:ff); empty roams")
+if(TEST_WIFI_BSSID)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE TEST_WIFI_BSSID="${TEST_WIFI_BSSID}")
+endif()
 # A test's frame on the main task's 16 KB: at most 7.8 KB in use (esp32, -Og),
 # so a test with its fixtures on the stack stops the build, not the board.
 # Fixtures add up: one to a test. Measured on esp32 only.
