@@ -15,6 +15,16 @@ import time
 import serial
 
 
+def parse_ports(args):
+    """PORT:LABEL arguments -> [(port, label)], split on the LAST colon.
+
+    Bench by-path ports (/dev/serial/by-path/pci-0000:00:14.0-usb-...) contain
+    colons of their own, so splitting at the first one cut the port at
+    "pci-0000" and every reader thread died on open.
+    """
+    return [a.rsplit(':', 1) for a in args if not a.startswith('--')]
+
+
 def main():
     args = sys.argv[1:]
     secs = float(args.pop(0))
@@ -24,7 +34,7 @@ def main():
         i = args.index('--until')
         until = re.compile(args[i + 1])
         del args[i:i + 2]
-    ports = [a.split(':', 1) for a in args if not a.startswith('--')]
+    ports = parse_ports(args)
     done = {}
     lock = threading.Lock()
 
