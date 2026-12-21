@@ -48,14 +48,9 @@ void renderValue(JsonWriter& w, const Node& n, int depth, const RenderOptions& o
         case NodeType::Custom: static_cast<const CustomNode&>(n).write(w); break;
         case NodeType::Array: static_cast<const ArrayNode&>(n).write(w); break;
         case NodeType::Remote: {
-            // The copy holds what a client at the mirror's level reads:
-            // nothing for one below it (docs/DESIGN.md section 14).
-            const auto& r = static_cast<const RemoteNode&>(n);
-            if (options.access < r.mirrorLevel()) {
-                w.null();
-            } else {
-                r.writeCopy(w, depth);
-            }
+            // Virtual like writeCopy(): applications without remote nodes
+            // link none of the remote code.
+            static_cast<const RemoteNode&>(n).writeValue(w, depth, options.access);
             break;
         }
         case NodeType::Action:
@@ -495,48 +490,7 @@ void Handler::schemaAttributes(JsonWriter& w, const Node& n) {
             break;
         }
         case NodeType::Remote: {
-            const auto& r = static_cast<const RemoteNode&>(n);
-            w.string("remote");
-            if (r.mirrored()) {
-                w.key("mirror");
-                w.boolean(true);
-            }
-            if (!r.online() && !hashing_) {
-                w.key("online");
-                w.boolean(false);
-            }
-            // The device and the transport in use (docs/DESIGN.md section
-            // 14.3): state, not part of the hash.
-            RemoteNode::Route route;
-            if (!hashing_ && r.routes().size() > 1 && r.route(route)) {
-                w.key("route");
-                w.string(route.name());
-            }
-            if (uint32_t hash = hashing_ ? 0 : r.advertisedSchema()) {
-                char hex[9];
-                snprintf(hex, sizeof(hex), "%08lx", static_cast<unsigned long>(hash));
-                w.key("schema");
-                w.string(hex);
-            }
-            PeerAddress device = hashing_ ? PeerAddress() : r.device();
-            if (device.length == 6) {
-                char hex[13];
-                snprintf(hex, sizeof(hex), "%02x%02x%02x%02x%02x%02x", device.bytes[0], device.bytes[1],
-                         device.bytes[2], device.bytes[3], device.bytes[4], device.bytes[5]);
-                w.key("id");
-                w.string(hex);
-            }
-            if (uint8_t v = hashing_ ? 0 : r.protocol()) {  // docs/DESIGN.md section 10.1.2
-                w.key("protocol");
-                w.integer(v);
-            }
-            if (!hashing_) {  // docs/DESIGN.md section 14.1
-                std::string group = r.group();
-                if (!group.empty()) {
-                    w.key("group");
-                    w.string(group);
-                }
-            }
+            static_cast<const RemoteNode&>(n).writeSchemaInfo(w, hashing_);
             break;
         }
     }

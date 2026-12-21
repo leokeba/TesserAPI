@@ -370,12 +370,65 @@ RemoteNode& RemoteNode::mirror(uint32_t intervalMs, uint32_t refreshMs, Access l
     return *this;
 }
 bool RemoteNode::hasCopy() const { return upstreamIf() && upstreamIf()->hasCopy(); }
+bool RemoteNode::localCopyAt(Access level) const { return mirrored() && level >= mirrorLevel(); }
 size_t RemoteNode::upstreamCount() const { return upstreamIf() ? upstreamIf()->count() : 0; }
 void RemoteNode::writeCopy(JsonWriter& w, int depth) const {
     if (detail::UpstreamCache* u = upstreamIf()) {
         u->writeCopy(w, depth);
     } else {
         w.null();
+    }
+}
+void RemoteNode::writeValue(JsonWriter& w, int depth, Access access) const {
+    // The copy holds what a client at the mirror's level reads: nothing for
+    // one below it (docs/DESIGN.md section 14).
+    if (access < mirrorLevel()) {
+        w.null();
+    } else {
+        writeCopy(w, depth);
+    }
+}
+void RemoteNode::writeSchemaInfo(JsonWriter& w, bool hashing) const {
+    w.string("remote");
+    if (mirrored()) {
+        w.key("mirror");
+        w.boolean(true);
+    }
+    if (!online() && !hashing) {
+        w.key("online");
+        w.boolean(false);
+    }
+    // The device and the transport in use (docs/DESIGN.md section 14.3):
+    // state, not part of the hash.
+    Route active;
+    if (!hashing && routes().size() > 1 && route(active)) {
+        w.key("route");
+        w.string(active.name());
+    }
+    if (uint32_t hash = hashing ? 0 : advertisedSchema()) {
+        char hex[9];
+        snprintf(hex, sizeof(hex), "%08lx", static_cast<unsigned long>(hash));
+        w.key("schema");
+        w.string(hex);
+    }
+    PeerAddress addr = hashing ? PeerAddress() : device();
+    if (addr.length == 6) {
+        char hex[13];
+        snprintf(hex, sizeof(hex), "%02x%02x%02x%02x%02x%02x", addr.bytes[0], addr.bytes[1], addr.bytes[2],
+                 addr.bytes[3], addr.bytes[4], addr.bytes[5]);
+        w.key("id");
+        w.string(hex);
+    }
+    if (uint8_t v = hashing ? 0 : protocol()) {  // docs/DESIGN.md section 10.1.2
+        w.key("protocol");
+        w.integer(v);
+    }
+    if (!hashing) {  // docs/DESIGN.md section 14.1
+        std::string groupName = group();
+        if (!groupName.empty()) {
+            w.key("group");
+            w.string(groupName);
+        }
     }
 }
 std::string RemoteNode::remotePathOf(std::string_view rest) const {

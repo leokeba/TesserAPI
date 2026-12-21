@@ -159,6 +159,11 @@ public:
     // The level the mirrored copy is read at (see mirror()).
     Access mirrorLevel() const { return upstreamIf() ? upstreamIf()->mirrorLevel() : Access::Public; }
     bool hasCopy() const;
+    // Whether a client at `level` reads this node's value from the local
+    // copy: the node mirrors and the client is at the mirror's level or
+    // above (docs/DESIGN.md section 14). Virtual like writeCopy(): keeps
+    // the remote code out of applications without remote nodes.
+    virtual bool localCopyAt(Access level) const;
 
     // Whether the device is reachable, as far as the endpoints know: false
     // once every route is lost (DatagramEndpoint::forgetPeer()), true again
@@ -254,6 +259,13 @@ public:
     // Virtual like forward(): keeps the remote code out of applications
     // without remote nodes.
     virtual void writeCopy(JsonWriter& w, int depth = 255) const;
+    // What a read of this node's local value writes: null for a client
+    // below the mirror's level, the copy otherwise (docs/DESIGN.md section
+    // 14). Virtual like writeCopy().
+    virtual void writeValue(JsonWriter& w, int depth, Access access) const;
+    // The schema fields of a remote node (docs/DESIGN.md section 14):
+    // state, not part of the hash when `hashing`. Virtual like writeCopy().
+    virtual void writeSchemaInfo(JsonWriter& w, bool hashing) const;
 
     // Forwards a request whose path continues below this node (`rest`,
     // "" for the node itself); `base` is the full local path. Below admin,

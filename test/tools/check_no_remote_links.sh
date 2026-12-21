@@ -2,11 +2,11 @@
 # Fail when an app without remote nodes links remote or datagram code.
 #
 # The rule (docs/DESIGN.md, the remote_loopback.cpp line in the file list):
-# the request handler calls only a remote node's virtuals, so an application
-# that constructs no RemoteNode links no remote code. The self-loopback
-# regression (TesserAPI 0618562..3ee3199) called RemoteNode's non-virtual
-# members (knownDeviceId, relayWith, route) from api_resolve.cpp instead:
-# the HTTP example grew 23.5 KB on esp32c3 (0xf56e0 to 0xfb2e0) and
+# the request handler and the schema path call only a remote node's virtuals,
+# so an application that constructs no RemoteNode links no remote code. The
+# self-loopback regression (TesserAPI 0618562..3ee3199) called RemoteNode's
+# non-virtual members (knownDeviceId, relayWith, route) from api_resolve.cpp
+# instead: the HTTP example grew 23.5 KB on esp32c3 (0xf56e0 to 0xfb2e0) and
 # overflowed its 1 MB partition on ESP-IDF master in CI. b5852da moved the
 # loopback behind the virtual RemoteNode::loopback(); this script checks the
 # linked ELF for what that regression links.
@@ -24,13 +24,13 @@
 # all five guarded groups are checked:
 #   tesser::RemoteNode::  tesser::DatagramEndpoint::
 #   tesser::detail::CallTable  tesser::detail::Mounter  tesser::UdpLink
-# One exception, and it is the core's own: api_render.cpp's schema path calls
-# RemoteNode's accessors for every node type (mirrorLevel at api_render.cpp:53;
-# mirrored, routes, route, device, group at api_render.cpp:479-505), so those
-# six are linked even in an app without remote nodes and are allowed by name.
-# Every other tesser::RemoteNode:: symbol -- knownDeviceId, relayWith,
-# forward, loopback, mirror, detach, replaceOfflineRoute, the vtable -- fails:
-# that is remote code in the image.
+# Every symbol in those groups is remote code: no exception is allowed. The
+# schema path renders a remote node through the virtuals RemoteNode::writeValue
+# and RemoteNode::writeSchemaInfo, as it already did through writeCopy, and
+# api_resolve.cpp asks localCopyAt(): before that it called the non-virtual
+# accessors mirrorLevel, mirrored, routes, route, device and group, linking
+# remote.cpp, remote_routes.cpp and remote_hooks.cpp into every application
+# (4.6 KB on esp32c3).
 
 set -euo pipefail
 
@@ -75,44 +75,21 @@ if [ "$(printf '%s\n' "$defined" | grep -c ' tesser::' || true)" -eq 0 ]; then
     exit 2
 fi
 
-# The RemoteNode accessors api_render.cpp's schema path calls for every node
-# (see the header comment); anything else in those groups is remote code.
-allowed="mirrorLevel mirrored routes route device group"
-
 hits=$(printf '%s\n' "$defined" |
     grep -E 'tesser::RemoteNode::|tesser::DatagramEndpoint::|tesser::detail::CallTable|tesser::detail::Mounter|tesser::UdpLink' || true)
 
-bad=""
-kept=0
-while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    case $line in
-        *tesser::RemoteNode::*)
-            method=${line#*tesser::RemoteNode::}
-            method=${method%%\(*}
-            method=${method%%\[*}
-            case " $allowed " in
-                *" $method "*) kept=$((kept + 1)) ;;
-                *) bad+="$line"$'\n' ;;
-            esac
-            ;;
-        *) bad+="$line"$'\n' ;;
-    esac
-done <<<"$hits"
-
-if [ -n "$bad" ]; then
+if [ -n "$hits" ]; then
     echo "error: the $target build of examples/idf/http_api links remote or datagram code:" >&2
-    printf '%s' "$bad" >&2
+    printf '%s\n' "$hits" >&2
     echo >&2
     echo "An app without remote nodes links none of these (docs/DESIGN.md, the" >&2
-    echo "remote_loopback.cpp line: the request handler calls only a remote node's" >&2
-    echo "virtuals). The six tesser::RemoteNode:: accessors api_render.cpp's schema" >&2
-    echo "path calls are allowed by name; everything else in those groups is the" >&2
-    echo "code 0618562..3ee3199 pulled into every application, and b5852da moved" >&2
-    echo "out of the request path. If the example now uses one of them on purpose," >&2
-    echo "guard only the rest and say so in this script." >&2
+    echo "remote_loopback.cpp line: the request handler and the schema path call" >&2
+    echo "only a remote node's virtuals). The schema path used to call RemoteNode's" >&2
+    echo "mirrorLevel, mirrored, routes, route, device and group accessors and" >&2
+    echo "linked remote_routes.cpp, remote.cpp and remote_hooks.cpp into every" >&2
+    echo "application; those branches now live behind virtuals in remote.cpp. If" >&2
+    echo "the example now uses one of these on purpose, say so in this script." >&2
     exit 1
 fi
 
-echo "ok: the $target build links no remote or datagram code" \
-    "($kept schema-path RemoteNode accessor(s) allowed, $elf)"
+echo "ok: the $target build links no remote or datagram code ($elf)"

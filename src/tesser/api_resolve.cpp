@@ -54,7 +54,7 @@ void Handler::run() {
         // A mirrored remote node itself is subscribed to locally, like a
         // value, by clients the copy is for; anything else is forwarded.
         // Unsubscribing is local.
-        bool local = itself && remote.mirrored() && level_ >= remote.mirrorLevel();
+        bool local = itself && remote.localCopyAt(level_);
         if (req_.op == Op::Subscribe && !local) {
             return remote.subscribe(api_, req_, remoteRest_, base_, reply_);
         }
