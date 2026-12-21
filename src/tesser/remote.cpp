@@ -464,10 +464,14 @@ bool RemoteNode::localPath(std::string& out) {
 }
 
 bool RemoteNode::handleNotification(const DatagramEndpoint& by, const PeerAddress& from, JsonObjectConst envelope) {
-    // Only the route in use: a device reached two ways may still notify the
-    // other for a moment after a switch.
+    // The route in use, or the route a forwarded subscription still lives on
+    // while its old subscription is held until the renewal delivers
+    // (docs/DESIGN.md section 14.3).
     Route cur;
-    if (!route(cur) || cur.endpoint != &by || cur.peer != from) return false;
+    if (!route(cur) || cur.endpoint != &by || cur.peer != from) {
+        detail::UpstreamCache* u = upstreamIf();
+        if (!u || !u->liveOn(by, from)) return false;
+    }
     JsonVariantConst p = envelope["path"];
     if (!p.is<const char*>()) return false;
     std::string_view path(p.as<const char*>());

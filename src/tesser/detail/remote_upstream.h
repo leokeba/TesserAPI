@@ -114,6 +114,9 @@ public:
     // isn't for the node.
     bool notified(RemoteContext node, const DatagramEndpoint& by, const PeerAddress& from, std::string_view rest,
                   Access level, std::string_view op, JsonObjectConst envelope);
+    // Whether a forwarded subscription still takes its notifications from
+    // this route (it is kept until its renewal on the new route delivers).
+    bool liveOn(const DatagramEndpoint& by, const PeerAddress& from) const;
 
 private:
     // One subscription to the remote node, shared by local subscribers at
@@ -130,8 +133,12 @@ private:
         UpstreamSpec spec;      // what the subscribers need now
         UpstreamSpec sent;      // what the request in flight (or the last) asked for
         UpstreamSpec copySpec;  // what `copy` holds
-        const DatagramEndpoint* routeE = nullptr;  // the route its subscription is on
-        PeerAddress routeP;                        // the device's address on it
+        DatagramEndpoint* routeE = nullptr;  // the route its notifications are taken from
+        PeerAddress routeP;                  // the device's address on it
+        DatagramEndpoint* pendingE = nullptr;  // the route a subscribe in flight went on
+        PeerAddress pendingP;
+        DatagramEndpoint* oldE = nullptr;  // the route to unsubscribe once a renewal delivers
+        PeerAddress oldP;
     };
     // Under mutex_.
     Upstream* find(std::string_view rest, Access level);
@@ -149,6 +156,8 @@ private:
     uint32_t lastSubscribeMs_ = 0;
     std::atomic<bool> subscribing_{false};
     bool subscribedOnce_ = false;
+    DatagramEndpoint* mirrorOldE_ = nullptr;  // the route to unsubscribe once the mirror renews
+    PeerAddress mirrorOldP_;
     mutable Mutex mutex_{kRankRemote, "remote"};  // after the API lock
     JsonDocument copy_{jsonAllocator(Pool::Large)};  // the mirror's: PSRAM when the chip has it
     bool hasCopy_ = false;

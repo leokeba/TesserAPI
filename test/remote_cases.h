@@ -487,6 +487,63 @@ TEST(remote_change_mid_failback_relayed_once) {
     CHECK_EQ(client.last(), "{\"op\":\"change\",\"path\":\"/kitchen/lamp\",\"body\":{\"brightness\":50}}");
 }
 
+TEST(remote_change_mid_failback_udp_lost) {
+    // A change made mid-failback whose UDP copy is lost on air
+    // (docs/DESIGN.md section 14.3, "Subscriptions follow"), copied from
+    // remote_change_mid_failback_relayed_once above: fail over to NowTP,
+    // then fail back to the preferred UDP route
+    // while the device still holds its old NowTP subscription and the
+    // renewed UDP subscription is still on its way. A change in that
+    // window is notified on both routes; the FakeNet drops the UDP copy,
+    // and the NowTP copy is declined once the route in use has moved to
+    // UDP, so the client should still hear the change once via the old
+    // route (docs/DESIGN.md section 14.3, "Subscriptions follow").
+    TwoRoutes r;
+    subscription_cases::FakeSubscriber client;
+    CHECK_EQ(subscribeWaiting(r, &client, "/kitchen/lamp"), "{\"on\":false,\"brightness\":128,\"label\":\"desk\"}");
+    // Fail over to NowTP: the UDP route goes down, nothing flows it, and the
+    // device's subscription on it is still there.
+    r.kitchen.setRouteOnline(&r.gatewayUdp, addr(4), false, r.net.clock);
+    r.net.setLinkDown(addr(3), addr(4), true);
+    r.net.run();
+    CHECK(r.kitchen.endpoint() == &r.gatewayEnd);
+    CHECK_EQ(r.device.api.subscriptionCount(), 2u);
+    // Fail back: the preferred route is back in use. The FakeNet keeps the
+    // link down during this window (the link is lossy), so the gateway's
+    // renewal on UDP, and the UDP copy of the change below, never reach the
+    // device. setRouteOnline + process() switches the route in use and
+    // renews on UDP without any frame flowing the link.
+    r.kitchen.setRouteOnline(&r.gatewayUdp, addr(4), true, r.net.clock);
+    r.gatewayUdp.process();
+    CHECK(r.kitchen.endpoint() == &r.gatewayUdp);
+    CHECK_EQ(r.device.api.subscriptionCount(), 2u);
+    // The change made mid-failback: the device notifies on both routes while
+    // it still holds both subscriptions, and the FakeNet loses the UDP copy.
+    cases::set(r.device.api, "/lamp/on", "true");
+    r.device.api.poll(1000);
+    r.net.run();
+    // One change, one relay (docs/DESIGN.md section 14.3): the NowTP copy is
+    // the one that lands, even though the route in use has moved to UDP.
+    CHECK_EQ(client.messages.size(), 1u);
+    if (!client.messages.empty())
+        CHECK_EQ(client.last(), "{\"op\":\"change\",\"path\":\"/kitchen/lamp\",\"body\":{\"on\":true}}");
+    // The link comes back and the renewal's retry lands: the switch settles
+    // with one subscription on the route in use, and the change isn't relayed
+    // again when the renewed copy arrives.
+    r.net.setLinkDown(addr(3), addr(4), false);
+    r.net.clock += 3100;
+    r.net.run();
+    r.net.run();  // the retry was queued by the timeout's tick; deliver it
+    CHECK_EQ(client.messages.size(), 1u);
+    CHECK_EQ(r.device.api.subscriptionCount(), 1u);
+    cases::set(r.device.api, "/lamp/brightness", "50");
+    r.device.api.poll(2000);
+    r.net.run();
+    CHECK_EQ(client.messages.size(), 2u);
+    if (!client.messages.empty())
+        CHECK_EQ(client.last(), "{\"op\":\"change\",\"path\":\"/kitchen/lamp\",\"body\":{\"brightness\":50}}");
+}
+
 TEST(remote_mirror_mid_failback_once) {
     // A change made mid-failback on a mirrored node notifies a subscriber on
     // the mirror once (docs/DESIGN.md section 14.3, "Subscriptions follow"):
