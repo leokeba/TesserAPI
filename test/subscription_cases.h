@@ -444,6 +444,33 @@ TEST(sub_events_priority_over_line) {
     CHECK_EQ(d.api.subscriptionCount(), 0u);
 }
 
+// A second subscribe adds nothing only when it is identical: one path with
+// other options is another subscription. TesserUI holds its events stream
+// (changes off) at / beside a page's subscription at / that wants changes;
+// merged into the events stream, the page would get no changes.
+TEST(sub_dedup_only_identical) {
+    cases::Device d;
+    FakeSubscriber s;
+    Query events;
+    events.changes = false;
+    events.snapshot = false;
+    CHECK_EQ(subscribe(d.api, &s, "/", events).status, Status::Ok);
+    CHECK_EQ(subscribe(d.api, &s, "/", events).status, Status::Ok);  // identical: nothing added
+    CHECK_EQ(d.api.subscriptionCount(), 1u);
+    CHECK_EQ(subscribe(d.api, &s, "/").status, Status::Ok);  // the page's, which wants changes
+    CHECK_EQ(d.api.subscriptionCount(), 2u);
+    s.messages.clear();
+    cases::set(d.api, "/lamp/on", "true");
+    d.api.poll(1000);
+    CHECK_EQ(s.messages.size(), 1u);  // the page's change, once
+    CHECK(!s.messages.empty() && s.messages[0].find("\"op\":\"change\"") != std::string::npos);
+    CHECK_EQ(subscribe(d.api, &s, "/", cases::keys("lamp")).status, Status::Ok);  // other keys
+    CHECK_EQ(d.api.subscriptionCount(), 3u);
+    // One unsubscribe still ends every subscription at the path.
+    CHECK_EQ(request(d.api, &s, Op::Unsubscribe, "/").body, "3");
+    CHECK_EQ(d.api.subscriptionCount(), 0u);
+}
+
 TEST(sub_over_line_transport) {
     cases::Device d;
     cases::Lines lines;

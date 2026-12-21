@@ -196,14 +196,21 @@ Status Api::evictChangesOnly(Subscriber* subscriber) {
 
 void Api::addSubscription(Subscription&& sub) {
     MutexGuard guard(mutex_);
-    // A second subscribe to one path by the same subscriber adds nothing
-    // (docs/DESIGN.md section 11): it would notify twice per change. The key
-    // is the one removeSubscriptions() matches on, so a single unsubscribe
-    // ends the subscription.
+    // A second subscribe by the same subscriber identical to one it holds
+    // adds nothing (docs/DESIGN.md section 11): it would notify twice per
+    // change. Identical is the path and level removeSubscriptions() matches
+    // on, so a single unsubscribe ends it, and every option that shapes the
+    // notifications: one path with other options is another subscription
+    // (TesserUI's events stream at / beside a page's subscription at /).
     std::string_view clientPath = sub.wirePath.empty() ? std::string_view(sub.path) : std::string_view(sub.wirePath);
     for (const Subscription& s : subs_) {
         std::string_view have = s.wirePath.empty() ? std::string_view(s.path) : std::string_view(s.wirePath);
         if (s.subscriber != sub.subscriber || have != clientPath || s.ceiling != sub.ceiling) continue;
+        if (s.keys != sub.keys || s.exclude != sub.exclude || s.depth != sub.depth || s.interval != sub.interval
+            || s.changes != sub.changes || s.events != sub.events || s.eventHint != sub.eventHint
+            || s.remotes != sub.remotes) {
+            continue;
+        }
         // Already subscribed. A forwarded subscribe waiting for the remote's
         // snapshot resolves its own request here: the subscription already
         // held carries the client's interest, and the snapshot answers it.
