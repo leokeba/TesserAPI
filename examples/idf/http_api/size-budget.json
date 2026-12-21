@@ -5,7 +5,7 @@
     "release-v5.1/esp32": 919216,
     "release-v5.1/esp32c3": 957648,
     "release-v5.4/esp32": 924848,
-    "release-v5.4/esp32c3": null,
+    "release-v5.4/esp32c3": 980864,
     "release-v5.5/esp32": null,
     "release-v5.5/esp32c3": null
   }
