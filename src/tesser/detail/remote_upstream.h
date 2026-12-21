@@ -139,6 +139,7 @@ private:
         PeerAddress pendingP;
         DatagramEndpoint* oldE = nullptr;  // the route to unsubscribe once a renewal delivers
         PeerAddress oldP;
+        uint32_t oldHeldSinceMs = 0;  // when rerouted() recorded oldE (its hold's bound runs from here)
     };
     // Under mutex_.
     Upstream* find(std::string_view rest, Access level);
@@ -158,6 +159,16 @@ private:
     bool subscribedOnce_ = false;
     DatagramEndpoint* mirrorOldE_ = nullptr;  // the route to unsubscribe once the mirror renews
     PeerAddress mirrorOldP_;
+    uint32_t mirrorOldHeldSinceMs_ = 0;  // when rerouted() recorded mirrorOldE_ (its hold's bound)
+    // How long a rerouted subscription may hold its old route: the call
+    // timeout (`callTimeoutMs`, 0 for the endpoint default), or one
+    // stale-renewal retry (2 s), whichever is shorter (docs/DESIGN.md
+    // section 14.3). A renewal that hasn't answered by then drops the
+    // old route anyway.
+    static uint32_t holdBoundMs(uint32_t callTimeoutMs) {
+        uint32_t bound = callTimeoutMs ? callTimeoutMs : 3000;
+        return bound < 2000 ? bound : 2000;
+    }
     mutable Mutex mutex_{kRankRemote, "remote"};  // after the API lock
     JsonDocument copy_{jsonAllocator(Pool::Large)};  // the mirror's: PSRAM when the chip has it
     bool hasCopy_ = false;
