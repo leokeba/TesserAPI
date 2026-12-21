@@ -4,9 +4,10 @@
 # The budgets live in examples/idf/http_api/size-budget.json: one entry per
 # pinned ESP-IDF branch and target of the CI matrix (not 'latest', which
 # moves), each the app image's size in bytes -- tesser_http_api.bin, the
-# "binary size" line of the build log -- from the CI run of b5852da, the
-# commit that moved the self-loopback behind the virtual
-# RemoteNode::loopback() and is the last known-good link. Nothing watched
+# "binary size" line of the build log -- as CI measured it at a5b03fa, the
+# first commit whose link guard (check_no_remote_links.sh) passed in CI.
+# Take an entry from a CI log only: a local or container build uses another
+# ESP-IDF than the release branch CI checks out. Nothing watched
 # the size after 0618562..3ee3199 put 23.5 KB (esp32c3) into every app and
 # overflowed the 1 MB partition on ESP-IDF master; this is what watches it.
 #
@@ -39,7 +40,7 @@ if [ ! -f "$bin" ]; then
     echo "error: no $bin (build examples/idf/http_api first)" >&2
     exit 2
 fi
-size=$(wc -c <"$bin")
+size=$(wc -c <"$bin" | tr -d " ")  # BSD wc pads the count with spaces
 if [ ! -f "$budget_file" ]; then
     echo "error: no $budget_file" >&2
     exit 2
@@ -82,9 +83,8 @@ esac
 
 if [ -z "$budget" ]; then
     echo "note: no size budget for $idf/$target in $budget_file;"
-    echo "  the check passes until the number is filled from the CI run of"
-    echo "  b5852da (gh run list -R leokeba/TesserAPI --commit b5852da, the"
-    echo "  esp-idf job's build log prints \"binary size\"). Image: $size bytes."
+    echo "  the check passes until the number is filled from a CI run's"
+    echo "  esp-idf job (its build log prints \"binary size\"). Image: $size bytes."
     exit 0
 fi
 

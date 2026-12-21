@@ -1,12 +1,12 @@
 {
-  "_note": "The app image's size (tesser_http_api.bin -- the \"binary size\" line of the build log) per pinned ESP-IDF branch and target of the CI matrix. 'latest' moves and gets no entry: its check passes with a note. Fill an entry from the CI run of b5852da (the commit that moved the self-loopback behind RemoteNode::loopback(), the last known-good link): gh run list -R leokeba/TesserAPI --commit b5852da, the esp-idf job's 'Build HTTP example' log. A check fails more than slack_bytes over its budget; raise an entry in a commit that gives the reason -- what grew, and why it stays.",
+  "_note": "The app image's size (tesser_http_api.bin -- the \"binary size\" line of the build log) per pinned ESP-IDF branch and target of the CI matrix. 'latest' moves and gets no entry: its check passes with a note. The entries are CI's own sizes at a5b03fa (run 50903667380, the first whose link guard passed): take a new one from a CI run's 'Check the HTTP example's size budget' or 'Build HTTP example' log, never from a local or container build, whose ESP-IDF differs from the release branch CI checks out. A check fails more than slack_bytes over its budget; raise an entry in a commit that gives the reason -- what grew, and why it stays.",
   "slack_bytes": 1024,
   "images": {
-    "release-v5.1/esp32": 935600,
-    "release-v5.1/esp32c3": 957648,
-    "release-v5.4/esp32": 924848,
-    "release-v5.4/esp32c3": 980864,
-    "release-v5.5/esp32": 940592,
-    "release-v5.5/esp32c3": 994272
+    "release-v5.1/esp32": 909264,
+    "release-v5.1/esp32c3": 943200,
+    "release-v5.4/esp32": 928496,
+    "release-v5.4/esp32c3": 990544,
+    "release-v5.5/esp32": 939088,
+    "release-v5.5/esp32c3": 1007584
   }
 }

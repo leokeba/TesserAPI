@@ -3,11 +3,11 @@
 The budgets live in examples/idf/http_api/size-budget.json, one entry per
 pinned ESP-IDF branch and target of the CI matrix. Each entry is the app
 image's size (tesser_http_api.bin, the "binary size" line of the build log)
-from the CI run of b5852da; the check fails when an image is more than
+as CI measured it at a5b03fa; the check fails when an image is more than
 slack_bytes (1024) over its budget. Each case below reads its entry from
 the committed json and runs check_size_budget.sh against a synthetic
 tesser_http_api.bin of that size, then one byte past the slack, so a filled
-entry is proved to watch growth from the last known-good link instead of
+entry is proved to watch growth from the last measured size instead of
 passing with the unfilled-entry note. Run with:
   python3 test/tools/check_size_budget.py [FILTER]
 Prints "pass=<n> fail=<n>"; exit 0 only when every selected case passes.
@@ -58,42 +58,11 @@ def case(cell):
           r.returncode == 1 and 'more than' in r.stderr, (r.returncode, r.stdout, r.stderr))
 
 
-# Scenario: the release-v5.1/esp32 entry, filled from b5852da's esp-idf job
-# "Build HTTP example" log (hex "binary size" converted to decimal), must be
-# a non-null byte count and check_size_budget.sh must print the ok line for
-# an image of that size -- i.e. the budget watches growth from the last
-# known-good link instead of passing with the unfilled-entry note.
-case('release-v5.1/esp32')
-
-# Scenario: the release-v5.1/esp32c3 entry, once filled from b5852da's esp-idf
-# job "Build HTTP example" log (hex "binary size" converted to decimal), must
-# be a non-null byte count and check_size_budget.sh must print the ok line for
-# an image of that size.
-case('release-v5.1/esp32c3')
-
-# Scenario: the release-v5.4/esp32 entry, once filled from b5852da's esp-idf
-# job "Build HTTP example" log (hex "binary size" converted to decimal), must
-# be a non-null byte count and check_size_budget.sh must print the ok line for
-# an image of that size.
-case('release-v5.4/esp32')
-
-# Scenario: the release-v5.4/esp32c3 entry, once filled from b5852da's esp-idf
-# job "Build HTTP example" log (hex "binary size" converted to decimal), must
-# be a non-null byte count and check_size_budget.sh must print the ok line for
-# an image of that size.
-case('release-v5.4/esp32c3')
-
-# Scenario: the release-v5.5/esp32 entry, once filled from b5852da's esp-idf
-# job "Build HTTP example" log (hex "binary size" converted to decimal), must
-# be a non-null byte count and check_size_budget.sh must print the ok line for
-# an image of that size.
-case('release-v5.5/esp32')
-
-# Scenario: the release-v5.5/esp32c3 entry, once filled from b5852da's esp-idf
-# job "Build HTTP example" log (hex "binary size" converted to decimal), must
-# be a non-null byte count and check_size_budget.sh must print the ok line for
-# an image of that size.
-case('release-v5.5/esp32c3')
+# Each pinned cell's entry must be a byte count, and check_size_budget.sh
+# must pass an image of that size and fail one byte past the slack.
+for cell in ('release-v5.1/esp32', 'release-v5.1/esp32c3', 'release-v5.4/esp32',
+             'release-v5.4/esp32c3', 'release-v5.5/esp32', 'release-v5.5/esp32c3'):
+    case(cell)
 
 print(f'pass={sum(results)} fail={len(results) - sum(results)}')
 sys.exit(0 if results and all(results) else 1)
