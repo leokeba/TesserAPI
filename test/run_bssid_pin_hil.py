@@ -30,10 +30,11 @@ Scenario (the cases of this run, one commit each):
               (MAC-checked, 115200 on these CH340 boards)
   3. boot:    each board's console, reset, to "SERVING" (main.cpp prints it);
               case 1: both boots name the pinned bssid and channel, visible
-              at the test firmware's WARN level
+              at the test firmware's WARN level; case 2: /net/channel of the
+              two boards is equal -- one access point, one channel, which
+              ESP-NOW needs
   4. run:     test/e2e_nowtp.py <ipA> <ipB>, then test/e2e_gateway.py, with
-              no board reset in between (case 2: /net/channel equal on both;
-              case 3: the two suites pass)
+              no board reset in between (case 3: the two suites pass)
   5. restore: board flash <name> $HIL_BUILDS/build-<build> for whatever
               build `board list` names, in a finally: a failed run still puts
               the nightly firmware back
@@ -48,6 +49,7 @@ Takes about twenty minutes: a build, two flashes, two consoles, two suites,
 two restores; --skip-build reuses the build directory.
 """
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -153,6 +155,22 @@ def boot_info(run, name, seconds=90):
     return 'SERVING' in out, ip, bssid, channel
 
 
+def board_channel(run, name):
+    """/net/channel from the board's console (tk get --serial: the console is
+    Admin, answers in seconds, no token, nothing over Wi-Fi). The node is a
+    uint8 and tk get prints it as JSON; None when it does not answer."""
+    _rc, out = run.run(['tk', 'get', name, '/net/channel', '--serial'], timeout=120)
+    try:
+        value = json.loads(out.strip())
+    except ValueError:
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, dict) and isinstance(value.get('value'), int):
+        return value['value']
+    return None
+
+
 def finish(run):
     passed = sum(run.results)
     run.note(f'RUN pass={passed} fail={len(run.results) - passed}; log {run.path}')
@@ -215,7 +233,18 @@ def main():
         if not all(run.results):
             return finish(run)
 
-        # Cases 2 and 3 (channel equal, e2e suites) come next.
+        # Case 2: one access point, one channel -- /net/channel of the two
+        # boards is equal, read back from the API while they are up (the card's
+        # done bar: ESP-NOW needs the pair on a single channel; the pin makes it
+        # a build-time fact, this checks the fact the board reports).
+        channels = {name: board_channel(run, name) for name in (a_name, b_name)}
+        run.check(f'{a_name} and {b_name}: same channel (/net/channel equal)',
+                  channels[a_name] is not None and channels[a_name] == channels[b_name],
+                  f'channels={channels}')
+        if not all(run.results):
+            return finish(run)
+
+        # Case 3 (the e2e suites) comes next.
     finally:
         if touched:
             builds = nightly_builds()
