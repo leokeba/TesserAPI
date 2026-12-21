@@ -29,5 +29,11 @@ r = serial_read.parse_ports(['/dev/serial/by-path/pci-0000:00:14.0-usb-0:1.2:1.0
 check('by-path port keeps its colons',
       r == [['/dev/serial/by-path/pci-0000:00:14.0-usb-0:1.2:1.0-port0', 'devkit']], r)
 
+# Scenario: CP2102-style and native-USB ports (/dev/cu.usbserial-0001) have no
+# colon in the path; the card requires the last-colon split to keep them
+# working, so a single-colon PORT:LABEL must parse exactly as it did before.
+r = serial_read.parse_ports(['/dev/cu.usbserial-0001:v3'])
+check('cp2102-style port still parses', r == [['/dev/cu.usbserial-0001', 'v3']], r)
+
 print(f'pass={sum(results)} fail={len(results) - sum(results)}')
 sys.exit(0 if all(results) else 1)
