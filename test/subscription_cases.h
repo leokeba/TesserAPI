@@ -393,6 +393,57 @@ TEST(sub_events_priority_at_cap) {
     CHECK_EQ(subscribe(d.api, &s, "/config/numbers", aux).status, Status::Busy);
 }
 
+// The card's scenario on a real line: one LineTransport subscriber (the
+// uart line is one subscriber, line_transport.h) at its 4-slot cap with
+// changes-only aux subs; the events stream fed as {"changes": false} is
+// admitted on the line — no subscription_limit — evicts an aux sub and
+// keeps delivering, while the cap still refuses further changes subs.
+TEST(sub_events_priority_over_line) {
+    cases::Device d;
+    cases::Lines lines;
+    {
+        tesser::LineTransport t(d.api, [&](const char* data, size_t n) { lines.add(data, n); });
+        // Four changes-only aux subs fill the line subscriber's cap.
+        const char* aux[] = {
+            "{\"id\":1,\"op\":\"sub\",\"path\":\"/lamp\",\"events\":false,\"snapshot\":false}\n",
+            "{\"id\":2,\"op\":\"sub\",\"path\":\"/sensors\",\"events\":false,\"snapshot\":false}\n",
+            "{\"id\":3,\"op\":\"sub\",\"path\":\"/config\",\"events\":false,\"snapshot\":false}\n",
+            "{\"id\":4,\"op\":\"sub\",\"path\":\"/config/numbers\",\"events\":false,\"snapshot\":false}\n",
+        };
+        for (const char* sub : aux) t.feed(sub, strlen(sub));
+        CHECK_EQ(lines.out.size(), 4u);
+        CHECK_EQ(d.api.subscriptionCount(), 4u);
+        // The events stream at the cap: admitted, evicting the most recent
+        // changes-only aux sub (/config/numbers).
+        const char* events = "{\"id\":5,\"op\":\"sub\",\"path\":\"/\",\"changes\":false,\"snapshot\":false}\n";
+        t.feed(events, strlen(events));
+        CHECK_EQ(lines.out.size(), 5u);
+        if (lines.out.size() == 5) CHECK_EQ(lines.out[4], "{\"id\":5,\"status\":\"ok\",\"body\":null}");
+        CHECK_EQ(d.api.subscriptionCount(), 4u);  // one in, one out: the cap holds
+        // The evicted path notifies no more; the parent /config sub still does.
+        cases::set(d.api, "/config/numbers/big", "5");
+        d.api.poll(1000);
+        CHECK_EQ(lines.out.size(), 6u);
+        if (lines.out.size() == 6)
+            CHECK_EQ(lines.out[5], "{\"op\":\"change\",\"path\":\"/config\",\"body\":{\"numbers\":{\"big\":5}}}");
+        // The events sub is live: an event under any path reaches it on the line.
+        tesser::EventNode& ping = d.api.object("sys").event("ping");
+        ping.emit(1);
+        CHECK_EQ(lines.out.size(), 7u);
+        if (lines.out.size() == 7)
+            CHECK_EQ(lines.out[6], "{\"op\":\"event\",\"path\":\"/sys/ping\",\"body\":1}");
+        // A further changes-only sub is refused at the cap: the evicted slot
+        // does not come back to aux subs while the events sub holds it.
+        const char* more = "{\"id\":6,\"op\":\"sub\",\"path\":\"/config/numbers\",\"events\":false}\n";
+        t.feed(more, strlen(more));
+        CHECK_EQ(lines.out.size(), 8u);
+        CHECK(!lines.out.empty() && lines.out.back().find("busy") != std::string::npos);
+        CHECK(!lines.out.empty() && lines.out.back().find("subscription_limit") != std::string::npos);
+    }
+    // Destroying the transport drops its subscriptions.
+    CHECK_EQ(d.api.subscriptionCount(), 0u);
+}
+
 TEST(sub_over_line_transport) {
     cases::Device d;
     cases::Lines lines;
