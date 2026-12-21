@@ -89,5 +89,11 @@ case('release-v5.4/esp32c3')
 # an image of that size.
 case('release-v5.5/esp32')
 
+# Scenario: the release-v5.5/esp32c3 entry, once filled from b5852da's esp-idf
+# job "Build HTTP example" log (hex "binary size" converted to decimal), must
+# be a non-null byte count and check_size_budget.sh must print the ok line for
+# an image of that size.
+case('release-v5.5/esp32c3')
+
 print(f'pass={sum(results)} fail={len(results) - sum(results)}')
 sys.exit(0 if results and all(results) else 1)
