@@ -33,8 +33,9 @@ Scenario (the cases of this run, one commit each):
               at the test firmware's WARN level; case 2: /net/channel of the
               two boards is equal -- one access point, one channel, which
               ESP-NOW needs
-  4. run:     test/e2e_nowtp.py <ipA> <ipB>, then test/e2e_gateway.py, with
-              no board reset in between (case 3: the two suites pass)
+  4. run:     test/e2e_nowtp.py http://<ipA>/api http://<ipB>/api, then
+              test/e2e_gateway.py <ipA> <ipB>, with no board reset in between
+              (case 3: the two suites pass)
   5. restore: board flash <name> $HIL_BUILDS/build-<build> for whatever
               build `board list` names, in a finally: a failed run still puts
               the nightly firmware back
@@ -244,7 +245,30 @@ def main():
         if not all(run.results):
             return finish(run)
 
-        # Case 3 (the e2e suites) comes next.
+        # Case 3: the two e2e suites, no board reset in between -- the pin's
+        # point. ESP-NOW between the pair only works on one channel, and these
+        # are the suites that relay over it: e2e_nowtp runs the conformance
+        # vectors both directions through A's /net/remote, e2e_gateway serves
+        # B's tree over HTTP and WebSocket. e2e_nowtp takes two URLs
+        # http://<ip>/api, e2e_gateway two bare IPs; each prints "E2E pass=N
+        # fail=M" and exits 0 only on fail=0 (the failback runner's loop and
+        # timeout; tk get above did not reset the boards -- tk opens the port
+        # without resetting).
+        ips = {name: ups[name][1] for name in (a_name, b_name)}
+        run.check(f'{a_name} and {b_name}: both boards have an address',
+                  all(ips.values()), f'ips={ips}')
+        if not all(run.results):
+            return finish(run)
+        for script in SCRIPTS:
+            if script.endswith('e2e_nowtp.py'):
+                args = [f'http://{ips[a_name]}/api', f'http://{ips[b_name]}/api']
+            else:
+                args = [ips[a_name], ips[b_name]]
+            rc, out = run.run(['python3', script] + args, timeout=1200)
+            m = re.search(r'E2E pass=(\d+) fail=(\d+)', out)
+            run.check(f'{os.path.basename(script)}: every check passed',
+                      bool(m) and m.group(2) == '0',
+                      m.group(0) if m else f'no E2E summary (exit {rc})')
     finally:
         if touched:
             builds = nightly_builds()
