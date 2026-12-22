@@ -1142,6 +1142,73 @@ TEST(route_per_interface) {
     CHECK_EQ(active(), "udp/ethernet");
 }
 
+// One endpoint, two addresses: the device is on two subnets, one UDP
+// route each, as in route_per_interface. Silence the Ethernet
+// advertisements only: the 10.0.0.20 route goes offline, then ages
+// out, while the Wi-Fi route keeps the node online and the endpoint
+// keeps the node listed (Mounter::unlistRemote must not fire while a
+// route remains). Re-advertising over Ethernet restores that route.
+TEST(route_stale_one_of_two_addresses) {
+    Defaults d;
+    cases::Device dev;
+    tesser::Api master;
+    auto& peers = master.object("peers");
+    udp_cases::Net net;
+    PeerAddress eth = tesser::udpAddress(10, 0, 0, 20, 8484), wifi = ip(20);
+    UdpLink devEth(&dev.api, net.sender(eth), net.clockFn());
+    UdpLink devWifi(&dev.api, net.sender(wifi), net.clockFn());
+    UdpLink gw(&master, net.sender(ip(1)), net.clockFn());
+    gw.endpoint().classifyInterfaces([](const PeerAddress& a) {
+        return a.bytes[0] == 10 ? tesser::NetInterface::Ethernet : tesser::NetInterface::Wifi;
+    });
+    net.nodes = {{eth, &devEth}, {wifi, &devWifi}, {ip(1), &gw}};
+    PeerAddress mac = datagram_cases::addr(0x7c);
+    for (UdpLink* l : {&devEth, &devWifi}) {
+        l->setName("lamp");
+        l->setDeviceId(mac.bytes);
+        l->advertise();
+    }
+    gw.mountPeers(peers);
+    net.start();
+    RemoteNode& n = *RemoteNode::byDevice(peers, mac);
+    CHECK_EQ(n.routes().size(), 2u);
+    auto hasRoute = [&](const PeerAddress& peer) {
+        for (const RemoteNode::Route& r : n.routes())
+            if (r.peer == peer) return true;
+        return false;
+    };
+    CHECK(hasRoute(eth));
+    CHECK(hasRoute(wifi));
+    CHECK(n.online());
+
+    // The Ethernet advertisements stop reaching the master: nothing
+    // from that address arrives, so its heardMs stops advancing. The
+    // route goes offline and fails over to Wi-Fi, but lingers as the
+    // stale-route case's does.
+    net.lose = [&](const udp_cases::Net::Datagram& dm) { return dm.from == eth; };
+    net.advance(16000);
+    CHECK_EQ(n.routes().size(), 2u);
+    CHECK(hasRoute(eth));
+    CHECK(n.online());
+
+    // Five probe periods from the last heard message: only the
+    // Ethernet route ages out. Wi-Fi keeps the node online and
+    // listed, so the endpoint does not unlist it.
+    net.advance(15000);
+    CHECK_EQ(n.routes().size(), 1u);
+    CHECK(!hasRoute(eth));
+    CHECK(hasRoute(wifi));
+    CHECK(n.online());
+    CHECK(RemoteNode::byDevice(peers, mac) == &n);
+
+    // Re-advertising over Ethernet restores that route.
+    net.lose = nullptr;
+    net.advance(6000);
+    CHECK_EQ(n.routes().size(), 2u);
+    CHECK(hasRoute(eth));
+    CHECK(n.online());
+}
+
 TEST(route_own_device_id) {
     // A node shows its own device at the root of its schema, as its stub
     // does on a gateway, outside the hash.
