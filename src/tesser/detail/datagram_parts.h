@@ -249,14 +249,6 @@ public:
 
     void addRemote(RemoteNode* remote);
     void removeRemote(RemoteNode* remote);
-    // Takes the node out of the list without removeRemote()'s pinned wait:
-    // the caller holds a pin (process() ticks under a Pinned) and the node
-    // lives on by its other routes — nothing is destroyed here. A node whose
-    // last route through this endpoint aged out with the peer's
-    // advertisements must leave the list: ~RemoteNode() unlists by the routes
-    // in hand, and a node listed with no route here is a dangling pointer at
-    // the endpoint's next detachAll() (ASan, relay_stays_on_its_route).
-    void unlistRemote(RemoteNode* remote);
     void routeAdded(RemoteNode* remote, const PeerAddress& peer);
     // Under the endpoint's mutex.
     const std::vector<RemoteNode*>& remotes() const { return remotes_; }

@@ -78,9 +78,12 @@ bool RouteTable::add(DatagramEndpoint& endpoint, const PeerAddress& peer, NetInt
                      bool advertised) {
     registered = false;
     MutexGuard guard(mutex_);
-    for (const Slot& r : routes_) {
+    for (Slot& r : routes_) {
         if (r.route.endpoint != &endpoint) continue;
-        if (r.route.peer == peer) return false;
+        if (r.route.peer == peer) {
+            if (!advertised) r.advertised = false;  // declared now: kept
+            return false;
+        }
         registered = true;
     }
     Slot slot;
@@ -409,35 +412,23 @@ void RouteTable::inheritProbe(Api* api) {
     if (!ownProbe_) useProbe(ms);
 }
 
-std::vector<RouteTable::Route> RouteTable::expire(uint32_t nowMs) {
-    std::vector<Route> gone;
+void RouteTable::expire(uint32_t nowMs) {
     MutexGuard guard(mutex_);
-    // An advertised route offline and unheard for kStaleRoutePeriods probe
-    // periods went with the peer's advertisements (the 2026-12-19 card:
-    // gledopto-d probed an old AutoIP address for days). It is removed, not
-    // probed forever; the address comes back with the peer's next
-    // advertisement (the mount adds the route again). A route never heard
-    // (heardMs 0) is not aged: its address announced nothing to age out of.
-    // A route the application declared (Peers::declare(), addRoute()) is
-    // kept: its peer's advertisements may not reach the gateway, and a
-    // declared peer quiet for a while must still be reachable when it
-    // answers.
-    uint32_t period = probeMs_ ? probeMs_ : kDefaultProbeMs;
+    uint32_t staleMs = kStaleRoutePeriods * (probeMs_ > kDefaultProbeMs ? probeMs_ : kDefaultProbeMs);
     for (size_t i = 0; i < routes_.size();) {
-        const Route& r = routes_[i].route;
-        if (r.online || !r.heardMs || !routes_[i].advertised || nowMs - r.heardMs < kStaleRoutePeriods * period) {
+        const Slot& s = routes_[i];
+        // Never heard: nothing to age from. Signed: another endpoint's task
+        // may have heard it since `nowMs` was read.
+        bool stale = s.advertised && !s.route.online && s.route.heardMs &&
+                     static_cast<int32_t>(nowMs - s.route.heardMs) >= static_cast<int32_t>(staleMs);
+        bool other = false;
+        for (const Slot& o : routes_) other = other || (o.route.endpoint == s.route.endpoint && o.route.online);
+        if (stale && other) {
+            routes_.erase(routes_.begin() + static_cast<std::ptrdiff_t>(i));
+        } else {
             i++;
-            continue;
         }
-        if (lastEndpoint_ == r.endpoint && lastPeer_ == r.peer) {
-            lastEndpoint_ = nullptr;
-            lastPeer_ = PeerAddress();
-        }
-        gone.push_back(r);
-        routes_.erase(routes_.begin() + static_cast<std::ptrdiff_t>(i));
     }
-    if (!gone.empty()) updateOnlineLocked();
-    return gone;
 }
 
 std::vector<RouteTable::Route> RouteTable::dueProbes(uint32_t nowMs) {

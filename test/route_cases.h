@@ -875,148 +875,59 @@ TEST(route_probe_backoff) {
     CHECK_EQ(probes, 7);
 }
 
-// A node reached only over NowTP whose peer is lost the way discovery
-// loses one: linkLost() defers the loss while the peer was heard within
-// kLossGraceMs (5 s), so the route goes offline but stays listed; five
-// probe periods after the last heard message it ages out and is removed,
-// and a re-announcement restores it. The peer must be heard first
-// (peerSeen), or its route has heardMs 0 and never ages. Mounted under
-// /peers, so a re-announcement re-adds the route to the node.
-TEST(route_stale_nowtp_route_ages_out) {
+// A device that is gone altogether keeps its last route through each
+// endpoint, and so its place under maxMounted: with peers that come and go,
+// the nodes held stay within it.
+TEST(route_stale_only_route_is_kept) {
     datagram_cases::Net net;
     tesser::Api gw;
     auto& peers = gw.object("peers");
-    int probes = 0;
+    DatagramEndpoint::Options o;
+    o.maxMounted = 3;
     DatagramEndpoint ep(
-        &gw, TransportKind::NowTP,
-        [&](const PeerAddress&, const std::string& m, tesser::Delivery) {
-            if (m.find("\"op\":\"get\"") != std::string::npos) probes++;
-            return true;
-        },
-        net.clockFn());
+        &gw, TransportKind::NowTP, [](const PeerAddress&, const std::string&, tesser::Delivery) { return true; },
+        net.clockFn(), o);
     ep.mountPeers(peers);
-    ep.peerSeen(datagram_cases::addr(9), "ghost", 1);
-    ep.process();
-    RemoteNode& ghost = *RemoteNode::byDevice(peers, datagram_cases::addr(9));
-    CHECK(ghost.online());
-    CHECK_EQ(ghost.routes().size(), 1u);
-    uint32_t heardAt = net.clock;
-
-    // Lost the way discovery loses a peer: deferred while heard within
-    // the grace, so offline but still listed, not dropped at once.
-    ep.linkLost(datagram_cases::addr(9));
-    ep.process();
-    CHECK(!ghost.online());
-    CHECK_EQ(ghost.routes().size(), 1u);
-    CHECK(ep.lossPending(datagram_cases::addr(9)));
-
-    auto until = [&](uint32_t target) {
-        while (net.clock < target) {
+    for (uint8_t i = 0; i < 8; i++) {
+        PeerAddress a = datagram_cases::addr(static_cast<uint8_t>(20 + i));
+        ep.peerSeen(a, "p" + std::to_string(i), 1);
+        ep.process();
+        ep.forgetPeer(a);
+        for (int t = 0; t < 400; t++) {
             net.clock += 100;
             ep.process();
         }
-    };
-    until(heardAt + 4900);  // inside the grace: still listed
-    CHECK_EQ(ghost.routes().size(), 1u);
-    until(heardAt + 5100);  // grace passed, peer dropped: route lingers
-    CHECK_EQ(ghost.routes().size(), 1u);
-    until(heardAt + 24900);  // five probe periods from the last heard message
-    CHECK_EQ(ghost.routes().size(), 1u);
-    until(heardAt + 25100);  // aged out
-    CHECK_EQ(ghost.routes().size(), 0u);
-    CHECK(!ghost.online());
-
-    // A re-announcement restores the route.
-    ep.peerSeen(datagram_cases::addr(9), "ghost", 1);
-    ep.process();
-    CHECK_EQ(ghost.routes().size(), 1u);
-    CHECK(ghost.online());
+        RemoteNode* n = RemoteNode::byDevice(peers, a);
+        CHECK(n && !n->online() && n->routes().size() == 1);
+    }
+    size_t held = 0;
+    for (const tesser::Node* c = peers.first(); c; c = c->next()) held++;
+    CHECK_EQ(held, 3u);
 }
 
-// A probe of a route whose peer doesn't answer is a health check, not an
-// application message: it goes out once, unacknowledged, and its loss is
-// the route's offline state, not the link's failed count. The 2026-12-10
-// HIL run: probes of a peer restarting tripped e2e_udp's nothing_failed
-// (failed 0->3, retransmits 18) while every check of the suite passed.
-TEST(route_a_dead_route_probe_goes_once) {
-    Rig r;
-    RemoteNode& ghost = r.master.remote("ghost", r.gwUdp.endpoint(), ip(9));
-    r.gwUdp.endpoint().forgetPeer(ip(9));  // nothing lives there: the route goes offline
-    r.gwUdp.endpoint().process();
-    CHECK(!ghost.online());
-    int probes = 0;
-    r.net.lose = [&probes](const udp_cases::Net::Datagram& d) {
-        if (d.to != ip(9)) return false;
-        probes++;
-        return true;
-    };
-    uint32_t failed = r.gwUdp.stats().failed;
-    uint32_t retx = r.gwUdp.stats().retransmits;
-    r.advance(8600);  // the probe is due 5 s after the route, its next round 10 s later
-    CHECK_EQ(probes, 1);
-    CHECK_EQ(r.gwUdp.stats().failed - failed, 0u);
-    CHECK_EQ(r.gwUdp.stats().retransmits - retx, 0u);
-}
-
-// A route to an address the peer no longer announces: the device's UDP
-// advertisements stop reaching the master (as when a device reboots onto a
-// new AutoIP address — the 2026-12-19 card: gledopto-d, 4.7 d uptime, probed
-// gledopto-c's old ethernet address for days, failed 1173→1179, retransmits
-// 6704→6738 over ~55 min, the route in /sys/peers the whole time). The route
-// must age out after several advertisement periods without the address —
-// Leo, 2026-12-19: not just one, so a multi-interface device re-advertising
-// doesn't flap — and a route that comes back must be restored. Nothing
-// removes a route today: RouteTable::detach (src/tesser/remote_routes.cpp:255)
-// is the only removal, and dueProbes (:402) probes an offline route forever.
-TEST(route_stale_address_ages_out) {
-    Defaults d;
-    RemoteNode::setDefaultRouteOrder({TransportKind::Udp, TransportKind::NowTP});
-    Rig r;
-    RemoteNode& n = r.node();
-    CHECK_EQ(n.routes().size(), 2u);
-    CHECK(r.kind() == TransportKind::Udp);
-
-    // The device's UDP goes quiet: its advertisements and replies stop
-    // reaching the master (everything from it is dropped). The peer times
-    // out silent (UdpLink peerTimeoutMs, three advertisement periods), the
-    // route goes offline and traffic fails over to NowTP — the offline route
-    // is probed while it lingers, as route_a_dead_route_probe_goes_once has.
-    uint32_t probes = 0;
-    r.net.lose = [&probes](const udp_cases::Net::Datagram& dm) {
-        if (dm.from == ip(20)) return true;  // the device's UDP: dropped
-        if (dm.to == ip(20)) {
-            probes++;  // the master's probes of the stale route
-            return false;
+// With a short probe (TesserKIT's peers.probe(), under its nodes' grace), a
+// route lost to an outage is probed until it answers: it doesn't age out and
+// wait for the device's next advertisement, up to 5 s.
+TEST(route_stale_short_probe_still_probes) {
+    for (uint32_t phase = 0; phase < 5000; phase += 1000) {
+        Defaults d;
+        RemoteNode::setDefaultRouteOrder({TransportKind::Udp});
+        Rig r;
+        r.master.remoteHooks().setProbe(500);
+        r.advance(6000 + phase);
+        RemoteNode& n = r.node();
+        auto up = [&] { return n.routeUp(&r.gwUdp.endpoint(), ip(20)); };
+        r.net.lose = [](const udp_cases::Net::Datagram&) { return true; };
+        for (int i = 0; i < 500 && up(); i++) {
+            n.stream("/out/level", std::to_string(i));
+            r.advance(10);
         }
-        return false;
-    };
-    r.advance(16000);
-    CHECK(r.kind() == TransportKind::NowTP);  // failed over
-    CHECK(n.online());
-    CHECK(hasPeer(n.routes(), ip(20)));  // offline, not gone
-
-    // Ages out: several advertisement periods without the address (five
-    // default periods from the last message: three of silence take it
-    // offline, two of grace), it is removed instead of probed forever.
-    r.advance(15000);
-    CHECK(!hasPeer(n.routes(), ip(20)));
-    CHECK_EQ(n.routes().size(), 1u);
-    CHECK(n.online());  // NowTP still carries the node
-
-    // Nothing probes the gone address any more (before the fix: one
-    // datagram per round, forever — the card's measured cost).
-    uint32_t afterRemoval = probes;
-    r.advance(25000);  // past the round that would follow: 20 s after the one that took the route
-    CHECK_EQ(probes, afterRemoval);
-
-    // Back: the device's next advertisement restores the route (the mount
-    // re-adds it; the order puts UDP back in use).
-    r.net.lose = nullptr;
-    r.advance(6000);
-    CHECK(hasPeer(n.routes(), ip(20)));
-    CHECK_EQ(n.routes().size(), 2u);
-    CHECK(r.kind() == TransportKind::Udp);
-    CHECK(n.online());
+        CHECK(!up());
+        r.advance(300);
+        r.net.lose = nullptr;
+        r.advance(1100);
+        CHECK(up());
+    }
 }
 
 TEST(route_stale_declared_address_is_kept) {
@@ -1046,6 +957,29 @@ TEST(route_stale_declared_address_is_kept) {
     net.advance(15000);
     CHECK_EQ(n.routes().size(), 1u);
     CHECK(!n.routeUp(&gwUdp.endpoint(), ip(20)));
+
+    // Learned from an advertisement first and declared after, it is kept
+    // too, even with another address of the device online.
+    tesser::Api second;
+    auto& seen = second.object("peers");
+    DatagramEndpoint ep(
+        &second, TransportKind::Udp, [](const PeerAddress&, const std::string&, tesser::Delivery) { return true; },
+        net.clockFn());
+    ep.mountPeers(seen);
+    PeerAddress mac = datagram_cases::addr(0x7c);
+    ep.peerSeen(ip(20), "lamp", 1, mac);
+    ep.process();
+    RemoteNode& late = *RemoteNode::byDevice(seen, mac);
+    late.addRoute(ep, ip(20));
+    ep.peerSeen(ip(21), "lamp", 1, mac);
+    ep.forgetPeer(ip(20));
+    ep.process();
+    uint32_t until = net.clock + 30000;
+    while (net.clock < until) {
+        net.advance(1000);
+        ep.process();
+    }
+    CHECK_EQ(late.routes().size(), 2u);
 
     // It answers again: the probe brings the declared route back and the
     // device is reached without the application adding the route again.
@@ -1145,9 +1079,9 @@ TEST(route_per_interface) {
 // One endpoint, two addresses: the device is on two subnets, one UDP
 // route each, as in route_per_interface. Silence the Ethernet
 // advertisements only: the 10.0.0.20 route goes offline, then ages
-// out, while the Wi-Fi route keeps the node online and the endpoint
-// keeps the node listed (Mounter::unlistRemote must not fire while a
-// route remains). Re-advertising over Ethernet restores that route.
+// out, while the Wi-Fi route keeps the node online, and is probed no
+// more. Re-advertising over Ethernet restores that route. (The card of
+// 2026-12-19: gledopto-d probed gledopto-c's old address for days.)
 TEST(route_stale_one_of_two_addresses) {
     Defaults d;
     cases::Device dev;
@@ -1192,14 +1126,20 @@ TEST(route_stale_one_of_two_addresses) {
     CHECK(n.online());
 
     // Five probe periods from the last heard message: only the
-    // Ethernet route ages out. Wi-Fi keeps the node online and
-    // listed, so the endpoint does not unlist it.
+    // Ethernet route ages out.
     net.advance(15000);
     CHECK_EQ(n.routes().size(), 1u);
     CHECK(!hasRoute(eth));
     CHECK(hasRoute(wifi));
     CHECK(n.online());
     CHECK(RemoteNode::byDevice(peers, mac) == &n);
+    int probes = 0;
+    net.lose = [&](const udp_cases::Net::Datagram& dm) {
+        if (dm.to == eth) probes++;
+        return dm.from == eth;
+    };
+    net.advance(60000);
+    CHECK_EQ(probes, 0);
 
     // Re-advertising over Ethernet restores that route.
     net.lose = nullptr;

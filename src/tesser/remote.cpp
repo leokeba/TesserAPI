@@ -478,15 +478,7 @@ void RemoteNode::tick(const DatagramEndpoint& by, uint32_t nowMs) {
     // (the 2026-12-10 HIL run: probes of a restarting peer tripped
     // e2e_udp's nothing_failed while every check of the suite passed).
     routes_.inheritProbe(api_.load());
-    // Routes that went with the peer's advertisements: an endpoint whose
-    // last route through it went loses the node from its list now —
-    // ~RemoteNode() unlists by the routes in hand, and a node listed with no
-    // route there is a dangling pointer at the endpoint's next detachAll()
-    // (ASan, relay_stays_on_its_route). No pinned wait: this task holds the
-    // pin (process() ticks under a Pinned), and the node lives on.
-    for (const Route& r : routes_.expire(nowMs)) {
-        if (!routes_.count(r.endpoint)) r.endpoint->unlistRemote(this);
-    }
+    routes_.expire(nowMs);
     for (const Route& r : routes_.dueProbes(nowMs)) {
         Query q;
         q.depth = 0;

@@ -104,17 +104,13 @@ public:
     Observed observe(const Route& current, bool online);
     // Whether observe() would have something to say.
     bool unobserved(const Route& current, bool online) const;
-    // The advertised routes that went with the peer's announcements:
-    // offline and unheard for kStaleRoutePeriods probe periods, removed
-    // here (the 2026-12-19 card: a route to an address that stopped being
-    // announced was probed forever). A route added by the application
-    // (`RemoteNode::addRoute()`) is kept: the peer may be declared by
-    // address because its advertisements don't reach the gateway. The node
-    // unlists itself from an endpoint whose last route went: ~RemoteNode()
-    // unlists by the routes in hand, so a node left in an endpoint's list
-    // with no route there is a dangling pointer at the endpoint's next
-    // detachAll().
-    std::vector<Route> expire(uint32_t nowMs);
+    // Removes the advertised routes to addresses the device has left: offline
+    // and unheard for kStaleRoutePeriods probe periods, while another route
+    // through the same endpoint is online. A device that is gone altogether
+    // keeps its routes, and so its probes, and its node stays with every
+    // endpoint that lists it: what evicts and destroys nodes counts on that
+    // (Mounter::roomToMount(), ~RemoteNode()).
+    void expire(uint32_t nowMs);
     // The routes to probe now (offline ones, when their wait is over).
     std::vector<Route> dueProbes(uint32_t nowMs);
     // When dueProbes() next gives any.
@@ -178,13 +174,11 @@ private:
     bool ownProbe_ = false;
     static constexpr uint32_t kMaxProbeMs = 60000;
     static constexpr uint32_t kDefaultProbeMs = 5000;
-    // An advertised route offline and unheard for this many probe periods
-    // has gone with the peer's advertisements: it ages out and is removed
-    // instead of probed forever (docs/DESIGN.md section 14.3). Five periods
-    // of the default 5 s advertisement: the three of silence that take the
-    // route offline (UdpLink peerTimeoutMs), then two of grace, so a
-    // multi-interface device re-advertising does not flap (Leo,
-    // 2026-12-19). Routes the application added are not aged out.
+    // Probe periods of silence, of 5 s at least, before expire() takes a
+    // route: over UDP three take it offline (peerTimeoutMs), and two are
+    // grace, so a device re-advertising on several interfaces doesn't flap
+    // (Leo, 2026-12-19). A shorter probe is for finding a peer sooner, not
+    // for forgetting it sooner: advertisements still come every 5 s.
     static constexpr uint32_t kStaleRoutePeriods = 5;
 };
 
