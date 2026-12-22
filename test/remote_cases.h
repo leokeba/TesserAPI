@@ -1027,6 +1027,79 @@ TEST(remote_forwarded_events_only) {
     CHECK_EQ(r.lines.out.size(), 1u);
 }
 
+// A page larger than the remote's replies: a subscriber that asks for no
+// snapshot still gets its changes. The upstream subscription is taken without
+// the state ("blind"), and one that wants the state is refused without costing
+// the others theirs (2026-12-22: a motor node's /drivers, 16 KB, never loaded
+// through a NowTP gateway).
+TEST(remote_blind_subscription) {
+    Rig r;
+    r.device.api.config().maxResponse = 100;
+    auto change = [&](const char* value, uint32_t at) {
+        r.lines.out.clear();
+        cases::set(r.device.api, "/lamp/brightness", value);
+        r.device.api.poll(at);
+        r.net.run();
+        return r.lines.out.size() == 1 ? r.lines.out[0] : "<" + std::to_string(r.lines.out.size()) + " lines>";
+    };
+    std::string refused = "{\"id\":1,\"status\":\"too_large\",\"body\":{\"error\":\"too_large\",\"path\":\"/kitchen\","
+                          "\"message\":\"response too large\"}}";
+    CHECK_EQ(r.ask("{\"id\":1,\"op\":\"sub\",\"path\":\"/kitchen\"}"), refused);
+    CHECK_EQ(r.gateway.subscriptionCount(), 0u);
+    CHECK_EQ(r.ask("{\"id\":2,\"op\":\"sub\",\"path\":\"/kitchen\",\"snapshot\":false}"),
+             "{\"id\":2,\"status\":\"ok\",\"body\":null}");
+    CHECK_EQ(r.device.api.subscriptionCount(), 1u);
+    CHECK_EQ(r.gateway.pending(), 0);
+    CHECK_EQ(change("42", 1000), "{\"op\":\"change\",\"path\":\"/kitchen\",\"body\":{\"lamp\":{\"brightness\":42}}}");
+
+    // Another client asks for the state: refused, and the first keeps its feed.
+    subscription_cases::FakeSubscriber other;
+    CHECK(subscribeWaiting(r, &other, "/kitchen").find("too_large") != std::string::npos);
+    r.net.run();
+    CHECK_EQ(r.gateway.subscriptionCount(), 1u);
+    CHECK_EQ(r.device.api.subscriptionCount(), 1u);
+    // Its subscription was taken again, a gap it can't see across: it is told
+    // to read again.
+    CHECK_EQ(change("43", 2000),
+             "{\"op\":\"change\",\"path\":\"/kitchen\",\"body\":{\"lamp\":{\"brightness\":43}},\"overflow\":true}");
+
+    // Renewed without a word, and without the state.
+    r.lines.out.clear();
+    r.net.clock += 31000;
+    r.net.run();
+    CHECK_EQ(r.lines.out.size(), 0u);
+    CHECK_EQ(r.device.api.subscriptionCount(), 1u);
+    CHECK_EQ(change("44", 40000), "{\"op\":\"change\",\"path\":\"/kitchen\",\"body\":{\"lamp\":{\"brightness\":44}}}");
+
+    // The state fits now: a subscriber that wants it has it, the first its changes.
+    r.device.api.config().maxResponse = 8192;
+    CHECK(subscribeWaiting(r, &other, "/kitchen").find("\"brightness\":44") != std::string::npos);
+    CHECK_EQ(change("45", 41000), "{\"op\":\"change\",\"path\":\"/kitchen\",\"body\":{\"lamp\":{\"brightness\":45}}}");
+    CHECK(other.last().find("\"brightness\":45") != std::string::npos);
+    r.gateway.dropSubscriber(&other);
+    r.gateway.dropSubscriber(&r.line);
+    r.net.run();
+    CHECK_EQ(r.device.api.subscriptionCount(), 0u);
+}
+
+// A page that changes its mind: unsubscribed and subscribed again, without the
+// state, before the first answer came. That answer (too_large) is the first
+// one's, not the second's.
+TEST(remote_blind_after_a_cancelled_subscribe) {
+    Rig r;
+    r.device.api.config().maxResponse = 100;
+    for (const char* l : {"{\"id\":1,\"op\":\"sub\",\"path\":\"/kitchen\"}\n", "{\"id\":2,\"op\":\"unsub\",\"path\":\"/kitchen\"}\n",
+                          "{\"id\":3,\"op\":\"sub\",\"path\":\"/kitchen\",\"snapshot\":false}\n"}) {
+        r.line.feed(l, strlen(l));
+    }
+    r.net.run();
+    CHECK_EQ(r.lines.out.size(), 3u);
+    if (!r.lines.out.empty()) CHECK_EQ(r.lines.out.back(), "{\"id\":3,\"status\":\"ok\",\"body\":null}");
+    CHECK_EQ(r.gateway.subscriptionCount(), 1u);
+    CHECK_EQ(r.device.api.subscriptionCount(), 1u);
+    CHECK_EQ(r.gateway.pending(), 0);
+}
+
 // "events": "toast" below a remote node isn't forwarded: the upstream
 // subscription is the gateway's own, shared, with no "events" member, so a
 // peer from before the option (which refuses a string there) still takes

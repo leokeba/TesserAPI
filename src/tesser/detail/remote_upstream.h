@@ -35,8 +35,9 @@ struct UpstreamSpec {
     std::string keys;     // sorted, comma-separated; empty: every child
     std::string exclude;  // likewise, with no keys
     int depth = -1;       // -1: unlimited
+    bool snapshot = false;  // the state too, not only its changes (Upstream::blind)
     bool operator==(const UpstreamSpec& o) const {
-        return keys == o.keys && exclude == o.exclude && depth == o.depth;
+        return keys == o.keys && exclude == o.exclude && depth == o.depth && snapshot == o.snapshot;
     }
     bool operator!=(const UpstreamSpec& o) const { return !(*this == o); }
 };
@@ -145,8 +146,12 @@ private:
         bool ready = false;
         bool subscribing = false;
         bool stale = false;  // a renewal failed: retry soon
+        // The state is larger than the remote's replies, and no subscriber
+        // asks for it: subscribed without, changes relayed, no copy kept.
+        bool blind = false;
         uint32_t interval = 0;
         uint32_t lastSubscribeMs = 0;
+        uint32_t call = 0;  // the last subscribe: an earlier one's answer isn't its
         UpstreamSpec spec;      // what the subscribers need now
         UpstreamSpec sent;      // what the request in flight (or the last) asked for
         UpstreamSpec copySpec;  // what `copy` holds
@@ -160,11 +165,17 @@ private:
     Upstream* find(std::string_view rest, Access level);
     // The union of the needs of `local`'s subscribers at `level`, plus `extra`'s.
     UpstreamSpec wanted(RemoteContext node, const std::string& local, Access level, const Subscription* extra);
+    static void need(Upstream& u, UpstreamSpec want) {
+        want.snapshot = want.snapshot || !u.blind;
+        u.spec = std::move(want);
+    }
     bool send(RemoteContext node, const std::string& rest, Access level, uint32_t interval, bool renew);
-    void answered(RemoteContext node, const std::string& rest, Access level, Status status, JsonVariantConst body);
+    void answered(RemoteContext node, const std::string& rest, Access level, Status status, JsonVariantConst body,
+                  uint32_t call = 0);  // 0: the last one
     bool relayChange(RemoteContext node, const DatagramEndpoint& by, const PeerAddress& from, std::string_view rest,
                      Access level, JsonVariantConst patch, bool lost);
 
+    uint32_t calls_ = 0;
     bool mirror_ = false;
     Access mirrorLevel_ = Access::Public;
     uint32_t mirrorIntervalMs_ = 500;

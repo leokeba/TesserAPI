@@ -189,6 +189,7 @@ UpstreamSpec specOf(const Subscription& sub) {
     s.keys = joinSorted(keys);
     if (keys.empty()) s.exclude = joinSorted(listItems(sub.exclude));
     s.depth = sub.depth < 0 ? -1 : sub.depth;
+    s.snapshot = sub.snapshot;
     return s;
 }
 
@@ -199,6 +200,7 @@ UpstreamSpec unionOf(const std::vector<UpstreamSpec>& specs) {
     int depth = 0;
     std::vector<std::string> keys, exclude;
     for (const UpstreamSpec& s : specs) {
+        u.snapshot = u.snapshot || s.snapshot;
         if (s.depth < 0) {
             unlimited = true;
         } else if (s.depth > depth) {
@@ -669,7 +671,7 @@ void UpstreamCache::subscribe(RemoteContext node, Api& api, const Request& req, 
         }
         // A copy that doesn't hold what this one needs: subscribed again,
         // wider; this one waits for that snapshot.
-        u->spec = want;
+        need(*u, want);
         interval = u->interval;
         if (!u->subscribing) {
             u->subscribing = true;
@@ -702,7 +704,9 @@ void UpstreamCache::narrowed(RemoteContext node, const std::string& rest, std::s
     {
         MutexGuard guard(mutex_);
         Upstream* u = find(rest, level);
-        if (!u || u->spec == want) return;
+        if (!u) return;
+        want.snapshot = want.snapshot || !u->blind;
+        if (u->spec == want) return;
         u->spec = want;
         // In flight: its reply sees the new spec and asks again.
         if (u->subscribing || !u->ready) return;
@@ -750,9 +754,12 @@ bool UpstreamCache::send(RemoteContext node, const std::string& rest, Access lev
             node.timeoutMs(), &node.node());
     }
     UpstreamSpec spec;
+    uint32_t call = 0;
     {
         MutexGuard guard(mutex_);
         if (Upstream* u = find(rest, level)) {
+            if (!++calls_) ++calls_;
+            u->call = call = calls_;
             u->sent = u->spec;
             spec = u->spec;
         }
@@ -764,10 +771,13 @@ bool UpstreamCache::send(RemoteContext node, const std::string& rest, Access lev
     q.keys = spec.keys;
     q.exclude = spec.exclude;
     q.depth = spec.depth;
+    q.snapshot = spec.snapshot;
     q.ceiling = level;  // the remote filters as for these subscribers
     bool sent = r.endpoint->request(
         r.peer, Op::Subscribe, path, std::string_view(),
-        [node, rest, level](Status s, JsonVariantConst body) { node.upstream().answered(node, rest, level, s, body); },
+        [node, rest, level, call](Status s, JsonVariantConst body) {
+            node.upstream().answered(node, rest, level, s, body, call);
+        },
         q, node.timeoutMs(), &node.node());
     if (sent) {
         // The route the subscribe in flight went on becomes the one
@@ -785,7 +795,7 @@ bool UpstreamCache::send(RemoteContext node, const std::string& rest, Access lev
 }
 
 void UpstreamCache::answered(RemoteContext node, const std::string& rest, Access level, Status s,
-                             JsonVariantConst body) {
+                             JsonVariantConst body, uint32_t call) {
     Api* api = node.api();
     if (!api) return;
     bool again = false;
@@ -816,6 +826,10 @@ void UpstreamCache::answered(RemoteContext node, const std::string& rest, Access
             }
             return;
         }
+        // One released while it was asked for, and subscribed to again since:
+        // the answer to come is the last subscribe's (its unsubscribe would
+        // end that one too).
+        if (call && call != u->call) return;
         u->subscribing = false;
         // The remote may have taken the subscription even when this answer
         // does not leave it ready: the answer can be lost on the way back
@@ -838,14 +852,19 @@ void UpstreamCache::answered(RemoteContext node, const std::string& rest, Access
         bool wasReady = u->ready;
         bool changedCopy = false;
         bool reshaped = false;  // the copy now holds more or less, not newer state
+        bool missed = false;    // renewed after a gap, without the state
         if (s == Status::Ok) {
+            // Without a snapshot there is no state to compare: what was
+            // missed isn't known, only that something may have been.
+            missed = wasReady && u->stale && !u->sent.snapshot;
             reshaped = wasReady && u->copySpec != u->sent;
             // Compared in place: two serialized copies of a large state could
             // exhaust a fragmented heap.
-            changedCopy = !wasReady || (!reshaped && u->copy.as<JsonVariantConst>() != body);
+            changedCopy = !wasReady || (!reshaped && u->sent.snapshot && u->copy.as<JsonVariantConst>() != body);
             u->copy.set(body);
             u->copy.shrinkToFit();  // set() keeps the pool of the biggest state seen
             u->copySpec = u->sent;
+            u->blind = !u->sent.snapshot;
             u->ready = true;
             u->stale = false;
             // The renewed subscription has delivered on the new route: take
@@ -873,6 +892,12 @@ void UpstreamCache::answered(RemoteContext node, const std::string& rest, Access
         api->forwardedSubscriptions(&node.node(), [&](Subscription& sub) {
             if (sub.path != localPath || sub.access != level) return true;
             if (sub.waiting) {
+                if (s == Status::TooLarge && u->sent.snapshot && !sub.snapshot) {
+                    // It didn't ask for the state: subscribed without, below.
+                    stillWaiting = true;
+                    anyLeft = true;
+                    return true;
+                }
                 if (s == Status::Ok && !covers(u->copySpec, specOf(sub))) {
                     // Joined while a narrower request was in flight: next one.
                     stillWaiting = true;
@@ -899,9 +924,24 @@ void UpstreamCache::answered(RemoteContext node, const std::string& rest, Access
                 // restarted, or notifications were lost): send the whole state.
                 notifyChange(sub, [&](JsonWriter& w) { writeSnapshot(w, copy, sub); });
             }
+            // Its next notification says so ("overflow"), and it reads again.
+            if (missed && sub.changes) sub.subscriber->missed = true;
             anyLeft = true;
             return true;
         });
+        if (s != Status::Ok && anyLeft) {
+            // What the refused one asked for is no longer needed: the others'
+            // subscription, given up for the wider one, is taken again at once
+            // rather than asking for the same in 2 s, for ever.
+            UpstreamSpec left = wanted(node, localPath, level, nullptr);
+            if (s == Status::TooLarge && !left.snapshot) u->blind = true;
+            need(*u, left);
+            if (u->spec != u->sent) {
+                u->subscribing = true;
+                interval = u->interval;
+                again = true;
+            }
+        }
         if (!anyLeft && !u->ready) {
             for (size_t i = 0; i < upstreams_.size(); i++) {
                 if (upstreams_[i].get() == u) {
@@ -975,7 +1015,7 @@ bool UpstreamCache::relayChange(RemoteContext node, const DatagramEndpoint& by, 
         u->stale = true;  // renewed within 2 s
         return true;
     }
-    mergeJson(u->copy.as<JsonVariant>(), patch);
+    if (u->copySpec.snapshot) mergeJson(u->copy.as<JsonVariant>(), patch);
     std::string localPath = node.localPath() + std::string(rest);
     api->forwardedSubscriptions(&node.node(), [&](Subscription& sub) {
         if (sub.path != localPath || sub.access != level || sub.waiting || !sub.changes) return true;
