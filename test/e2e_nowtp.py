@@ -12,6 +12,7 @@ import json
 import statistics
 import sys
 import time
+import urllib.error
 
 import conformance
 from conformance import Http, NowtpRelay
@@ -25,20 +26,44 @@ def main():
         results.append(bool(cond))
         print(('PASS ' if cond else 'FAIL ') + name + ('' if cond else ': ' + str(detail)), flush=True)
 
-    mac_a = a.call('get', '/net/mac', {}, conformance.ABSENT)[1]
-    mac_b = b.call('get', '/net/mac', {}, conformance.ABSENT)[1]
+    def summary():
+        print(f'E2E pass={sum(results)} fail={len(results) - sum(results)}')
+        sys.exit(0 if all(results) else 1)
+
+    def setup(name, fn):
+        # Setup calls are bare HTTP: a transient timeout must fail this
+        # check and reach the summary, not abort the run with a traceback
+        # (conformance.run() already guards its vectors the same way).
+        # URLError is an OSError, as are socket.timeout/TimeoutError.
+        try:
+            return fn()
+        except (OSError, urllib.error.URLError) as e:
+            check(f'setup: {name}', False, repr(e))
+            return None
+
+    mac_a = setup('A /net/mac', lambda: a.call('get', '/net/mac', {}, conformance.ABSENT)[1])
+    mac_b = setup('B /net/mac', lambda: b.call('get', '/net/mac', {}, conformance.ABSENT)[1])
+    if mac_a is None or mac_b is None:
+        summary()
     print(f'     A={mac_a} B={mac_b}')
-    peers = a.call('get', '/net/peers', {}, conformance.ABSENT)[1]
+    peers = setup('A /net/peers', lambda: a.call('get', '/net/peers', {}, conformance.ABSENT)[1])
+    if peers is None:
+        summary()
     check('A discovered B', any(p['mac'] == mac_b for p in peers), peers)
 
     # B advertises its port and schema hash in discovery metadata.
     # view=hash is the schema hash the node advertises, for a client with full
     # access (the test firmware has Admin-only nodes, which others don't see).
-    hash_b = json.loads(b.raw('GET', '/', {'view': 'hash'}, conformance.ABSENT,
-                              {'Authorization': 'Bearer test-token'})[1])
+    hash_b = setup('B schema hash', lambda: json.loads(
+        b.raw('GET', '/', {'view': 'hash'}, conformance.ABSENT,
+              {'Authorization': 'Bearer test-token'})[1]))
+    if hash_b is None:
+        summary()
     entry = None
     for _ in range(30):  # announcements repeat; give a fresh one time to arrive
-        peers = a.call('get', '/net/peers', {}, conformance.ABSENT)[1]
+        peers = setup('A /net/peers', lambda: a.call('get', '/net/peers', {}, conformance.ABSENT)[1])
+        if peers is None:
+            summary()
         entry = next((p for p in peers if p['mac'] == mac_b), None)
         if entry and entry.get('tesser', {}).get('schema') == hash_b:
             break
@@ -129,8 +154,7 @@ def main():
     print(f'     B endpoint: {stats}')
     check('B dropped nothing', stats['dropped'] == 0, stats)
 
-    print(f'E2E pass={sum(results)} fail={len(results) - sum(results)}')
-    sys.exit(0 if all(results) else 1)
+    summary()
 
 
 if __name__ == '__main__':
