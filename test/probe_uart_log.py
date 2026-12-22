@@ -6,8 +6,8 @@ test firmware's probe_logger task emits one ESP_LOGW line every 100 ms
 on the console UART while a serial client reads. Each request is
 {"id":N,"op":"get","path":"/","view":"schema"}; each reply must parse
 as one JSON line starting at the first '{'. Log lines on the console
-must never land inside a reply. Opens the port (resets the board),
-waits for SERVING, sends the request 50 times, and checks each reply.
+must never land inside a reply. Resets the board (RTS pulse), waits
+for SERVING, sends the request 50 times, and checks each reply.
 Usage: probe_uart_log.py PORT
 """
 import json
@@ -60,12 +60,21 @@ def read_reply(s, timeout=15.0):
 
 
 def main():
+    import time
+
     port = sys.argv[1]
     s = serial.Serial(port, 115200, timeout=0.1)
     try:
-        # Opening resets these devkits; wait for SERVING, then a bare
-        # newline to clear boot noise, as e2e_serial.py does.
-        read_until(s, b"SERVING")
+        # Reset through EN (RTS high, DTR low), as e2e_serial.py does:
+        # opening the port alone does not reset these boards reliably.
+        s.dtr = False
+        s.rts = True
+        time.sleep(0.1)
+        s.rts = False
+        read_until(s, b"SERVING", timeout=60.0)
+        time.sleep(0.2)
+        s.reset_input_buffer()
+        # Terminate whatever noise the UART picked up during reset.
         s.write(b"\n")
         ok = fail = 0
         for i in range(50):
