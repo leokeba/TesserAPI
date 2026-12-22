@@ -430,6 +430,32 @@ TEST(sub_events_at_cap_notifies_evicted) {
     CHECK(admitted.body.size() > 1 && admitted.body.front() == '{');  // the snapshot reply
 }
 
+// TODO(evicted-sub-signal): a victim made at a ceiling ("sub@user") should
+// carry that ceiling in its evicted frame, as its change notifications do,
+// so a gateway can tell which of its subscriptions it was. Same cap shape
+// as sub_events_at_cap_notifies_evicted, with the victim at Access::User.
+TEST(sub_evicted_frame_carries_ceiling) {
+    cases::Device d;
+    FakeSubscriber s;
+    Query aux;
+    aux.events = false;
+    CHECK_EQ(subscribe(d.api, &s, "/lamp", aux).status, Status::Ok);
+    CHECK_EQ(subscribe(d.api, &s, "/sensors", aux).status, Status::Ok);
+    CHECK_EQ(subscribe(d.api, &s, "/config", aux).status, Status::Ok);
+    Query victim = aux;
+    victim.ceiling = tesser::Access::User;
+    CHECK_EQ(subscribe(d.api, &s, "/config/numbers", victim).status, Status::Ok);
+    CHECK_EQ(d.api.subscriptionCount(), 4u);
+    Query events;
+    events.changes = false;
+    events.snapshot = false;
+    s.messages.clear();
+    CHECK_EQ(subscribe(d.api, &s, "/", events).status, Status::Ok);
+    CHECK_EQ(s.messages.size(), 1u);
+    if (s.messages.size() == 1)
+        CHECK_EQ(s.messages[0], "{\"op\":\"evicted\",\"path\":\"/config/numbers\",\"as\":\"user\"}");
+}
+
 // A duplicate events-only sub for a path the subscriber already holds at
 // the cap: the re-send is a dedup no-op in addSubscription, so evicting
 // a changes-only sub first would lose it for nothing. The subscriber
