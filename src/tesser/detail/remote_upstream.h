@@ -114,8 +114,9 @@ public:
     // isn't for the node.
     bool notified(RemoteContext node, const DatagramEndpoint& by, const PeerAddress& from, std::string_view rest,
                   Access level, std::string_view op, JsonObjectConst envelope);
-    // Whether a forwarded subscription still takes its notifications from
-    // this route (it is kept until its renewal on the new route delivers).
+    // Whether a forwarded subscription or the mirror still takes its
+    // notifications from this route (kept until its renewal on the new
+    // route delivers).
     bool liveOn(const DatagramEndpoint& by, const PeerAddress& from) const;
 
 private:

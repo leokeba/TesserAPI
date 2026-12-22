@@ -730,6 +730,11 @@ bool UpstreamCache::liveOn(const DatagramEndpoint& by, const PeerAddress& from) 
     for (const auto& u : upstreams_) {
         if (u->ready && u->routeE == &by && u->routeP == from) return true;
     }
+    // The mirror's held old route, until its renewal on the new route
+    // delivers (docs/DESIGN.md section 14.3).
+    for (const auto& h : mirrorOldRoutes_) {
+        if (h.endpoint == &by && h.peer == from) return true;
+    }
     return false;
 }
 
