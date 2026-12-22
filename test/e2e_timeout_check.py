@@ -1,31 +1,47 @@
-"""Stub check: an e2e script against dead endpoints must report, not crash.
+"""Dead-endpoint checks: an e2e script must report, not crash.
 
 Scenario (copied from conformance.py:58-65 `run()`, which catches per-vector
-exceptions, reports a FAIL and continues): e2e_nowtp.py's setup calls at
-test/e2e_nowtp.py:28-29 (`a.call('get', '/net/mac', ...)` and the `b.call`
-beside it) are bare, so a transient URLError/timeout there aborts the whole
-run with a traceback instead of failing the check and reaching the
-`E2E pass=<n> fail=<n>` summary. This runs the script against closed local
-ports and expects FAIL lines plus that summary, with no traceback.
+exceptions, reports a FAIL and continues): the e2e scripts' own setup calls
+are bare HTTP, so a transient URLError/timeout there aborted the whole run
+with a traceback instead of failing the check and reaching the
+`E2E pass=<n> fail=<n>` summary. Each case runs one script against closed
+local ports and expects FAIL lines plus that summary, with no traceback.
 
 Usage:
-  python3 test/e2e_timeout_check.py
+  python3 test/e2e_timeout_check.py [script-basename ...]
 """
 import subprocess
 import sys
 
+DEAD_A = 'http://127.0.0.1:1/api'
+DEAD_B = 'http://127.0.0.1:2/api'
 
-def main():
+CASES = [
+    ('e2e_nowtp.py', [DEAD_A, DEAD_B]),
+    ('e2e_gateway.py', ['127.0.0.1:1', '127.0.0.1:2']),
+]
+
+
+def run_case(script, args):
     proc = subprocess.run(
-        [sys.executable, 'test/e2e_nowtp.py',
-         'http://127.0.0.1:1/api', 'http://127.0.0.1:2/api'],
+        [sys.executable, f'test/{script}', *args],
         capture_output=True, text=True, timeout=60)
     out = proc.stdout + proc.stderr
     print(out, end='')
     ok = ('Traceback' not in out and 'FAIL ' in out and 'E2E pass=' in out
           and proc.returncode != 0)
-    print(('PASS ' if ok else 'FAIL ') + 'dead endpoints report instead of crash'
+    print(('PASS ' if ok else 'FAIL ') + f'{script} dead endpoints report instead of crash'
           + ('' if ok else f': rc={proc.returncode}'))
+    return ok
+
+
+def main():
+    only = sys.argv[1:]
+    ok = True
+    for script, args in CASES:
+        if only and script not in only:
+            continue
+        ok = run_case(script, args) and ok
     return 0 if ok else 1
 
 

@@ -16,6 +16,7 @@ import os
 import statistics
 import sys
 import time
+import urllib.error
 
 import conformance
 from conformance import ABSENT, Http
@@ -42,17 +43,43 @@ def main():
         results.append(bool(cond))
         print(('PASS ' if cond else 'FAIL ') + name + ('' if cond else ': ' + str(detail)), flush=True)
 
-    mac_b = b.call('get', '/net/mac', {}, ABSENT)[1]
-    status, body = a.call('set', '/net/mount', {}, {'mac': mac_b, 'mirror': True, 'interval': 100})
+    def summary():
+        print(f'E2E pass={sum(results)} fail={len(results) - sum(results)}')
+        sys.exit(0 if all(results) else 1)
+
+    def setup(name, fn):
+        # As in e2e_nowtp.py: a transient timeout on a setup call must fail
+        # this check and reach the summary, not abort with a traceback.
+        # URLError is an OSError, as are socket.timeout/TimeoutError.
+        try:
+            return fn()
+        except (OSError, urllib.error.URLError) as e:
+            check(f'setup: {name}', False, repr(e))
+            return None
+
+    mac_b = setup('B /net/mac', lambda: b.call('get', '/net/mac', {}, ABSENT)[1])
+    if mac_b is None:
+        summary()
+    mounted = setup('mount B as /peer',
+                    lambda: a.call('set', '/net/mount', {}, {'mac': mac_b, 'mirror': True, 'interval': 100}))
+    if mounted is None:
+        summary()
+    status, body = mounted
     check('mount B as /peer', status == 'ok' or (body or {}).get('message') == 'already mounted', (status, body))
 
     # Mounting changed A's schema: A re-advertises its new hash on its own,
     # and B sees it in A's discovery metadata.
-    mac_a = a.call('get', '/net/mac', {}, ABSENT)[1]
-    hash_a = json.loads(a.raw('GET', '/', {'view': 'hash'}, ABSENT, {'Authorization': 'Bearer test-token'})[1])
+    mac_a = setup('A /net/mac', lambda: a.call('get', '/net/mac', {}, ABSENT)[1])
+    hash_a = setup('A schema hash', lambda: json.loads(
+        a.raw('GET', '/', {'view': 'hash'}, ABSENT, {'Authorization': 'Bearer test-token'})[1]))
+    if mac_a is None or hash_a is None:
+        summary()
     seen = None
     for _ in range(30):  # 1 s debounce, then the next announcement
-        peers = b.call('get', '/net/peers', {}, ABSENT)[1] or []
+        peers = setup('B /net/peers', lambda: b.call('get', '/net/peers', {}, ABSENT)[1])
+        if peers is None:
+            summary()
+        peers = peers or []
         seen = next((p.get('tesser', {}).get('schema') for p in peers if p['mac'] == mac_a), None)
         if seen == hash_a:
             break
@@ -193,8 +220,7 @@ def main():
     times = [a.raw('GET', '/peer/lamp', {'view': 'schema'})[3] for _ in range(10)]
     print(f'     GET /peer/lamp?view=schema via gateway: median {statistics.median(times):.0f} ms (one round trip)')
 
-    print(f'E2E pass={sum(results)} fail={len(results) - sum(results)}')
-    sys.exit(0 if all(results) else 1)
+    summary()
 
 
 if __name__ == '__main__':
