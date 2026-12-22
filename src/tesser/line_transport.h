@@ -116,6 +116,9 @@ private:
     // checks, but the queued message is moved into pending_, not copied.
     bool send(std::string&& message, bool mayDrop);
     bool sendPiece(const char* data, size_t len, bool first, bool final);
+    // Under outputMutex_: ends a log line stopped mid-line (logMidLine_)
+    // with a newline, so a reply starting now is on its own line.
+    void terminateLogLineLocked();
     // A relayed reply's owned body, as the EnvelopeReply's parts path hands
     // it: `head` ({"id":...,"status":"ok","body":), the body taken from the
     // received buffer, and the closing "}". Written from the buffer when the
@@ -155,6 +158,9 @@ private:
     char* deferredLog_ = nullptr;
     size_t deferredLogLen_ = 0;
     size_t droppedLogBytes_ = 0;
+    // Log output stopped mid-line (a fragment without a trailing '\n'):
+    // the next reply begins with a newline, so it starts on its own line.
+    bool logMidLine_ = false;
     std::vector<Pending> pending_;  // ordered: plain messages and owned bodies
     std::function<void()> wake_;  // queueOutput()
     bool discarding_ = false;

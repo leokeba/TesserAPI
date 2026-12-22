@@ -190,6 +190,34 @@ TEST(uart_log_held_out_of_streaming_reply) {
     CHECK_EQ(line.droppedLogBytes(), size_t(0));
 }
 
+TEST(uart_log_fragment_before_reply) {
+    // Scenario: ESP_LOG reaches vprintf in fragments (header, then body),
+    // so a log line can stop mid-line, without a '\n', just before a reply
+    // starts. The reply must begin on its own line: the line's first piece
+    // terminates the partial log line with a newline first, so the client
+    // sees the fragment, then the whole reply as one parseable line.
+    Wide w;
+    std::string out;
+    tesser::LineTransport line(w.api, [&](const char* d, size_t n) { out.append(d, n); });
+    const char fragment[] = "I (12345) wifi:sta sta";
+    CHECK(!line.deferLog(fragment, sizeof(fragment) - 1));  // idle: written at once
+    CHECK_EQ(out, std::string(fragment));
+    std::string req = "{\"id\":2,\"op\":\"get\",\"path\":\"/\",\"view\":\"schema\"}\n";
+    line.feed(req.data(), req.size());
+    CHECK(out.size() > 8000);
+    size_t nl = out.find('\n');
+    CHECK(nl != std::string::npos);
+    if (nl != std::string::npos) {
+        CHECK_EQ(out.substr(0, nl), std::string(fragment));  // fragment, ended by the newline
+        JsonDocument doc;
+        CHECK(!deserializeJson(doc, out.substr(nl + 1)));  // the reply, on its own line
+    }
+    // A complete log line afterwards is written at once, unaltered.
+    const char complete[] = "I (12346) wifi:sta retry\n";
+    CHECK(!line.deferLog(complete, sizeof(complete) - 1));
+    CHECK_EQ(out.substr(out.size() - (sizeof(complete) - 1)), std::string(complete));
+}
+
 TEST(lock_events_of_two_apis) {
     // An event's first emit() finds its API without taking another's lock:
     // each thread holds its own API and emits its own event, at once.

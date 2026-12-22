@@ -204,6 +204,7 @@ void LineTransport::reset() {
 bool LineTransport::sendPiece(const char* data, size_t len, bool first, bool final) {
     if (first) {
         MutexGuard guard(outputMutex_);
+        terminateLogLineLocked();
         streaming_ = true;
     }
     if (output_ && len) output_(data, len);
@@ -224,14 +225,20 @@ bool LineTransport::sendPiece(const char* data, size_t len, bool first, bool fin
     return true;
 }
 
+void LineTransport::terminateLogLineLocked() {
+    if (logMidLine_ && output_) output_("\n", 1);
+    logMidLine_ = false;
+}
+
 // Log output on the same stream (see the header): held while a reply
 // streams, written at once otherwise, both under the output lock. The
 // idle write takes the lock too, so a reply cannot start in the middle
 // of a log line; a reply's first piece takes it for the same reason.
 bool LineTransport::deferLog(const char* data, size_t len) {
     MutexGuard guard(outputMutex_);
+    if (len) logMidLine_ = data[len - 1] != '\n';
     if (!streaming_) {
-        if (output_ && len) output_(data, len);
+        if (output_) output_(data, len);
         return false;
     }
     if (!len) return true;
@@ -291,6 +298,7 @@ bool LineTransport::sendParts(std::string_view head, OwnedBody& body) {
             // copy (docs/DESIGN.md section 15). A queued line (queueOutput(),
             // Bluetooth) is written by its own task only, so the buffer waits
             // for its flush() as below, as send() does.
+            terminateLogLineLocked();
             output_(head.data(), head.size());
             output_(body.body().data(), body.body().size());
             output_("}\n", 2);
@@ -329,6 +337,7 @@ bool LineTransport::send(const std::string& message, bool mayDrop) {
     {
         MutexGuard guard(outputMutex_);
         if (!streaming_ && pending_.empty() && !wake_) {
+            terminateLogLineLocked();
             output_(message.data(), message.size());
             output_("\n", 1);
             return true;
@@ -377,6 +386,7 @@ bool LineTransport::send(std::string&& message, bool mayDrop) {
     {
         MutexGuard guard(outputMutex_);
         if (!streaming_ && pending_.empty() && !wake_) {
+            terminateLogLineLocked();
             output_(message.data(), message.size());
             output_("\n", 1);
             return true;
@@ -412,6 +422,7 @@ void LineTransport::flush() {
     {
         MutexGuard guard(outputMutex_);
         if (streaming_ || pending_.empty()) return;
+        terminateLogLineLocked();
         out.swap(pending_);
     }
     // Without the lock: only this task writes meanwhile (a reply it streams
