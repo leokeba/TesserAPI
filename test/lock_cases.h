@@ -218,6 +218,46 @@ TEST(uart_log_fragment_before_reply) {
     CHECK_EQ(out.substr(out.size() - (sizeof(complete) - 1)), std::string(complete));
 }
 
+TEST(uart_log_defer_bounds) {
+    // Scenario: deferLog() is the gate UartTransport's ESP_LOG hook calls.
+    // With no reply streaming it writes at once, buffering nothing; while
+    // one streams, log output past the 2 KB hold bound is dropped (and
+    // counted), never held without bound, so a chatty logger cannot grow
+    // the line's heap use without limit.
+    Wide w;
+    std::string out;
+    tesser::LineTransport line(w.api, [&](const char* d, size_t n) { out.append(d, n); });
+    CHECK(!line.deferLog("I (1) idle\n", 11));
+    CHECK_EQ(out, std::string("I (1) idle\n"));
+    bool once = true;
+    bool held = false;
+    bool heldBeforeEnd = false;
+    std::string big(3000, 'L');
+    tesser::LineTransport streaming(w.api, [&](const char* d, size_t n) {
+        out.append(d, n);
+        if (once && out.size() > 2000) {
+            once = false;
+            held = streaming.deferLog(big.data(), big.size());
+            heldBeforeEnd = out.find('L') == std::string::npos;
+        }
+    });
+    out.clear();
+    std::string req = "{\"id\":2,\"op\":\"get\",\"path\":\"/\",\"view\":\"schema\"}\n";
+    streaming.feed(req.data(), req.size());
+    CHECK(held);
+    CHECK(heldBeforeEnd);
+    size_t nl = out.find('\n');
+    CHECK(nl != std::string::npos);
+    if (nl != std::string::npos) {
+        JsonDocument doc;
+        CHECK(!deserializeJson(doc, out.substr(0, nl)));
+        // The 2 KB hold bound (LineTransport::kMaxDeferredLog).
+        CHECK_EQ(out.size() - nl - 1, size_t(2048));
+        CHECK(out.compare(nl + 1, 2048, std::string(2048, 'L')) == 0);
+    }
+    CHECK_EQ(streaming.droppedLogBytes(), size_t(3000 - 2048));
+}
+
 TEST(lock_events_of_two_apis) {
     // An event's first emit() finds its API without taking another's lock:
     // each thread holds its own API and emits its own event, at once.
