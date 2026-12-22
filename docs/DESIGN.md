@@ -592,6 +592,7 @@ These transports are message-based and two-way, so they share one JSON envelope.
 ← {"id": 8, "status": "invalid_value", "body": {"error": "invalid_value", "path": "/lamp/brightness", "message": "..."}}
 ← {"op": "change", "path": "/sensors", "body": {"temperature": 22.5}}           // notification, no id
 ← {"op": "event",  "path": "/button/pressed", "body": null}                      // notification, no id
+← {"op": "evicted", "path": "/config/numbers"}                                   // notification, no id: a subscription taken at the cap (§11)
 ```
 
 - **`id`:** any JSON scalar, echoed verbatim. It may be omitted, in which case the response also has no `id`.
@@ -939,7 +940,7 @@ Subscriptions at different levels stay distinct (§13.1).
 
 **Limits and cleanup:**
 - At most `maxSubscriptions` (16) subscriptions in total, and `maxSubscriptionsPerClient` (4) per client. Beyond that, `busy`.
-  An events-only subscription (`"changes": false`) takes precedence at the per-client cap: it evicts the subscriber's most recent changes-only subscription (`"events": false`) to take its slot; with none to evict, `busy`. A re-send identical to one the subscriber already holds evicts nothing: it adds nothing, so it takes no slot.
+  An events-only subscription (`"changes": false`) takes precedence at the per-client cap: it evicts the subscriber's most recent changes-only subscription (`"events": false`) to take its slot; with none to evict, `busy`. The subscriber is told, ahead of the events sub's snapshot reply, with a notification naming the victim's path as it knew it (its wire path, §10.1, and `"as"` when the victim was made at a ceiling): `{"op": "evicted", "path": P}`. A client that still wants the path polls it or re-subscribes once a slot frees; until then that path notifies no more. A re-send identical to one the subscriber already holds evicts nothing: it adds nothing, so it takes no slot.
 - Notifications go through each transport's own bounded queue: NowTP's transmit queue, `httpd_queue_work` for WebSocket and HTTP streams. A slow client never causes unbounded allocation.
 - Subscriptions die with their client: WebSocket close, an HTTP stream's socket closed, NowTP peer lost, a `LineTransport` destroyed, or an explicit `unsub`. Those made above a client's level end when its token is revoked (§13.4).
 

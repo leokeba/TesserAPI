@@ -203,6 +203,30 @@ Status Api::evictChangesOnly(Subscriber* subscriber, std::string_view clientPath
             gone.push_back(std::move(subs_[i]));
             subs_.erase(subs_.begin() + static_cast<std::ptrdiff_t>(i));
             subscriptionsRemoved(gone, false);
+            // Tell the victim's subscriber, in order, before the incoming
+            // sub's snapshot reply (the caller renders it next): the path
+            // it lost, as it knew it, so it can poll or re-subscribe once
+            // a slot frees (docs/DESIGN.md section 11). Under the API lock,
+            // as every notification; a refused frame leaves `missed`, so
+            // the next notification carries "overflow" and it re-reads.
+            std::string wire = gone.front().wirePath.empty() ? gone.front().path : gone.front().wirePath;
+            if (wire.empty()) wire = "/";
+            std::string msg;
+            bool built = false;
+            {
+                StringSink sink(msg, 0, true);
+                JsonWriter w(sink);
+                w.beginObject();
+                w.key("op");
+                w.string("evicted");
+                w.key("path");
+                w.string(wire);
+                built = w.ok() && !sink.lowMemory;
+            }
+            if (built) {
+                closeEnvelope(msg, false, gone.front().ceiling);
+                if (!subscriber->notifyOwned(std::move(msg), Delivery::Reliable)) subscriber->missed = true;
+            }
             return Status::Ok;
         }
     }

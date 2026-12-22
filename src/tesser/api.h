@@ -337,7 +337,8 @@ public:
     Status subscriptionAllowed(Subscriber* subscriber) const;
     // Frees one of `subscriber`'s changes-only subscriptions (changes true,
     // events false) for an events-only one at the per-client cap: the most
-    // recent goes first. Ok when one went; Busy when there is none to give.
+    // recent goes first, and `subscriber` is sent an "evicted" frame naming
+    // the victim's path. Ok when one went; Busy when there is none to give.
     // A re-send identical to a subscription `subscriber` already holds
     // (client path and options, as addSubscription dedups on) needs no
     // slot: Ok without evicting, so the dedup adds nothing for nothing.

@@ -393,6 +393,43 @@ TEST(sub_events_priority_at_cap) {
     CHECK_EQ(subscribe(d.api, &s, "/config/numbers", aux).status, Status::Busy);
 }
 
+// TODO(evicted-sub-signal): an events-only sub admitted at the cap evicts
+// a changes-only sub silently today; the victim's subscriber is never told
+// and its values stay frozen until reconnect. The evicted subscriber
+// should receive an {"op":"evicted","path":P} frame naming the victim,
+// in order, before the events sub's snapshot reply, so it can fall back
+// (poll, or re-subscribe once a slot frees). Same cap shape as
+// sub_events_priority_at_cap, on the FakeSubscriber.
+TEST(sub_events_at_cap_notifies_evicted) {
+    cases::Device d;
+    FakeSubscriber s;
+    // Four changes-only aux subs fill the subscriber's cap (changes stays
+    // true, the default; events is off).
+    Query aux;
+    aux.events = false;
+    CHECK_EQ(subscribe(d.api, &s, "/lamp", aux).status, Status::Ok);
+    CHECK_EQ(subscribe(d.api, &s, "/sensors", aux).status, Status::Ok);
+    CHECK_EQ(subscribe(d.api, &s, "/config", aux).status, Status::Ok);
+    CHECK_EQ(subscribe(d.api, &s, "/config/numbers", aux).status, Status::Ok);
+    CHECK_EQ(d.api.subscriptionCount(), 4u);
+    // The events stream (changes:false, the launcher's "/") is admitted at
+    // the cap: it evicts the most recent changes-only aux sub, here
+    // /config/numbers. One in, one out: the cap is not raised. The victim
+    // is told, in order, before the events sub's snapshot reply (snapshot
+    // stays on, the default): the evicted frame is the only notification
+    // the subscriber has seen when subscribe() returns the snapshot.
+    Query events;
+    events.changes = false;
+    s.messages.clear();
+    Resp admitted = subscribe(d.api, &s, "/", events);
+    CHECK_EQ(admitted.status, Status::Ok);
+    CHECK_EQ(d.api.subscriptionCount(), 4u);
+    CHECK_EQ(s.messages.size(), 1u);
+    if (s.messages.size() == 1)
+        CHECK_EQ(s.messages[0], "{\"op\":\"evicted\",\"path\":\"/config/numbers\"}");
+    CHECK(admitted.body.size() > 1 && admitted.body.front() == '{');  // the snapshot reply
+}
+
 // A duplicate events-only sub for a path the subscriber already holds at
 // the cap: the re-send is a dedup no-op in addSubscription, so evicting
 // a changes-only sub first would lose it for nothing. The subscriber
@@ -480,29 +517,33 @@ TEST(sub_events_priority_over_line) {
         CHECK_EQ(lines.out.size(), 4u);
         CHECK_EQ(d.api.subscriptionCount(), 4u);
         // The events stream at the cap: admitted, evicting the most recent
-        // changes-only aux sub (/config/numbers).
+        // changes-only aux sub (/config/numbers). The evicted frame goes
+        // out first, ahead of the events sub's reply.
         const char* events = "{\"id\":5,\"op\":\"sub\",\"path\":\"/\",\"changes\":false,\"snapshot\":false}\n";
         t.feed(events, strlen(events));
-        CHECK_EQ(lines.out.size(), 5u);
-        if (lines.out.size() == 5) CHECK_EQ(lines.out[4], "{\"id\":5,\"status\":\"ok\",\"body\":null}");
+        CHECK_EQ(lines.out.size(), 6u);
+        if (lines.out.size() == 6) {
+            CHECK_EQ(lines.out[4], "{\"op\":\"evicted\",\"path\":\"/config/numbers\"}");
+            CHECK_EQ(lines.out[5], "{\"id\":5,\"status\":\"ok\",\"body\":null}");
+        }
         CHECK_EQ(d.api.subscriptionCount(), 4u);  // one in, one out: the cap holds
         // The evicted path notifies no more; the parent /config sub still does.
         cases::set(d.api, "/config/numbers/big", "5");
         d.api.poll(1000);
-        CHECK_EQ(lines.out.size(), 6u);
-        if (lines.out.size() == 6)
-            CHECK_EQ(lines.out[5], "{\"op\":\"change\",\"path\":\"/config\",\"body\":{\"numbers\":{\"big\":5}}}");
+        CHECK_EQ(lines.out.size(), 7u);
+        if (lines.out.size() == 7)
+            CHECK_EQ(lines.out[6], "{\"op\":\"change\",\"path\":\"/config\",\"body\":{\"numbers\":{\"big\":5}}}");
         // The events sub is live: an event under any path reaches it on the line.
         tesser::EventNode& ping = d.api.object("sys").event("ping");
         ping.emit(1);
-        CHECK_EQ(lines.out.size(), 7u);
-        if (lines.out.size() == 7)
-            CHECK_EQ(lines.out[6], "{\"op\":\"event\",\"path\":\"/sys/ping\",\"body\":1}");
+        CHECK_EQ(lines.out.size(), 8u);
+        if (lines.out.size() == 8)
+            CHECK_EQ(lines.out[7], "{\"op\":\"event\",\"path\":\"/sys/ping\",\"body\":1}");
         // A further changes-only sub is refused at the cap: the evicted slot
         // does not come back to aux subs while the events sub holds it.
         const char* more = "{\"id\":6,\"op\":\"sub\",\"path\":\"/config/numbers\",\"events\":false}\n";
         t.feed(more, strlen(more));
-        CHECK_EQ(lines.out.size(), 8u);
+        CHECK_EQ(lines.out.size(), 9u);
         CHECK(!lines.out.empty() && lines.out.back().find("busy") != std::string::npos);
         CHECK(!lines.out.empty() && lines.out.back().find("subscription_limit") != std::string::npos);
     }
