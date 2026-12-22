@@ -3,8 +3,31 @@ name: CI
 on:
   push:
   pull_request:
+  # The full ESP-IDF set nightly, at an hour apart from fuzz-nightly's
+  # 04:23 UTC, so the two nightlies don't compete for runners.
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
 
 jobs:
+  # Pushes and pull requests build only the oldest and the newest ESP-IDF:
+  # a full push took up to half an hour. The nightly schedule and a manual
+  # run build all four, from the same esp-idf job below, so its steps
+  # exist once. The list is JSON for fromJSON() in that job's matrix.
+  idf-versions:
+    runs-on: ubuntu-latest
+    outputs:
+      idf: ${{ steps.select.outputs.idf }}
+    steps:
+      - id: select
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [[ "$EVENT_NAME" == "schedule" || "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            echo 'idf=["release-v5.1","release-v5.4","release-v5.5","latest"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'idf=["release-v5.1","latest"]' >> "$GITHUB_OUTPUT"
+          fi
   host-tests:
     runs-on: ubuntu-latest
     steps:
@@ -72,11 +95,12 @@ jobs:
           cmake --build build-o2 -j
 
   esp-idf:
+    needs: idf-versions
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        idf: [release-v5.1, release-v5.4, release-v5.5, latest]
+        idf: ${{ fromJSON(needs.idf-versions.outputs.idf) }}
         target: [esp32, esp32c3]
     steps:
       - uses: actions/checkout@v5
