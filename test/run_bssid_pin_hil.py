@@ -34,15 +34,21 @@ Scenario (the cases of this run, one commit each):
               two boards is equal -- one access point, one channel, which
               ESP-NOW needs
   4. run:     test/e2e_nowtp.py http://<ipA>/api http://<ipB>/api, then
-              test/e2e_gateway.py <ipA> <ipB>, with no board reset in between
-              (case 3: the two suites pass)
+              test/e2e_gateway.py <ipA> <ipB>, then test/e2e_udp.py <ipA>
+              <ipB>, with no board reset in between (case 3: the suites
+              pass). e2e_udp's gateway-forwarding cases relay over NowTP,
+              so they need the same channel the pin provides, like the
+              other two suites.
   5. restore: board flash <name> $HIL_BUILDS/build-<build> for whatever
               build `board list` names, in a finally: a failed run still puts
               the nightly firmware back
 
 Done: both boards' boot logs name 44:d1:fa:9d:d4:69 (channel 4) with
-/net/channel equal, the two e2e summaries read "E2E pass=N fail=0" with no
-resets, and a build without the define still roams and logs its channel.
+/net/channel equal, the three e2e summaries read "E2E pass=N fail=0" with
+no resets, and a build without the define still roams and logs its
+channel. Caveat: on this bench the access points hold or lose UDP
+broadcasts, so an e2e_udp failure on lost broadcasts is a known bench
+limitation, not a pin failure -- report it as such, do not add retries.
 
 Usage: python3 test/run_bssid_pin_hil.py [--skip-build] [A B]
 (default A gledopto-c, B gledopto-d -- the pair that stays on one AP).
@@ -84,7 +90,7 @@ HIL_BUILDS = hil_builds()
 DEFAULT_BOARDS = ('gledopto-c', 'gledopto-d')  # the pair that stays on one access point
 PINNED_BSSID = '44:d1:fa:9d:d4:69'  # the bench AP both gledoptos join (channel 4)
 BUILD_DIR_NAME = 'build-hardware-bssid-esp32'
-SCRIPTS = ('test/e2e_nowtp.py', 'test/e2e_gateway.py')  # case 3; the pin's point
+SCRIPTS = ('test/e2e_nowtp.py', 'test/e2e_gateway.py', 'test/e2e_udp.py')  # case 3; the pin's point
 
 
 class Run:
@@ -245,12 +251,13 @@ def main():
         if not all(run.results):
             return finish(run)
 
-        # Case 3: the two e2e suites, no board reset in between -- the pin's
+        # Case 3: the e2e suites, no board reset in between -- the pin's
         # point. ESP-NOW between the pair only works on one channel, and these
         # are the suites that relay over it: e2e_nowtp runs the conformance
         # vectors both directions through A's /net/remote, e2e_gateway serves
-        # B's tree over HTTP and WebSocket. e2e_nowtp takes two URLs
-        # http://<ip>/api, e2e_gateway two bare IPs; each prints "E2E pass=N
+        # B's tree over HTTP and WebSocket, e2e_udp's gateway-forwarding
+        # cases relay over NowTP too. e2e_nowtp takes two URLs
+        # http://<ip>/api, the others two bare IPs; each prints "E2E pass=N
         # fail=M" and exits 0 only on fail=0 (the failback runner's loop and
         # timeout; tk get above did not reset the boards -- tk opens the port
         # without resetting).
