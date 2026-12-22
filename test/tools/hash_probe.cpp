@@ -10,9 +10,10 @@
 // machine-dependent, so it is not a ctest case. Build and run it from a
 // -DTESSER_SANITIZE=OFF build (ASan distorts both numbers); it also builds
 // under tk check's default configure.
-#include <cstdlib>
-#include <cstdio>
+#include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <new>
 #include <string>
 #include <vector>
