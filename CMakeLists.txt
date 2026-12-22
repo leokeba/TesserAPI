@@ -150,6 +150,27 @@ if(TESSER_BUILD_TESTS)
         endforeach()
     endif()
     add_test(NAME tesser_tests COMMAND tesser_tests)
+
+    # Timing probe for Handler::hashHex (test/tools/hash_probe.cpp): a tool,
+    # not a test -- timing is machine-dependent, so no ctest case. -O2 so the
+    # numbers mean something; run it from a -DTESSER_SANITIZE=OFF build.
+    add_executable(hash_probe test/tools/hash_probe.cpp)
+    target_link_libraries(hash_probe PRIVATE tesser_core)
+    target_include_directories(hash_probe PRIVATE test)
+    set_target_properties(hash_probe PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    target_compile_options(hash_probe PRIVATE -O2 -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU")
+        # gcc's -O2 false positives from ArduinoJson 7.4.3's iterator code
+        # (see the host-o2 note in .github/workflows/ci.yml).
+        target_compile_options(hash_probe PRIVATE -Wno-maybe-uninitialized)
+    endif()
+    if(TESSER_SANITIZE)
+        # tesser_core is instrumented under the default configure; the probe
+        # links it, so it needs the runtime too (timing runs use a
+        # -DTESSER_SANITIZE=OFF build, as CI does for -O2).
+        target_compile_options(hash_probe PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer -g)
+        target_link_options(hash_probe PRIVATE -fsanitize=address,undefined)
+    endif()
 endif()
 
 if(TESSER_FUZZ)
