@@ -875,6 +875,64 @@ TEST(route_probe_backoff) {
     CHECK_EQ(probes, 7);
 }
 
+// A node reached only over NowTP whose peer is lost the way discovery
+// loses one: linkLost() defers the loss while the peer was heard within
+// kLossGraceMs (5 s), so the route goes offline but stays listed; five
+// probe periods after the last heard message it ages out and is removed,
+// and a re-announcement restores it. The peer must be heard first
+// (peerSeen), or its route has heardMs 0 and never ages. Mounted under
+// /peers, so a re-announcement re-adds the route to the node.
+TEST(route_stale_nowtp_route_ages_out) {
+    datagram_cases::Net net;
+    tesser::Api gw;
+    auto& peers = gw.object("peers");
+    int probes = 0;
+    DatagramEndpoint ep(
+        &gw, TransportKind::NowTP,
+        [&](const PeerAddress&, const std::string& m, tesser::Delivery) {
+            if (m.find("\"op\":\"get\"") != std::string::npos) probes++;
+            return true;
+        },
+        net.clockFn());
+    ep.mountPeers(peers);
+    ep.peerSeen(datagram_cases::addr(9), "ghost", 1);
+    ep.process();
+    RemoteNode& ghost = *RemoteNode::byDevice(peers, datagram_cases::addr(9));
+    CHECK(ghost.online());
+    CHECK_EQ(ghost.routes().size(), 1u);
+    uint32_t heardAt = net.clock;
+
+    // Lost the way discovery loses a peer: deferred while heard within
+    // the grace, so offline but still listed, not dropped at once.
+    ep.linkLost(datagram_cases::addr(9));
+    ep.process();
+    CHECK(!ghost.online());
+    CHECK_EQ(ghost.routes().size(), 1u);
+    CHECK(ep.lossPending(datagram_cases::addr(9)));
+
+    auto until = [&](uint32_t target) {
+        while (net.clock < target) {
+            net.clock += 100;
+            ep.process();
+        }
+    };
+    until(heardAt + 4900);  // inside the grace: still listed
+    CHECK_EQ(ghost.routes().size(), 1u);
+    until(heardAt + 5100);  // grace passed, peer dropped: route lingers
+    CHECK_EQ(ghost.routes().size(), 1u);
+    until(heardAt + 24900);  // five probe periods from the last heard message
+    CHECK_EQ(ghost.routes().size(), 1u);
+    until(heardAt + 25100);  // aged out
+    CHECK_EQ(ghost.routes().size(), 0u);
+    CHECK(!ghost.online());
+
+    // A re-announcement restores the route.
+    ep.peerSeen(datagram_cases::addr(9), "ghost", 1);
+    ep.process();
+    CHECK_EQ(ghost.routes().size(), 1u);
+    CHECK(ghost.online());
+}
+
 // A probe of a route whose peer doesn't answer is a health check, not an
 // application message: it goes out once, unacknowledged, and its loss is
 // the route's offline state, not the link's failed count. The 2026-12-10
