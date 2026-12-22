@@ -15,6 +15,7 @@ import socket
 import struct
 import sys
 import time
+import urllib.error
 
 import conformance
 from conformance import ABSENT, Http
@@ -144,11 +145,27 @@ def main():
         results.append(bool(cond))
         print(('PASS ' if cond else 'FAIL ') + name + ('' if cond else ': ' + str(detail)), flush=True)
 
+    def summary():
+        print(f'E2E pass={sum(results)} fail={len(results) - sum(results)}')
+        sys.exit(0 if all(results) else 1)
+
+    def setup(name, fn):
+        # As in e2e_nowtp.py: a transient timeout on a setup call must fail
+        # this check and reach the summary, not abort with a traceback.
+        # URLError is an OSError, as are socket.timeout/TimeoutError.
+        try:
+            return fn()
+        except (OSError, urllib.error.URLError) as e:
+            check(f'setup: {name}', False, repr(e))
+            return None
+
     def subs():
         return http.call('get', '/system/subscriptions', {}, ABSENT)[1]
 
-    base_subs = subs()
-    ws = WebSocket(host)
+    base_subs = setup('/system/subscriptions', subs)
+    ws = setup('WebSocket connect', lambda: WebSocket(host))
+    if base_subs is None or ws is None:
+        summary()
     conformance.run(ws, 'ws', check)
     conformance.run_files(conformance.envelope_sender(ws.request), 'ws files', check, size=20000)
 
@@ -298,8 +315,7 @@ def main():
 
     # Plain HTTP can't subscribe.
     code, data, _, _ = http.raw('GET', '/lamp')
-    print(f'E2E pass={sum(results)} fail={len(results) - sum(results)}')
-    sys.exit(0 if all(results) else 1)
+    summary()
 
 
 if __name__ == '__main__':
