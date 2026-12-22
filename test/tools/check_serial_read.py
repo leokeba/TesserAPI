@@ -79,5 +79,29 @@ check('by-path port opens whole and labels lines',
       and '[devkit] first line' in text and '[devkit] second line' in text,
       {'opened': opened, 'out': text})
 
+# Scenario: a bare PORT argument with no colon, e.g. '/dev/cu.usbserial-0001',
+# must still be read: parse_ports currently returns a one-element list, so
+# threading.Thread(target=run, args=p) dies with "TypeError: run() missing 1
+# required positional argument: 'label'", the port is never read, and main()
+# still exits 0. The fix defaults the label to the port string itself, so
+# lines are labelled '[<port>] ...'. Copied from the by-path main() case above.
+opened = []
+out = io.StringIO()
+saved, saved_argv = serial_read.serial, sys.argv
+sys.argv = ['serial_read.py', '0.3', '/dev/cu.usbserial-0001']
+serial_read.serial = types.SimpleNamespace(Serial=FakeSerial)
+try:
+    with contextlib.redirect_stdout(out):
+        serial_read.main()
+finally:
+    sys.argv, serial_read.serial = saved_argv, saved
+
+text = out.getvalue()
+check('bare port defaults label to the port',
+      opened == ['/dev/cu.usbserial-0001']
+      and '[/dev/cu.usbserial-0001] first line' in text
+      and '[/dev/cu.usbserial-0001] second line' in text,
+      {'opened': opened, 'out': text})
+
 print(f'pass={sum(results)} fail={len(results) - sum(results)}')
 sys.exit(0 if all(results) else 1)

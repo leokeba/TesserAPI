@@ -20,9 +20,13 @@ def parse_ports(args):
 
     Bench by-path ports (/dev/serial/by-path/pci-0000:00:14.0-usb-...) contain
     colons of their own, so splitting at the first one cut the port at
-    "pci-0000" and every reader thread died on open.
+    "pci-0000" and every reader thread died on open. A bare PORT with no
+    colon defaults its label to the port string itself: a one-element
+    rsplit left run() short of its 'label' argument and the reader thread
+    died with TypeError while main() still exited 0.
     """
-    return [a.rsplit(':', 1) for a in args if not a.startswith('--')]
+    return [[a, a] if ':' not in a else a.rsplit(':', 1)
+            for a in args if not a.startswith('--')]
 
 
 def main():
