@@ -156,14 +156,22 @@ bool RemoteNode::replaceOfflineRoute(DatagramEndpoint& endpoint, const PeerAddre
 }
 
 void RemoteNode::addRoute(DatagramEndpoint& endpoint, const PeerAddress& peer) {
+    addRoute(endpoint, peer, false);
+}
+
+void RemoteNode::addRoute(DatagramEndpoint& endpoint, const PeerAddress& peer, bool advertised) {
     bool registered = false;
-    if (!routes_.add(endpoint, peer, endpoint.interfaceOf(peer), registered)) return;
+    if (!routes_.add(endpoint, peer, endpoint.interfaceOf(peer), registered, advertised)) return;
     if (!registered) endpoint.addRemote(this);
     endpoint.routeAdded(this, peer);
     std::string token = this->token();
     if (!token.empty()) endpoint.setPeerToken(peer, token);
     routes_.announce();  // mounted, or a route added: tick() tells onStateChange()
     endpoint.wake();
+}
+
+void RemoteNode::markRouteAdvertised(const DatagramEndpoint* endpoint, const PeerAddress& peer) {
+    routes_.markAdvertised(endpoint, peer);
 }
 
 void RemoteNode::setToken(std::string_view token) {

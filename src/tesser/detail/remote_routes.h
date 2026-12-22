@@ -41,11 +41,17 @@ public:
 
     // ---- the routes ---------------------------------------------------------
     // Adds `peer` through `endpoint`, leaving by `iface`: false if it has it.
-    // `registered`: a route through `endpoint` was there already.
-    bool add(DatagramEndpoint& endpoint, const PeerAddress& peer, NetInterface iface, bool& registered);
+    // `advertised`: learned from the peer's advertisement (the only kind
+    // that ages out); `registered`: a route through `endpoint` was there
+    // already.
+    bool add(DatagramEndpoint& endpoint, const PeerAddress& peer, NetInterface iface, bool& registered,
+             bool advertised = false);
     // Points the offline route through `endpoint` heard longest ago at
-    // `peer`: false if every route there is online.
+    // `peer`, from an advertisement: false if every route there is online.
     bool replaceOffline(DatagramEndpoint& endpoint, const PeerAddress& peer, NetInterface iface);
+    // Marks an existing route as learned from an advertisement (a newly
+    // mounted node's first route).
+    void markAdvertised(const DatagramEndpoint* endpoint, const PeerAddress& peer);
     bool has(const DatagramEndpoint* endpoint, const PeerAddress& peer) const;
     // It has the route, and it is online (up()) or offline (down()).
     bool up(const DatagramEndpoint* endpoint, const PeerAddress& peer) const;
@@ -98,13 +104,16 @@ public:
     Observed observe(const Route& current, bool online);
     // Whether observe() would have something to say.
     bool unobserved(const Route& current, bool online) const;
-    // The routes that went with the peer's advertisements: offline and
-    // unheard for kStaleRoutePeriods probe periods, removed here (the
-    // 2026-12-19 card: a route to an address that stopped being announced
-    // was probed forever). The node unlists itself from an endpoint whose
-    // last route went: ~RemoteNode() unlists by the routes in hand, so a
-    // node left in an endpoint's list with no route there is a dangling
-    // pointer at the endpoint's next detachAll().
+    // The advertised routes that went with the peer's announcements:
+    // offline and unheard for kStaleRoutePeriods probe periods, removed
+    // here (the 2026-12-19 card: a route to an address that stopped being
+    // announced was probed forever). A route added by the application
+    // (`RemoteNode::addRoute()`) is kept: the peer may be declared by
+    // address because its advertisements don't reach the gateway. The node
+    // unlists itself from an endpoint whose last route went: ~RemoteNode()
+    // unlists by the routes in hand, so a node left in an endpoint's list
+    // with no route there is a dangling pointer at the endpoint's next
+    // detachAll().
     std::vector<Route> expire(uint32_t nowMs);
     // The routes to probe now (offline ones, when their wait is over).
     std::vector<Route> dueProbes(uint32_t nowMs);
@@ -132,6 +141,7 @@ private:
     struct Slot {
         Route route;
         uint32_t added;  // tie-break: routes of the same rank keep this order
+        bool advertised = false;  // learned from an advertisement; declared routes stay
     };
     // Makes effective_ the order in effect for a node in `api`, if it isn't:
     // the inherited order is read before taking mutex_.
@@ -168,12 +178,13 @@ private:
     bool ownProbe_ = false;
     static constexpr uint32_t kMaxProbeMs = 60000;
     static constexpr uint32_t kDefaultProbeMs = 5000;
-    // A route offline and unheard for this many probe periods has gone with
-    // the peer's advertisements: it ages out and is removed instead of
-    // probed forever (docs/DESIGN.md section 14.3). Five periods of the
-    // default 5 s advertisement: the three of silence that take the route
-    // offline (UdpLink peerTimeoutMs), then two of grace, so a
-    // multi-interface device re-advertising does not flap (Leo, 2026-12-19).
+    // An advertised route offline and unheard for this many probe periods
+    // has gone with the peer's advertisements: it ages out and is removed
+    // instead of probed forever (docs/DESIGN.md section 14.3). Five periods
+    // of the default 5 s advertisement: the three of silence that take the
+    // route offline (UdpLink peerTimeoutMs), then two of grace, so a
+    // multi-interface device re-advertising does not flap (Leo,
+    // 2026-12-19). Routes the application added are not aged out.
     static constexpr uint32_t kStaleRoutePeriods = 5;
 };
 

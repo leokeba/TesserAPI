@@ -961,6 +961,47 @@ TEST(route_stale_address_ages_out) {
     CHECK(n.online());
 }
 
+TEST(route_stale_declared_address_is_kept) {
+    Defaults d;
+    cases::Device dev;
+    tesser::Api master;
+    auto& peers = master.object("peers");
+    udp_cases::Net net;
+    UdpLink devUdp(&dev.api, net.sender(ip(20)), net.clockFn());
+    UdpLink gwUdp(&master, net.sender(ip(1)), net.clockFn());
+    net.nodes = {{ip(20), &devUdp}, {ip(1), &gwUdp}};
+    devUdp.setName("lamp");
+    devUdp.setDeviceId(datagram_cases::addr(0x7c).bytes);
+    devUdp.advertise();
+    // Declared by address, as TesserKIT's Peers::declare() does for a peer
+    // whose own advertisements don't reach the gateway: not an auto-mounted
+    // node, and its route is kept when it goes quiet.
+    RemoteNode& n = peers.remote("lamp", gwUdp.endpoint(), ip(20));
+    net.start();
+    CHECK(n.routeUp(&gwUdp.endpoint(), ip(20)));
+
+    // Silenced past the stale-route window (peerTimeoutMs, then five probe
+    // periods from the last heard message): the declared route stays offline.
+    net.lose = [](const udp_cases::Net::Datagram& dm) { return dm.from == ip(20); };
+    net.advance(16000);
+    CHECK(!n.routeUp(&gwUdp.endpoint(), ip(20)));
+    net.advance(15000);
+    CHECK_EQ(n.routes().size(), 1u);
+    CHECK(!n.routeUp(&gwUdp.endpoint(), ip(20)));
+
+    // It answers again: the probe brings the declared route back and the
+    // device is reached without the application adding the route again.
+    net.lose = nullptr;
+    net.advance(20000);
+    CHECK(n.routeUp(&gwUdp.endpoint(), ip(20)));
+    CHECK_EQ(n.routes().size(), 1u);
+    udp_cases::Result got;
+    gwUdp.endpoint().request(ip(20), tesser::Op::Get, "/lamp/on", "", udp_cases::capture(got));
+    net.run();
+    CHECK_EQ(got.status, Status::Ok);
+    CHECK_EQ(got.body, "false");
+}
+
 TEST(route_order_text) {
     std::vector<tesser::RouteKind> order;
     CHECK(tesser::parseRouteOrder("udp/ethernet, nowtp,udp/wifi , udp", order));

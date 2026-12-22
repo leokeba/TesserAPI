@@ -24,6 +24,7 @@ struct Subscription;
 
 namespace detail {
 class Forwarded;
+class Mounter;
 }  // namespace detail
 
 // Another node's tree grafted into this one (docs/DESIGN.md section 14):
@@ -330,7 +331,12 @@ public:
 
 private:
     friend class detail::RemoteContext;  // what its parts (UpstreamCache) may use of it
+    friend class detail::Mounter;        // mounts advertisement routes
 
+    // `advertised`: added from the peer's advertisement (DatagramEndpoint's
+    // mount), not by the application; only advertised routes age out.
+    void addRoute(DatagramEndpoint& endpoint, const PeerAddress& peer, bool advertised);
+    void markRouteAdvertised(const DatagramEndpoint* endpoint, const PeerAddress& peer);
     // Finds its Api, and its path there, if not known yet: false while it
     // isn't in a tree.
     bool localPath(std::string& out);

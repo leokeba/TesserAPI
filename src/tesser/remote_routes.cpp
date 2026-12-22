@@ -74,7 +74,8 @@ void routeOrderChanged() { g_orderRevision.fetch_add(1); }
 
 // ---- the routes -----------------------------------------------------------------
 
-bool RouteTable::add(DatagramEndpoint& endpoint, const PeerAddress& peer, NetInterface iface, bool& registered) {
+bool RouteTable::add(DatagramEndpoint& endpoint, const PeerAddress& peer, NetInterface iface, bool& registered,
+                     bool advertised) {
     registered = false;
     MutexGuard guard(mutex_);
     for (const Slot& r : routes_) {
@@ -87,6 +88,7 @@ bool RouteTable::add(DatagramEndpoint& endpoint, const PeerAddress& peer, NetInt
     slot.route.peer = peer;
     slot.route.iface = iface;
     slot.added = nextRoute_++;
+    slot.advertised = advertised;
     routes_.push_back(slot);
     if (!lastEndpoint_) {
         lastEndpoint_ = &endpoint;
@@ -108,7 +110,15 @@ bool RouteTable::replaceOffline(DatagramEndpoint& endpoint, const PeerAddress& p
     oldest->route.heardMs = 0;
     oldest->route.rttMs = 0;
     oldest->route.iface = iface;
+    oldest->advertised = true;
     return true;
+}
+
+void RouteTable::markAdvertised(const DatagramEndpoint* endpoint, const PeerAddress& peer) {
+    MutexGuard guard(mutex_);
+    for (Slot& r : routes_) {
+        if (r.route.endpoint == endpoint && r.route.peer == peer) r.advertised = true;
+    }
 }
 
 bool RouteTable::has(const DatagramEndpoint* endpoint, const PeerAddress& peer) const {
@@ -402,16 +412,20 @@ void RouteTable::inheritProbe(Api* api) {
 std::vector<RouteTable::Route> RouteTable::expire(uint32_t nowMs) {
     std::vector<Route> gone;
     MutexGuard guard(mutex_);
-    // A route offline and unheard for kStaleRoutePeriods probe periods went
-    // with the peer's advertisements (the 2026-12-19 card: gledopto-d probed
-    // an old AutoIP address for days). It is removed, not probed forever;
-    // the address comes back with the peer's next advertisement (the mount
-    // adds the route again). A route never heard (heardMs 0) is not aged:
-    // its address announced nothing to age out of.
+    // An advertised route offline and unheard for kStaleRoutePeriods probe
+    // periods went with the peer's advertisements (the 2026-12-19 card:
+    // gledopto-d probed an old AutoIP address for days). It is removed, not
+    // probed forever; the address comes back with the peer's next
+    // advertisement (the mount adds the route again). A route never heard
+    // (heardMs 0) is not aged: its address announced nothing to age out of.
+    // A route the application declared (Peers::declare(), addRoute()) is
+    // kept: its peer's advertisements may not reach the gateway, and a
+    // declared peer quiet for a while must still be reachable when it
+    // answers.
     uint32_t period = probeMs_ ? probeMs_ : kDefaultProbeMs;
     for (size_t i = 0; i < routes_.size();) {
         const Route& r = routes_[i].route;
-        if (r.online || !r.heardMs || nowMs - r.heardMs < kStaleRoutePeriods * period) {
+        if (r.online || !r.heardMs || !routes_[i].advertised || nowMs - r.heardMs < kStaleRoutePeriods * period) {
             i++;
             continue;
         }

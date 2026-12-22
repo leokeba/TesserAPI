@@ -230,7 +230,7 @@ void Mounter::mount(Object& parentRef, uint32_t mirrorMs, const SeenPeer& seen, 
             // the device is what the peer says): an offline route makes
             // room, else the address isn't added.
             if (!ep_.options_.maxRoutesPerNode || r->routeCount(&ep_) < ep_.options_.maxRoutesPerNode) {
-                r->addRoute(ep_, seen.peer);
+                r->addRoute(ep_, seen.peer, true);
             } else if (!r->replaceOfflineRoute(ep_, seen.peer)) {
                 return;
             }
@@ -258,6 +258,7 @@ void Mounter::mount(Object& parentRef, uint32_t mirrorMs, const SeenPeer& seen, 
     if (name.empty() || parent->child(name)) return;
     if (!roomToMount()) return;
     RemoteNode& node = parent->add(new RemoteNode(std::move(name), ep_, seen.peer, "/"));
+    node.markRouteAdvertised(&ep_, seen.peer);
     node.setAutoMounted();
     node.setDevice(device);
     node.setGroup(seen.group);
