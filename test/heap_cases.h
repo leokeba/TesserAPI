@@ -112,6 +112,43 @@ TEST(heap_limit_counts_and_limits) {
     CHECK(seen >= 5000);
 }
 
+// Scenario: the clang TSan recipe (clang, -fsanitize=thread, ASan off)
+// must link and run this suite. The replacement operator new/delete in
+// tesser/testing/heap_limit.h collide with clang's TSan runtime, so in a
+// TSan build the operators must not be emitted and the heap-limit controls
+// must be inert (heapUsed() stays 0, a HeapLimit never aborts), while a
+// non-TSan build keeps counting and limiting as the case above checks.
+TEST(heap_limit_disabled_under_tsan) {
+#if defined(TESSER_HEAP_LIMIT_TSAN)
+    // Inert: no replacement operators, so nothing is counted and a limit
+    // never aborts or reports.
+    static size_t seen = 0;
+    tesser::testing::onExceeded([](size_t bytes, size_t, size_t) { seen = bytes; });
+    {
+        HeapLimit limit(1000);
+        std::string s(5000, 'x');
+    }
+    tesser::testing::onExceeded(nullptr);
+    CHECK_EQ(tesser::testing::heapUsed(), size_t(0));
+    CHECK_EQ(seen, size_t(0));
+#else
+    size_t before = tesser::testing::heapUsed();
+    {
+        std::string s(5000, 'x');
+        CHECK(tesser::testing::heapUsed() >= before + 5000);
+    }
+    CHECK_EQ(tesser::testing::heapUsed(), before);
+    static size_t seen = 0;
+    tesser::testing::onExceeded([](size_t bytes, size_t, size_t) { seen = bytes; });
+    {
+        HeapLimit limit(1000);
+        std::string s(5000, 'x');
+    }
+    tesser::testing::onExceeded(nullptr);
+    CHECK(seen >= 5000);
+#endif
+}
+
 // Uploads and downloads through a gateway, relayed to its device, over a
 // serial line, as a client would. The gateway and the device share this
 // heap, so both nodes' bookkeeping during a relay (call slots, callbacks,

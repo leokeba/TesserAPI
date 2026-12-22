@@ -31,6 +31,18 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// ThreadSanitizer's runtime replaces the global operator new/delete itself,
+// so the counting replacement below cannot be emitted in a TSan build (a
+// duplicate definition at link); the controls become no-ops there, as on
+// target, and heap-limit cases are skipped there.
+#if defined(__has_feature)
+#  if __has_feature(thread_sanitizer)
+#    define TESSER_HEAP_LIMIT_TSAN 1
+#  endif
+#elif defined(__SANITIZE_THREAD__)
+#  define TESSER_HEAP_LIMIT_TSAN 1
+#endif
+
 namespace tesser {
 namespace testing {
 
