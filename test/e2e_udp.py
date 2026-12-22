@@ -15,6 +15,7 @@ import os
 import statistics
 import sys
 import time
+import urllib.error
 
 import conformance
 from conformance import ABSENT, Http
@@ -34,10 +35,29 @@ def main():
         results.append(bool(cond))
         print(('PASS ' if cond else 'FAIL ') + name + ('' if cond else ': ' + str(detail)), flush=True)
 
+    def summary():
+        passed = sum(results)
+        print(f'E2E pass={passed} fail={len(results) - passed}')
+        sys.exit(0 if passed == len(results) else 1)
+
+    def setup(name, fn):
+        # As in e2e_nowtp.py: a transient timeout on a setup call must fail
+        # this check and reach the summary, not abort with a traceback.
+        # URLError is an OSError, as are socket.timeout/TimeoutError.
+        try:
+            return fn()
+        except (OSError, urllib.error.URLError) as e:
+            check(f'setup: {name}', False, repr(e))
+            return None
+
     get = lambda board, path: board.call('get', path, {}, ABSENT)[1]  # noqa: E731
     for board in (a, b):
-        board.call('set', '/net/udp/enabled', {}, True)
-        board.call('set', '/net/udp/peerAccess', {}, 'public')
+        if setup(f'{board.base}: /net/udp/enabled',
+                 lambda board=board: board.call('set', '/net/udp/enabled', {}, True)) is None:
+            summary()
+        if setup(f'{board.base}: /net/udp/peerAccess',
+                 lambda board=board: board.call('set', '/net/udp/peerAccess', {}, 'public')) is None:
+            summary()
     client = UdpClient()
 
     # ---- discovery ------------------------------------------------------
@@ -47,15 +67,23 @@ def main():
         client.pump(0.1)
     for label, board, addr in (('A', a, A), ('B', b, B)):
         ad = client.adverts.get(addr)
-        mac = get(board, '/net/mac').replace(':', '')
-        hash_ = json.loads(board.raw('GET', '/', {'view': 'hash'}, ABSENT, TOKEN)[1])
+        mac = setup(f'{label} /net/mac', lambda board=board: get(board, '/net/mac').replace(':', ''))
+        hash_ = setup(f'{label} schema hash', lambda board=board: json.loads(
+            board.raw('GET', '/', {'view': 'hash'}, ABSENT, TOKEN)[1]))
+        if mac is None or hash_ is None:
+            summary()
         check(f'{label} answers a query with its advertisement',
               ad and ad.get('id') == mac and ad.get('name') == 'tesser-' + mac[-4:] and ad.get('schema') == hash_,
               (ad, mac, hash_))
-    name_a, name_b = 'tesser-' + get(a, '/net/mac').replace(':', '')[-4:], \
-        'tesser-' + get(b, '/net/mac').replace(':', '')[-4:]
-    lan_a = json.loads(a.raw('GET', '/lan', {'view': 'schema', 'depth': 1})[1])['children']
-    lan_b = json.loads(b.raw('GET', '/lan', {'view': 'schema', 'depth': 1})[1])['children']
+    mac_a = setup('A /net/mac', lambda: get(a, '/net/mac').replace(':', ''))
+    mac_b = setup('B /net/mac', lambda: get(b, '/net/mac').replace(':', ''))
+    lan_a = setup('A /lan schema', lambda: json.loads(
+        a.raw('GET', '/lan', {'view': 'schema', 'depth': 1})[1])['children'])
+    lan_b = setup('B /lan schema', lambda: json.loads(
+        b.raw('GET', '/lan', {'view': 'schema', 'depth': 1})[1])['children'])
+    if mac_a is None or mac_b is None or lan_a is None or lan_b is None:
+        summary()
+    name_a, name_b = 'tesser-' + mac_a[-4:], 'tesser-' + mac_b[-4:]
     check('A mounted B under /lan', name_b in lan_a and lan_a[name_b].get('online', True), lan_a)
     check('B mounted A under /lan', name_a in lan_b and lan_b[name_a].get('online', True), lan_b)
 
@@ -154,26 +182,24 @@ def main():
         s = json.loads(a.raw('GET', '/lan', {'view': 'schema', 'depth': 1, 'keys': name_b})[1])
         return s['children'][name_b].get('online', True)
 
-    b.call('set', '/net/udp/enabled', {}, False)
+    setup('teardown: B /net/udp/enabled off', lambda: b.call('set', '/net/udp/enabled', {}, False))
     time.sleep(0.5)
     check('B switched off: offline on A at once (goodbye)', not online_on_a() and get(b, '/net/udp/enabled') is False)
-    b.call('set', '/net/udp/enabled', {}, True)
+    setup('teardown: B /net/udp/enabled on', lambda: b.call('set', '/net/udp/enabled', {}, True))
     time.sleep(0.5)
     check('B switched on: online on A again', online_on_a())
     # Switched off by a request over UDP itself; its reply may not get out.
     client.request(B, 'set', '/net/udp/enabled', timeout=1.5, body=False)
     time.sleep(0.3)
     check('switched off over UDP', get(b, '/net/udp/enabled') is False)
-    b.call('set', '/net/udp/enabled', {}, True)
+    setup('teardown: B /net/udp/enabled on again', lambda: b.call('set', '/net/udp/enabled', {}, True))
     r = client.request(B, 'get', '/lamp/on')
     check('back on: answers over UDP', r and r['status'] == 'ok', r)
     stats_a, stats_b = get(a, '/net/udp/stats'), get(b, '/net/udp/stats')
     print(f'     A {stats_a}\n     B {stats_b}')
     client.close()
 
-    passed = sum(results)
-    print(f'E2E pass={passed} fail={len(results) - passed}')
-    sys.exit(0 if passed == len(results) else 1)
+    summary()
 
 
 if __name__ == '__main__':
