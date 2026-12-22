@@ -965,7 +965,10 @@ struct Threaded {
     std::unique_ptr<Rig> rig;
     std::thread pump;
 
-    Threaded() {
+    // transferIdleMs, when nonzero, is set on both APIs before the pump
+    // thread starts, so a test never writes Config::transferIdleMs while
+    // the pump reads it in EndpointServer::dropFiles/nextTick.
+    explicit Threaded(uint32_t transferIdleMs = 0) {
         auto sender = [this](tesser::PeerAddress self) {
             return [this, self](const tesser::PeerAddress& to, const std::string& m, tesser::Delivery d) {
                 std::lock_guard<std::mutex> lock(rig->net.mutex);  // the deque's own mutex
@@ -974,6 +977,10 @@ struct Threaded {
             };
         };
         rig.reset(new Rig(sender(addr(2)), sender(addr(1)), [this] { return clock.load(); }));
+        if (transferIdleMs) {
+            rig->gateway.config().transferIdleMs = transferIdleMs;
+            rig->device.api.config().transferIdleMs = transferIdleMs;
+        }
         pump = std::thread([this] {
             while (!stop) {
                 {
@@ -1149,15 +1156,57 @@ TEST(relay_stray_chunk_after_idle_takeover) {
     // the next transfer to the node (Api::claimTransfer's sweep). A chunk it
     // then sends is refused by the transfer itself, FileTransfer::flushRelay:
     // timeout, idle. A new transfer to the node works afterwards.
-    Threaded t;
+    // 50 ms, preset before the pump starts (Threaded): wide enough that no
+    // step below is idle when a thread wakes late (1 ms failed about once in
+    // 500 runs, on whichever write came after a slow wake-up), short enough
+    // to wait out.
+    Threaded t(50);
     Rig& r = *t.rig;
     tesser::Client admin;
     admin.authenticated = true;
-    // Wide enough that no step below is idle when a thread wakes late (1 ms
-    // failed about once in 500 runs, on whichever write came after a slow
-    // wake-up), short enough to wait out.
-    r.gateway.config().transferIdleMs = 50;
-    r.device.api.config().transferIdleMs = 50;
+    FileTransfer f(r.gateway, FileTransfer::Remotes::Wait);
+    tesser::StringReply reply;
+    CHECK(f.openUpload("/dev/big", admin, 3000, reply) == FileTransfer::Open::Ok);
+    CHECK(f.write(reinterpret_cast<const uint8_t*>(r.big.data()), 1500, reply));
+    // Let the relay go idle past the window: a transfer to the same node takes it over.
+    uint32_t t0 = tesser::millis32();
+    while (tesser::millis32() - t0 < 100) {
+    }
+    FileTransfer g(r.gateway, FileTransfer::Remotes::Wait);
+    tesser::StringReply reply2;
+    CHECK(g.openUpload("/dev/sys/firmware", admin, 8, reply2) == FileTransfer::Open::Ok);
+    CHECK(g.write(reinterpret_cast<const uint8_t*>("abcdefgh"), 8, reply2));
+    g.finish(reply2);
+    CHECK_EQ(reply2.status, Status::Ok);
+    CHECK_EQ(reply2.body, "{\"bytes\":8}");
+    // A chunk for the taken-over transfer is refused with the expired message.
+    CHECK(!f.write(reinterpret_cast<const uint8_t*>(r.big.data() + 1500), 1500, reply));
+    CHECK_EQ(reply.status, Status::Timeout);
+    CHECK_EQ(reply.body, "{\"error\":\"timeout\",\"reason\":\"idle\",\"path\":\"/dev/big\","
+                         "\"message\":\"the transfer was idle too long\"}");
+    // A new transfer to the node works afterwards.
+    FileTransfer h(r.gateway, FileTransfer::Remotes::Wait);
+    tesser::StringReply reply3;
+    CHECK(h.openUpload("/dev/big", admin, 3000, reply3) == FileTransfer::Open::Ok);
+    for (size_t at = 0; at < r.big.size(); at += 1000) {
+        CHECK(h.write(reinterpret_cast<const uint8_t*>(r.big.data() + at), 1000, reply3));
+    }
+    h.finish(reply3);
+    CHECK_EQ(reply3.status, Status::Ok);
+    CHECK_EQ(r.got, r.big);
+    CHECK_EQ(r.gateway.pending(), 0);
+}
+
+TEST(relay_stray_chunk_after_idle_takeover_preset) {
+    // Same idle takeover as relay_stray_chunk_after_idle_takeover, with the
+    // 50 ms window preset through Threaded before its pump thread starts:
+    // EndpointServer::dropFiles and nextTick then never read a value the
+    // main thread is writing. The library also snapshots transferIdleMs
+    // under the API lock, so a runtime change under Api::Lock is safe too.
+    Threaded t(50);
+    Rig& r = *t.rig;
+    tesser::Client admin;
+    admin.authenticated = true;
     FileTransfer f(r.gateway, FileTransfer::Remotes::Wait);
     tesser::StringReply reply;
     CHECK(f.openUpload("/dev/big", admin, 3000, reply) == FileTransfer::Open::Ok);

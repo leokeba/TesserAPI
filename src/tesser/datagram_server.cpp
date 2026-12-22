@@ -80,7 +80,14 @@ void EndpointServer::checkIdle() {
 }
 
 void EndpointServer::nextTick(Deadline& d) const {
-    uint32_t idleMs = ep_.api_ ? ep_.api_->config().transferIdleMs : 0;
+    // Snapshot under the API lock: a caller changing Config::transferIdleMs
+    // while transports run takes that lock (Api::Lock), so this read must
+    // too, or the pump thread races the write.
+    uint32_t idleMs = 0;
+    if (ep_.api_) {
+        MutexGuard guard(ep_.api_->mutex());
+        idleMs = ep_.api_->config().transferIdleMs;
+    }
     for (const PeerFiles& f : files_) {
         if (!f.session->busy()) {
             d.in(0);
@@ -361,7 +368,13 @@ void EndpointServer::handleFile(JsonObjectConst envelope, const Incoming& msg, c
 // Drops the sessions of `peer`, or, without one, those with nothing open
 // and those idle for Config::transferIdleMs.
 void EndpointServer::dropFiles(const PeerAddress* peer, uint32_t now) {
-    uint32_t idleMs = ep_.api_ ? ep_.api_->config().transferIdleMs : 0;
+    // Snapshot under the API lock, as in nextTick(): a caller changing
+    // Config::transferIdleMs while transports run takes that lock.
+    uint32_t idleMs = 0;
+    if (ep_.api_) {
+        MutexGuard guard(ep_.api_->mutex());
+        idleMs = ep_.api_->config().transferIdleMs;
+    }
     for (size_t i = 0; i < files_.size();) {
         PeerFiles& f = files_[i];
         bool drop = peer ? f.peer == *peer
