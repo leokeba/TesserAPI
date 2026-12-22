@@ -93,6 +93,10 @@ inline int run(const char* filter) {
             printf("FAIL %s: %s\n", c.name, g_firstFailure.c_str());
         }
     }
+    if (pass + failed == 0 && filter && *filter) {
+        printf("no case name contains \"%s\"\n", filter);
+        failed = 1;
+    }
     printf("DONE pass=%d fail=%d\n", pass, failed);
     return failed;
 }
