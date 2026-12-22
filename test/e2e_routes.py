@@ -14,6 +14,7 @@ back, and B must never apply an older value after a newer one. Prints
 import json
 import sys
 import time
+import urllib.error
 
 from conformance import ABSENT, Http
 
@@ -26,6 +27,21 @@ def main():
     def check(name, cond, detail=''):
         results.append(bool(cond))
         print(('PASS ' if cond else 'FAIL ') + name + ('' if cond else ': ' + str(detail)), flush=True)
+
+    def summary():
+        passed = sum(results)
+        print(f'E2E pass={passed} fail={len(results) - passed}')
+        return 0 if passed == len(results) else 1
+
+    def setup(name, fn):
+        # As in e2e_nowtp.py: a transient timeout on a setup call must fail
+        # this check and reach the summary, not abort with a traceback.
+        # URLError is an OSError, as are socket.timeout/TimeoutError.
+        try:
+            return fn()
+        except (OSError, urllib.error.URLError) as e:
+            check(f'setup: {name}', False, repr(e))
+            return None
 
     get = lambda board, path: board.call('get', path, {}, ABSENT)[1]  # noqa: E731
 
@@ -41,14 +57,22 @@ def main():
         return cond()
 
     for board in (a, b):
-        board.call('set', '/net/udp/enabled', {}, True)
-    mac_a, mac_b = get(a, '/net/mac').replace(':', ''), get(b, '/net/mac').replace(':', '')
+        if setup(f'{board.base}: /net/udp/enabled',
+                 lambda board=board: board.call('set', '/net/udp/enabled', {}, True)) is None:
+            return summary()
+    mac_a = setup('A /net/mac', lambda: get(a, '/net/mac').replace(':', ''))
+    mac_b = setup('B /net/mac', lambda: get(b, '/net/mac').replace(':', ''))
+    if mac_a is None or mac_b is None:
+        return summary()
     name_a, name_b = 'tesser-' + mac_a[-4:], 'tesser-' + mac_b[-4:]
 
     # ---- one node per board, a route per transport -----------------------
     check('A has B over both routes', wait(lambda: state(a, name_b).get('routes') == 2, 12), state(a, name_b))
     check('B has A over both routes', wait(lambda: state(b, name_a).get('routes') == 2, 12), state(b, name_a))
-    both = json.loads(a.raw('GET', '/both', {'view': 'schema', 'depth': 1})[1])['children']
+    both = setup('A /both schema', lambda: json.loads(
+        a.raw('GET', '/both', {'view': 'schema', 'depth': 1})[1])['children'])
+    if both is None:
+        return summary()
     stub = both.get(name_b, {})
     # The schema names the interface too: udp/wifi, udp/ethernet.
     check('stub: route and device', stub.get('route', '').split('/')[0] == 'udp' and stub.get('id') == mac_b, stub)
@@ -100,16 +124,14 @@ def main():
     print(f'     {120 * 3} sets in {elapsed:.1f} s through the switches; routes seen: {routes_seen}')
 
     # ---- forwarded requests follow the route too ---------------------------
-    b.call('set', '/net/udp/enabled', {}, False)
+    setup('teardown: B /net/udp/enabled off', lambda: b.call('set', '/net/udp/enabled', {}, False))
     wait(lambda: state(a, name_b).get('route') == 'nowtp', 3)
     code, data, _, _ = a.raw('GET', f'/both/{name_b}/demo/seq')
     check('a forwarded get over NowTP', code == 200 and json.loads(data) == last, (code, data))
-    b.call('set', '/net/udp/enabled', {}, True)
+    setup('teardown: B /net/udp/enabled on', lambda: b.call('set', '/net/udp/enabled', {}, True))
     check('back to UDP', wait(lambda: state(a, name_b).get('route') == 'udp', 8), state(a, name_b))
 
-    passed = sum(results)
-    print(f'E2E pass={passed} fail={len(results) - passed}')
-    return 0 if passed == len(results) else 1
+    return summary()
 
 
 if __name__ == '__main__':
