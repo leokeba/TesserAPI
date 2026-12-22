@@ -163,6 +163,45 @@ def main():
     code, data, _, _ = http.raw('PUT', '/files/blob', None, b'x')
     check('free once closed', code == 200, (code, data))
 
+    # An upload over a WebSocket connection that goes quiet without closing
+    # (a browser tab dies mid-upload) must expire on its own once idle for
+    # transferIdleMs: the keep-alive pump expires the session (the sink is
+    # dropped without finish(), so the device is no longer Updating and the
+    # path is free), and the quiet client's next chunk answers
+    # timeout/idle. Copied from the closed-connection case above: open an
+    # upload larger than one chunk with its first chunk included, stop
+    # sending without closing, then observe over HTTP that the path frees
+    # itself and a second upload opens.
+    idle = WebSocket(host)
+    r = idle.request('upload', '/files/blob', size=4096,
+                     data=base64.b64encode(b'x' * 64).decode())
+    check('ws idle upload open', r.get('status') == 'ok' and r.get('body', {}).get('received') == 64, r)
+    code, data, _, _ = http.raw('PUT', '/files/blob', None, b'x')
+    check('idle upload busy', code == 503, (code, data))
+    # Go quiet without closing: no chunk, no claim on the path by anyone
+    # else (a new claim would take the transfer over even without the
+    # pump, so it would not prove the pump expired it). transferIdleMs
+    # (30 s) and keepAliveMs (15 s, pumped every 5 s) are defaults: the
+    # firmware sets neither and neither is settable over the wire.
+    time.sleep(36)  # transferIdleMs + one keep-alive period (5 s) + margin
+    # The first client's next chunk, before any other claim: the pump
+    # must have expired the session, so this answers timeout/idle
+    # (without it, the chunk is accepted and the upload goes on).
+    r = idle.request('upload', '/files/blob', offset=64,
+                     data=base64.b64encode(b'y' * 64).decode(), timeout=10)
+    check('ws idle upload expires on its own', r.get('status') == 'timeout' and
+          r.get('body', {}).get('reason') == 'idle', r)
+    # The path is free: a second upload opens and completes. (No node
+    # exposes "Updating" over the wire in this firmware; the timeout/idle
+    # above plus the free path are the observable proof the sink was
+    # dropped without finish().)
+    second = WebSocket(host)
+    r = second.request('upload', '/files/blob', size=5,
+                       data=base64.b64encode(b'hello').decode())
+    check('path free after idle expiry', r.get('status') == 'ok' and r.get('body') == {'bytes': 5}, r)
+    second.close()
+    idle.close()
+
     # Change notifications for writes made over another transport.
     r = ws.request('sub', '/lamp', keys='on,brightness')
     check('sub snapshot', r['status'] == 'ok' and r['body'] == {'on': False, 'brightness': 128}, r)
