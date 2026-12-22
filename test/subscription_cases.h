@@ -456,6 +456,38 @@ TEST(sub_evicted_frame_carries_ceiling) {
         CHECK_EQ(s.messages[0], "{\"op\":\"evicted\",\"path\":\"/config/numbers\",\"as\":\"user\"}");
 }
 
+// TODO(evicted-sub-signal): when the evicted frame itself can't be
+// queued, the subscriber is marked missed, so its next change
+// notification carries "overflow": true and it re-reads rather than
+// trusting that it heard the eviction. Same cap shape as
+// sub_events_at_cap_notifies_evicted, with the first notify refused.
+TEST(sub_evicted_frame_refused_marks_missed) {
+    cases::Device d;
+    FakeSubscriber s;
+    Query aux;
+    aux.events = false;
+    CHECK_EQ(subscribe(d.api, &s, "/lamp", aux).status, Status::Ok);
+    CHECK_EQ(subscribe(d.api, &s, "/sensors", aux).status, Status::Ok);
+    CHECK_EQ(subscribe(d.api, &s, "/config", aux).status, Status::Ok);
+    CHECK_EQ(subscribe(d.api, &s, "/config/numbers", aux).status, Status::Ok);
+    CHECK_EQ(d.api.subscriptionCount(), 4u);
+    Query events;
+    events.changes = false;
+    events.snapshot = false;
+    s.failNext = 1;
+    CHECK_EQ(subscribe(d.api, &s, "/", events).status, Status::Ok);
+    CHECK_EQ(s.messages.size(), 0u);  // the refused frame went nowhere
+    CHECK(s.missed.load());
+    // The parent /config sub still notifies, now carrying "overflow":
+    // the client re-reads instead of trusting the lost eviction.
+    s.messages.clear();
+    cases::set(d.api, "/config/numbers/big", "5");
+    d.api.poll(1000);
+    CHECK_EQ(s.messages.size(), 1u);
+    if (s.messages.size() == 1)
+        CHECK_EQ(s.messages[0], "{\"op\":\"change\",\"path\":\"/config\",\"body\":{\"numbers\":{\"big\":5}},\"overflow\":true}");
+}
+
 // A duplicate events-only sub for a path the subscriber already holds at
 // the cap: the re-send is a dedup no-op in addSubscription, so evicting
 // a changes-only sub first would lose it for nothing. The subscriber
