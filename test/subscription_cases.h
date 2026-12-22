@@ -424,6 +424,41 @@ TEST(sub_dup_events_at_cap_evicts_nothing) {
         CHECK_EQ(s.messages[0], "{\"op\":\"change\",\"path\":\"/config/numbers\",\"body\":{\"big\":5}}");
 }
 
+// The duplicate events sub at the cap on a real line: the events stream
+// on "/" plus three changes-only aux subs fill the line subscriber's
+// cap, and re-sending the identical events stream must be answered ok
+// without evicting the most recent changes sub.
+TEST(sub_dup_events_at_cap_over_line) {
+    cases::Device d;
+    cases::Lines lines;
+    {
+        tesser::LineTransport t(d.api, [&](const char* data, size_t n) { lines.add(data, n); });
+        const char* subs[] = {
+            "{\"id\":1,\"op\":\"sub\",\"path\":\"/\",\"changes\":false,\"snapshot\":false}\n",
+            "{\"id\":2,\"op\":\"sub\",\"path\":\"/lamp\",\"events\":false,\"snapshot\":false}\n",
+            "{\"id\":3,\"op\":\"sub\",\"path\":\"/sensors\",\"events\":false,\"snapshot\":false}\n",
+            "{\"id\":4,\"op\":\"sub\",\"path\":\"/config/numbers\",\"events\":false,\"snapshot\":false}\n",
+        };
+        for (const char* sub : subs) t.feed(sub, strlen(sub));
+        CHECK_EQ(lines.out.size(), 4u);
+        CHECK_EQ(d.api.subscriptionCount(), 4u);
+        // Re-send the identical events stream at the cap.
+        const char* dup = "{\"id\":5,\"op\":\"sub\",\"path\":\"/\",\"changes\":false,\"snapshot\":false}\n";
+        t.feed(dup, strlen(dup));
+        CHECK_EQ(lines.out.size(), 5u);
+        if (lines.out.size() == 5) CHECK_EQ(lines.out[4], "{\"id\":5,\"status\":\"ok\",\"body\":null}");
+        CHECK_EQ(d.api.subscriptionCount(), 4u);  // the dedup adds nothing, and nothing was evicted
+        // The most recent changes sub still notifies after a set + poll.
+        cases::set(d.api, "/config/numbers/big", "5");
+        d.api.poll(1000);
+        CHECK_EQ(lines.out.size(), 6u);
+        if (lines.out.size() == 6)
+            CHECK_EQ(lines.out[5], "{\"op\":\"change\",\"path\":\"/config/numbers\",\"body\":{\"big\":5}}");
+    }
+    // Destroying the transport drops its subscriptions.
+    CHECK_EQ(d.api.subscriptionCount(), 0u);
+}
+
 // The card's scenario on a real line: one LineTransport subscriber (the
 // uart line is one subscriber, line_transport.h) at its 4-slot cap with
 // changes-only aux subs; the events stream fed as {"changes": false} is
