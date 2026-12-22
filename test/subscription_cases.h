@@ -508,8 +508,10 @@ TEST(sub_dup_events_at_cap_evicts_nothing) {
     CHECK_EQ(subscribe(d.api, &s, "/config/numbers", aux).status, Status::Ok);
     CHECK_EQ(d.api.subscriptionCount(), 4u);
     // Re-send the identical events sub at the cap.
+    s.messages.clear();
     CHECK_EQ(subscribe(d.api, &s, "/", events).status, Status::Ok);
     CHECK_EQ(d.api.subscriptionCount(), 4u);  // the dedup adds nothing, and nothing was evicted
+    CHECK_EQ(s.messages.size(), 0u);          // and no evicted frame goes out
     // The most recent changes sub still delivers after a set + poll.
     s.messages.clear();
     cases::set(d.api, "/config/numbers/big", "5");
