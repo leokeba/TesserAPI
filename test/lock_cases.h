@@ -148,6 +148,48 @@ TEST(lock_notification_waits_for_the_line) {
     }
 }
 
+TEST(uart_log_held_out_of_streaming_reply) {
+    // Scenario: the UART is also the console (docs/DESIGN.md, "When the UART
+    // is also the console"). A reply streams in pieces through
+    // LineTransport::sendPiece(), but ESP_LOG from another task writes the
+    // same UART directly, bypassing LineTransport's output lock that holds
+    // notifications out of the line. Between two pieces, a log line lands
+    // inside the reply, so the client sees unparseable fragments instead of
+    // one JSON line. The fix routes such log output through a gate that
+    // holds it while the line streams and writes it after the line's end.
+    // Modelled here by deferring a log line mid-stream, from inside the
+    // output callback, as a foreign writer would.
+    Wide w;
+    std::string out;
+    bool once = true;
+    bool held = false;
+    bool heldBeforeEnd = false;
+    tesser::LineTransport line(w.api, [&](const char* d, size_t n) {
+        out.append(d, n);
+        if (once && out.size() > 2000) {
+            once = false;
+            // Another task's log output, on the same UART, between pieces.
+            const char logLine[] = "I (12345) wifi:sta sta:retry\n";
+            held = line.deferLog(logLine, sizeof(logLine) - 1);
+            // Held, not written into the line yet.
+            heldBeforeEnd = out.find(logLine) == std::string::npos;
+        }
+    });
+    std::string req = "{\"id\":2,\"op\":\"get\",\"path\":\"/\",\"view\":\"schema\"}\n";
+    line.feed(req.data(), req.size());
+    CHECK(out.size() > 8000);
+    CHECK(held);  // mid-stream: held, not written into the line
+    CHECK(heldBeforeEnd);
+    size_t nl = out.find('\n');
+    CHECK(nl != std::string::npos);
+    if (nl != std::string::npos) {
+        JsonDocument doc;
+        CHECK(!deserializeJson(doc, out.substr(0, nl)));  // the whole reply, one line
+        CHECK_EQ(out.substr(nl + 1), "I (12345) wifi:sta sta:retry\n");  // log after it
+    }
+    CHECK_EQ(line.droppedLogBytes(), size_t(0));
+}
+
 TEST(lock_events_of_two_apis) {
     // An event's first emit() finds its API without taking another's lock:
     // each thread holds its own API and emits its own event, at once.

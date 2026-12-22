@@ -87,6 +87,17 @@ public:
     // Lines answered so.
     size_t overruns() const { return overruns_; }
 
+    // Log output on the same byte stream as the replies (ESP_LOG when the
+    // UART is also the console, via UartTransport's hook). While a reply
+    // streams, the output is held (2 KB at most, in a malloc'd buffer) and
+    // written after the line's end, still under the output lock; returns
+    // true if held. When no reply streams it is written at once, under the
+    // same lock, and returns false. Past the bound -- or if the buffer
+    // cannot be allocated -- the excess is dropped and counted by
+    // droppedLogBytes(), never held without bound and never an abort.
+    bool deferLog(const char* data, size_t len);
+    size_t droppedLogBytes() const { return droppedLogBytes_; }
+
 private:
     struct Token;
     void handleLine();
@@ -135,6 +146,12 @@ private:
     // 9); whole messages wait in pending_ meanwhile, written after its end.
     Mutex outputMutex_{kRankLeaf, "line output"};
     bool streaming_ = false;
+    // Log output held while a reply streams (deferLog()); malloc'd once,
+    // at most kMaxDeferredLog bytes, written at the reply's end.
+    static constexpr size_t kMaxDeferredLog = 2048;
+    char* deferredLog_ = nullptr;
+    size_t deferredLogLen_ = 0;
+    size_t droppedLogBytes_ = 0;
     std::vector<Pending> pending_;  // ordered: plain messages and owned bodies
     std::function<void()> wake_;  // queueOutput()
     bool discarding_ = false;

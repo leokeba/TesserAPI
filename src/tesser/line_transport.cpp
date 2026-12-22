@@ -1,5 +1,6 @@
 #include "tesser/line_transport.h"
 
+#include <cstdlib>
 #include <string.h>
 
 #include "tesser/api.h"
@@ -12,7 +13,10 @@ namespace tesser {
 
 LineTransport::LineTransport(Api& api, Output output) : api_(api), output_(std::move(output)), files_(api) {}
 
-LineTransport::~LineTransport() { api_.dropSubscriber(this); }
+LineTransport::~LineTransport() {
+    free(deferredLog_);
+    api_.dropSubscriber(this);
+}
 
 bool LineTransport::notify(const std::string& message, Delivery) { return send(message, true); }
 
@@ -210,6 +214,42 @@ bool LineTransport::sendPiece(const char* data, size_t len, bool first, bool fin
         // What came meanwhile, in order.
         for (const Pending& p : pending_) writePending(p);
         pending_.clear();
+        // Then log output held while the line streamed (deferLog()), still
+        // under this lock, so no reply can start inside it.
+        if (deferredLogLen_) {
+            if (output_) output_(deferredLog_, deferredLogLen_);
+            deferredLogLen_ = 0;
+        }
+    }
+    return true;
+}
+
+// Log output on the same stream (see the header): held while a reply
+// streams, written at once otherwise, both under the output lock. The
+// idle write takes the lock too, so a reply cannot start in the middle
+// of a log line; a reply's first piece takes it for the same reason.
+bool LineTransport::deferLog(const char* data, size_t len) {
+    MutexGuard guard(outputMutex_);
+    if (!streaming_) {
+        if (output_ && len) output_(data, len);
+        return false;
+    }
+    if (!len) return true;
+    if (!deferredLog_) {
+        deferredLog_ = static_cast<char*>(malloc(kMaxDeferredLog));
+        if (!deferredLog_) {
+            droppedLogBytes_ += len;
+            return true;
+        }
+    }
+    size_t room = kMaxDeferredLog - deferredLogLen_;
+    if (len > room) {
+        droppedLogBytes_ += len - room;
+        len = room;
+    }
+    if (len) {
+        memcpy(deferredLog_ + deferredLogLen_, data, len);
+        deferredLogLen_ += len;
     }
     return true;
 }
