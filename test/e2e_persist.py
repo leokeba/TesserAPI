@@ -10,6 +10,7 @@ Prints "E2E pass=<n> fail=<n>".
 import random
 import sys
 import time
+import urllib.error
 
 import serial
 
@@ -25,10 +26,32 @@ def main():
         results.append(bool(cond))
         print(('PASS ' if cond else 'FAIL ') + name + ('' if cond else ': ' + str(detail)), flush=True)
 
-    boots = h.call('get', '/settings/boots', {}, ABSENT)[1]
+    def summary():
+        print(f'E2E pass={sum(results)} fail={len(results) - sum(results)}')
+        sys.exit(0 if all(results) else 1)
+
+    def setup(name, fn):
+        # As in e2e_nowtp.py: a transient timeout on a setup call must fail
+        # this check and reach the summary, not abort with a traceback.
+        # URLError is an OSError, as are socket.timeout/TimeoutError.
+        try:
+            return fn()
+        except (OSError, urllib.error.URLError) as e:
+            check(f'setup: {name}', False, repr(e))
+            return None
+
+    boots = setup('/settings/boots', lambda: h.call('get', '/settings/boots', {}, ABSENT)[1])
+    if boots is None:
+        summary()
     name = f'n{random.randint(0, 99999)}'
-    check('write', h.call('set', '/settings/name', {}, name) == ('ok', name))
-    check('boots is read-only', h.call('set', '/settings/boots', {}, 0)[0] == 'read_only')
+    written = setup('write', lambda: h.call('set', '/settings/name', {}, name))
+    if written is None:
+        summary()
+    check('write', written == ('ok', name))
+    read_only = setup('boots is read-only', lambda: h.call('set', '/settings/boots', {}, 0))
+    if read_only is None:
+        summary()
+    check('boots is read-only', read_only[0] == 'read_only')
     time.sleep(1.5)  # 500 ms debounce + poll period
 
     s = serial.Serial(port, 115200)
@@ -56,8 +79,7 @@ def main():
         check('name survived the reboot', settings['name'] == name, settings)
         check('boot counter advanced', settings['boots'] > boots, (boots, settings))
 
-    print(f'E2E pass={sum(results)} fail={len(results) - sum(results)}')
-    sys.exit(0 if all(results) else 1)
+    summary()
 
 
 if __name__ == '__main__':

@@ -22,13 +22,18 @@ CASES = [
     ('e2e_udp.py', ['127.0.0.1:1', '127.0.0.1:2']),
     ('e2e_routes.py', ['127.0.0.1:1', '127.0.0.1:2']),
     ('e2e_ws.py', ['127.0.0.1:1']),
+    ('e2e_persist.py', ['http://127.0.0.1:1/api', '/dev/null']),
 ]
 
 
 def run_case(script, args):
+    # e2e_persist.py imports pyserial at module level; system python3
+    # has no packages, so run it through uv as AGENTS.md prescribes.
+    # 'python3' bare, so uv runs its own venv's interpreter, not sys.executable.
+    cmd = ['uv', 'run', '--with', 'pyserial', 'python3'] if script == 'e2e_persist.py' else [sys.executable]
     proc = subprocess.run(
-        [sys.executable, f'test/{script}', *args],
-        capture_output=True, text=True, timeout=60)
+        [*cmd, f'test/{script}', *args],
+        capture_output=True, text=True, timeout=120)
     out = proc.stdout + proc.stderr
     print(out, end='')
     ok = ('Traceback' not in out and 'FAIL ' in out and 'E2E pass=' in out
