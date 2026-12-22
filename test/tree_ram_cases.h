@@ -35,6 +35,9 @@ using tesser::testing::heapUsed;
 static_assert(sizeof(tesser::Node) == 40,
               "Node changed size: re-measure what a node costs (docs/DESIGN.md section 15)");
 
+// Every row below is a heapUsed()/heapAllocations() measurement, which is
+// 0 without the replacement operators: skipped under ThreadSanitizer.
+#if !defined(TESSER_HEAP_LIMIT_TSAN)
 TEST(tree_ram_value) {
     using namespace tesser;
     Api api;
@@ -169,6 +172,8 @@ TEST(tree_ram_meta_allocations) {
                       .validate([](int v) { return v >= 0 ? Check::ok() : Check::fail(Status::InvalidValue, "neg"); }));
     PIN_ALLOCS(5, api.object("m_object").label("O").ui("icon", "info").ui("group", "Device").ui("summary", "state"));
 }
+
+#endif  // !TESSER_HEAP_LIMIT_TSAN
 
 }  // namespace tree_ram_cases
 

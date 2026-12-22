@@ -95,6 +95,10 @@ void sweep(const std::function<bool(T&)>& scenario, size_t floor = kFloor, size_
     CHECK(last);
 }
 
+// Under ThreadSanitizer there are no replacement operators to count or
+// limit with, so every case in this file but heap_limit_disabled_under_tsan
+// (which asserts exactly that) is skipped there.
+#if !defined(TESSER_HEAP_LIMIT_TSAN)
 TEST(heap_limit_counts_and_limits) {
     size_t before = tesser::testing::heapUsed();
     {
@@ -111,6 +115,8 @@ TEST(heap_limit_counts_and_limits) {
     tesser::testing::onExceeded(nullptr);
     CHECK(seen >= 5000);
 }
+
+#endif  // !TESSER_HEAP_LIMIT_TSAN
 
 // Scenario: the clang TSan recipe (clang, -fsanitize=thread, ASan off)
 // must link and run this suite. The replacement operator new/delete in
@@ -149,6 +155,7 @@ TEST(heap_limit_disabled_under_tsan) {
 #endif
 }
 
+#if !defined(TESSER_HEAP_LIMIT_TSAN)
 // Uploads and downloads through a gateway, relayed to its device, over a
 // serial line, as a client would. The gateway and the device share this
 // heap, so both nodes' bookkeeping during a relay (call slots, callbacks,
@@ -471,5 +478,6 @@ TEST(heap_deferred_reply_needs_room) {
         }
     }
 }
+#endif  // !TESSER_HEAP_LIMIT_TSAN
 
 }  // namespace heap_cases

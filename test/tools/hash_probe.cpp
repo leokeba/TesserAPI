@@ -23,9 +23,21 @@
 
 // Count every heap allocation the measured GETs make. malloc-backed, so
 // ASan/UBSan still intercept the underlying allocation; on failure abort
-// rather than throw (the host build has -fno-exceptions).
+// rather than throw (the host build has -fno-exceptions). Under
+// ThreadSanitizer the runtime replaces operator new/delete itself, so the
+// counting replacements below are not emitted there (g_allocs stays 0);
+// the probe still times the GETs.
 static long long g_allocs = 0;
 
+#if defined(__has_feature)
+#  if !__has_feature(thread_sanitizer)
+#    define HASH_PROBE_COUNT_ALLOCS 1
+#  endif
+#elif !defined(__SANITIZE_THREAD__)
+#  define HASH_PROBE_COUNT_ALLOCS 1
+#endif
+
+#if defined(HASH_PROBE_COUNT_ALLOCS)
 void* operator new(std::size_t n) {
     ++g_allocs;
     void* p = std::malloc(n ? n : 1);
@@ -37,6 +49,7 @@ void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 void* operator new[](std::size_t n) { return operator new(n); }
 void operator delete[](void* p) noexcept { std::free(p); }
 void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+#endif  // HASH_PROBE_COUNT_ALLOCS
 
 using tesser::Api;
 using tesser::Status;

@@ -46,7 +46,7 @@
 namespace tesser {
 namespace testing {
 
-#if defined(ESP_PLATFORM)
+#if defined(ESP_PLATFORM) || defined(TESSER_HEAP_LIMIT_TSAN)
 inline size_t heapUsed() { return 0; }
 inline size_t heapPeak() { return 0; }
 inline void resetHeapPeak() {}
@@ -126,7 +126,7 @@ private:
 
 #endif  // TESSER_TESTING_HEAP_LIMIT_H
 
-#if defined(TESSER_HEAP_LIMIT_IMPLEMENTATION) && !defined(TESSER_HEAP_LIMIT_IMPLEMENTED) && !defined(ESP_PLATFORM)
+#if defined(TESSER_HEAP_LIMIT_IMPLEMENTATION) && !defined(TESSER_HEAP_LIMIT_IMPLEMENTED) && !defined(ESP_PLATFORM) && !defined(TESSER_HEAP_LIMIT_TSAN)
 #define TESSER_HEAP_LIMIT_IMPLEMENTED
 
 #include <stdint.h>

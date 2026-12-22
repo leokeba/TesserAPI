@@ -1091,8 +1091,9 @@ TEST(udp_fragments_paced_on_a_tight_heap) {
     bool mirrored = false;
     CHECK_EQ(mirrorSnapshotInFlight(0, 0, mirrored), 2u);  // all at once with room (the third is short)
     CHECK(mirrored);
-#if !defined(ESP_PLATFORM)
-    // A limit on operator new: HeapLimit does nothing on target.
+#if !defined(ESP_PLATFORM) && !defined(TESSER_HEAP_LIMIT_TSAN)
+    // A limit on operator new: HeapLimit does nothing on target, and
+    // nothing under ThreadSanitizer either (no replacement operators).
     mirrored = false;
     CHECK_EQ(mirrorSnapshotInFlight(11000, 4000, mirrored), 1u);
     CHECK(mirrored);
