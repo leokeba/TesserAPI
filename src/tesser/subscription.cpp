@@ -179,8 +179,23 @@ Status Api::subscriptionAllowed(Subscriber* subscriber) const {
     return mine >= config_.maxSubscriptionsPerClient ? Status::Busy : Status::Ok;
 }
 
-Status Api::evictChangesOnly(Subscriber* subscriber) {
+Status Api::evictChangesOnly(Subscriber* subscriber, std::string_view clientPath, const Query& query) {
     MutexGuard guard(mutex_);
+    // Already held, identically (the dedup addSubscription applies):
+    // the re-send adds nothing, so evicting would lose a changes-only
+    // sub for nothing. Same identity as the dedup: client path, ceiling
+    // and every option that shapes the notifications.
+    for (const Subscription& s : subs_) {
+        std::string_view have = s.wirePath.empty() ? std::string_view(s.path) : std::string_view(s.wirePath);
+        if (s.subscriber != subscriber || have != clientPath || s.ceiling != query.ceiling) continue;
+        if (std::string_view(s.keys) != query.keys || std::string_view(s.exclude) != query.exclude
+            || s.depth != query.depth || s.interval != query.interval || s.changes != query.changes
+            || s.events != query.events || std::string_view(s.eventHint) != query.eventHint
+            || s.remotes != query.remotes) {
+            continue;
+        }
+        return Status::Ok;
+    }
     for (size_t i = subs_.size(); i > 0;) {
         --i;
         if (subs_[i].subscriber == subscriber && subs_[i].changes && !subs_[i].events) {

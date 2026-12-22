@@ -556,7 +556,10 @@ void Handler::subscribe(Node& target) {
         // Events streams come first at the cap (docs/DESIGN.md section 11):
         // an events-only sub evicts one of the subscriber's changes-only
         // subs. Without one to give, it is refused as any other sub is.
-        allowed = api_.evictChangesOnly(req_.subscriber);
+        // The incoming client path lets the eviction spare a re-send of a
+        // sub the subscriber already holds: the dedup adds nothing.
+        std::string_view clientPath = req_.clientPath.empty() ? std::string_view(base_) : req_.clientPath;
+        allowed = api_.evictChangesOnly(req_.subscriber, clientPath, req_.query);
     }
     if (allowed != Status::Ok) return replyError(allowed, Reason::SubscriptionLimit, "too many subscriptions", base_);
     // Without this, the first sample after subscribing would become the

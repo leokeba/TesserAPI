@@ -393,6 +393,37 @@ TEST(sub_events_priority_at_cap) {
     CHECK_EQ(subscribe(d.api, &s, "/config/numbers", aux).status, Status::Busy);
 }
 
+// A duplicate events-only sub for a path the subscriber already holds at
+// the cap: the re-send is a dedup no-op in addSubscription, so evicting
+// a changes-only sub first would lose it for nothing. The subscriber
+// holds the events stream on "/" plus three changes-only aux subs (cap
+// 4); re-sending the identical events "/" must be admitted (Ok) and
+// leave every changes-only sub, including the most recent one, in place.
+TEST(sub_dup_events_at_cap_evicts_nothing) {
+    cases::Device d;
+    FakeSubscriber s;
+    Query events;
+    events.changes = false;
+    events.snapshot = false;
+    CHECK_EQ(subscribe(d.api, &s, "/", events).status, Status::Ok);
+    Query aux;
+    aux.events = false;
+    CHECK_EQ(subscribe(d.api, &s, "/lamp", aux).status, Status::Ok);
+    CHECK_EQ(subscribe(d.api, &s, "/sensors", aux).status, Status::Ok);
+    CHECK_EQ(subscribe(d.api, &s, "/config/numbers", aux).status, Status::Ok);
+    CHECK_EQ(d.api.subscriptionCount(), 4u);
+    // Re-send the identical events sub at the cap.
+    CHECK_EQ(subscribe(d.api, &s, "/", events).status, Status::Ok);
+    CHECK_EQ(d.api.subscriptionCount(), 4u);  // the dedup adds nothing, and nothing was evicted
+    // The most recent changes sub still delivers after a set + poll.
+    s.messages.clear();
+    cases::set(d.api, "/config/numbers/big", "5");
+    d.api.poll(1000);
+    CHECK_EQ(s.messages.size(), 1u);
+    if (s.messages.size() == 1)
+        CHECK_EQ(s.messages[0], "{\"op\":\"change\",\"path\":\"/config/numbers\",\"body\":{\"big\":5}}");
+}
+
 // The card's scenario on a real line: one LineTransport subscriber (the
 // uart line is one subscriber, line_transport.h) at its 4-slot cap with
 // changes-only aux subs; the events stream fed as {"changes": false} is

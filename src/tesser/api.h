@@ -338,7 +338,10 @@ public:
     // Frees one of `subscriber`'s changes-only subscriptions (changes true,
     // events false) for an events-only one at the per-client cap: the most
     // recent goes first. Ok when one went; Busy when there is none to give.
-    Status evictChangesOnly(Subscriber* subscriber);
+    // A re-send identical to a subscription `subscriber` already holds
+    // (client path and options, as addSubscription dedups on) needs no
+    // slot: Ok without evicting, so the dedup adds nothing for nothing.
+    Status evictChangesOnly(Subscriber* subscriber, std::string_view clientPath, const Query& query);
     void addSubscription(Subscription&& sub);
     // Samples the watch()ed values at and below `node`, marking those that
     // changed since the last sample. A subscription samples its subtree
