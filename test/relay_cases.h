@@ -1240,6 +1240,57 @@ TEST(relay_stray_chunk_after_idle_takeover_preset) {
     CHECK_EQ(r.gateway.pending(), 0);
 }
 
+TEST(relay_stray_chunk_after_idle_takeover_under_lock) {
+    // The idle window is changed at runtime, after Threaded has started
+    // its pump, but under each API's lock (Api::Lock): the pump's locked
+    // snapshots in EndpointServer::dropFiles/nextTick then see a
+    // synchronized value, and the takeover below runs as in the preset
+    // case. Without the lock on either side this races under TSan.
+    Threaded t;
+    Rig& r = *t.rig;
+    {
+        tesser::Lock lock(r.gateway);
+        r.gateway.config().transferIdleMs = 50;
+    }
+    {
+        tesser::Lock lock(r.device.api);
+        r.device.api.config().transferIdleMs = 50;
+    }
+    tesser::Client admin;
+    admin.authenticated = true;
+    FileTransfer f(r.gateway, FileTransfer::Remotes::Wait);
+    tesser::StringReply reply;
+    CHECK(f.openUpload("/dev/big", admin, 3000, reply) == FileTransfer::Open::Ok);
+    CHECK(f.write(reinterpret_cast<const uint8_t*>(r.big.data()), 1500, reply));
+    // Let the relay go idle past the window: a transfer to the same node takes it over.
+    uint32_t t0 = tesser::millis32();
+    while (tesser::millis32() - t0 < 100) {
+    }
+    FileTransfer g(r.gateway, FileTransfer::Remotes::Wait);
+    tesser::StringReply reply2;
+    CHECK(g.openUpload("/dev/sys/firmware", admin, 8, reply2) == FileTransfer::Open::Ok);
+    CHECK(g.write(reinterpret_cast<const uint8_t*>("abcdefgh"), 8, reply2));
+    g.finish(reply2);
+    CHECK_EQ(reply2.status, Status::Ok);
+    CHECK_EQ(reply2.body, "{\"bytes\":8}");
+    // A chunk for the taken-over transfer is refused with the expired message.
+    CHECK(!f.write(reinterpret_cast<const uint8_t*>(r.big.data() + 1500), 1500, reply));
+    CHECK_EQ(reply.status, Status::Timeout);
+    CHECK_EQ(reply.body, "{\"error\":\"timeout\",\"reason\":\"idle\",\"path\":\"/dev/big\","
+                         "\"message\":\"the transfer was idle too long\"}");
+    // A new transfer to the node works afterwards.
+    FileTransfer h(r.gateway, FileTransfer::Remotes::Wait);
+    tesser::StringReply reply3;
+    CHECK(h.openUpload("/dev/big", admin, 3000, reply3) == FileTransfer::Open::Ok);
+    for (size_t at = 0; at < r.big.size(); at += 1000) {
+        CHECK(h.write(reinterpret_cast<const uint8_t*>(r.big.data() + at), 1000, reply3));
+    }
+    h.finish(reply3);
+    CHECK_EQ(reply3.status, Status::Ok);
+    CHECK_EQ(r.got, r.big);
+    CHECK_EQ(r.gateway.pending(), 0);
+}
+
 TEST(relay_survives_a_link_loss) {
     // NowTP loses a peer whose announcements it missed, though its messages
     // come: on both sides mid-transfer, the relay goes on by its route
