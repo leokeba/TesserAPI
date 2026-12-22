@@ -46,6 +46,16 @@
 
 void startNetwork(tesser::Api& api);
 
+// Probe logger (board test for the UART log gate): one ESP_LOGW line
+// every 100 ms, on the console UART, while serial clients read.
+void loggerTask(void*) {
+    uint32_t n = 0;
+    while (true) {
+        ESP_LOGW("probe", "logger tick %u", n++);
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+}
+
 namespace {
 
 size_t freeHeap() { return heap_caps_get_free_size(MALLOC_CAP_8BIT); }
@@ -354,6 +364,7 @@ void serveDemo() {
     // UART0 is also the console: keep logs from interleaving with replies.
     esp_log_level_set("*", ESP_LOG_WARN);
     printf("SERVING err=%d\n", int(err));
+    xTaskCreate(loggerTask, "probe_logger", 2048, nullptr, 4, nullptr);
 }
 
 }  // namespace
