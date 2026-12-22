@@ -96,6 +96,9 @@ public:
     // cannot be allocated -- the excess is dropped and counted by
     // droppedLogBytes(), never held without bound and never an abort.
     bool deferLog(const char* data, size_t len);
+    // Counts log bytes dropped before deferLog() could take them (the
+    // hook's format buffer could not be allocated).
+    void countDroppedLogBytes(size_t bytes) { droppedLogBytes_ += bytes; }
     size_t droppedLogBytes() const { return droppedLogBytes_; }
 
 private:

@@ -2,7 +2,53 @@
 
 #if defined(ESP_PLATFORM) && !defined(ARDUINO)
 
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+
 namespace tesser {
+
+UartTransport* UartTransport::logOwner_ = nullptr;
+vprintf_like_t UartTransport::previousLog_ = nullptr;
+
+int UartTransport::logHook(const char* fmt, va_list ap) {
+    if (!logOwner_) return vprintf(fmt, ap);
+    // Size the line, then format into a malloc'd buffer: no fixed buffer
+    // on every logging task's stack, and a failure drops the line
+    // (counted by LineTransport) instead of aborting.
+    va_list copy;
+    va_copy(copy, ap);
+    int needed = vsnprintf(nullptr, 0, fmt, copy);
+    va_end(copy);
+    if (needed < 0) return needed;
+    char* buf = static_cast<char*>(malloc(static_cast<size_t>(needed) + 1));
+    if (!buf) {
+        logOwner_->line_.countDroppedLogBytes(static_cast<size_t>(needed));
+        return needed;
+    }
+    vsnprintf(buf, static_cast<size_t>(needed) + 1, fmt, ap);
+    logOwner_->line_.deferLog(buf, static_cast<size_t>(needed));
+    free(buf);
+    return needed;
+}
+
+bool UartTransport::installLogHook() {
+    if (logOwner_ == this) return true;
+    if (logOwner_ != nullptr) return false;  // another transport holds it
+    vprintf_like_t previous = esp_log_set_vprintf(&UartTransport::logHook);
+    if (previous != nullptr && previous != reinterpret_cast<vprintf_like_t>(&vprintf)) {
+        // Someone else already hooked vprintf (TesserKIT's Log service
+        // after a late begin(), say): leave their hook alone; holdLogs()
+        // is the early call that makes them chain to this one instead.
+        esp_log_set_vprintf(previous);
+        return false;
+    }
+    previousLog_ = previous;
+    logOwner_ = this;
+    return true;
+}
+
+void UartTransport::holdLogs() { installLogHook(); }
 
 UartTransport::UartTransport(Api& api, uart_port_t port)
     : port_(port), line_(api, [port](const char* data, size_t len) { uart_write_bytes(port, data, len); }) {}
@@ -21,10 +67,18 @@ esp_err_t UartTransport::begin(uint32_t stackSize, UBaseType_t priority, int rxB
         task_ = nullptr;
         return ESP_ERR_NO_MEM;
     }
+    // Keep ESP_LOG out of a streaming reply (logHook), unless holdLogs()
+    // already installed it or another hook is there.
+    installLogHook();
     return ESP_OK;
 }
 
 void UartTransport::end() {
+    if (logOwner_ == this) {
+        esp_log_set_vprintf(previousLog_);
+        logOwner_ = nullptr;
+        previousLog_ = nullptr;
+    }
     if (!task_) return;
     running_ = false;
     // The task notices within one read timeout and deletes itself.
