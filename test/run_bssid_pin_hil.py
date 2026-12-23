@@ -180,6 +180,26 @@ def board_channel(run, name):
     return None
 
 
+def board_min_heap(run, name):
+    """/system/minHeap from the board's console (tk get --serial, as in
+    board_channel: the console is Admin, answers in seconds, no token,
+    nothing over Wi-Fi -- so a board whose HTTP is wedged, or whose Wi-Fi
+    dropped, still answers here unless it has rebooted or hung). The
+    test firmware mounts this under "system" (test/hardware/main/main.cpp:
+    179-181); the nightly firmware calls the same quantity
+    /sys/status/minHeap. None when it does not answer."""
+    _rc, out = run.run(['tk', 'get', name, '/system/minHeap', '--serial'], timeout=120)
+    try:
+        value = json.loads(out.strip())
+    except ValueError:
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, dict) and isinstance(value.get('value'), int):
+        return value['value']
+    return None
+
+
 def finish(run):
     passed = sum(run.results)
     run.note(f'RUN pass={passed} fail={len(run.results) - passed}; log {run.path}')
@@ -269,6 +289,17 @@ def main():
                   all(ips.values()), f'ips={ips}')
         if not all(run.results):
             return finish(run)
+        # Probe A before the first suite and after each one: the suites
+        # run back to back with no reset, so a board that wedges on a
+        # suite (hil-pin-run3.log: A stopped answering HTTP within
+        # seconds of e2e_udp's file upload) must show up as a minHeap
+        # probe at a known suite boundary, not only as the next suite's
+        # missing summary -- which a Wi-Fi drop would also produce. The
+        # serial probe still answers when HTTP does not, and a None
+        # there means a reboot or a hang, not a lost packet.
+        min_heap = board_min_heap(run, a_name)
+        run.check(f'{a_name}: minHeap before case 3 ({min_heap})', min_heap is not None,
+                  'no /system/minHeap answer before the suites')
         for script in SCRIPTS:
             if script.endswith('e2e_nowtp.py'):
                 args = [f'http://{ips[a_name]}/api', f'http://{ips[b_name]}/api']
@@ -279,6 +310,15 @@ def main():
             run.check(f'{os.path.basename(script)}: every check passed',
                       bool(m) and m.group(2) == '0',
                       m.group(0) if m else f'no E2E summary (exit {rc})')
+            heap = board_min_heap(run, a_name)
+            run.note(f'  {a_name}: minHeap after {os.path.basename(script)} = {heap} '
+                     f'(before case 3: {min_heap})')
+            run.check(f'{a_name}: still answers after {os.path.basename(script)} '
+                      f'(minHeap {heap})', heap is not None,
+                      f'no /system/minHeap answer after {os.path.basename(script)}: '
+                      f'A wedged or rebooted on this suite')
+            if heap is not None:
+                min_heap = heap
     finally:
         if touched:
             builds = nightly_builds()
