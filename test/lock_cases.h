@@ -259,6 +259,37 @@ TEST(uart_log_defer_bounds) {
     CHECK_EQ(streaming.droppedLogBytes(), size_t(3000 - 2048));
 }
 
+TEST(uart_log_cut_at_the_bound_ends_before_the_next_reply) {
+    // A log line cut at the 2 KB bound stops mid-line although the line
+    // logged ended with a newline: the next reply still starts on its own
+    // line. Log output goes to its own output when it has one.
+    Wide w;
+    std::string out;
+    size_t logged = 0;
+    bool once = true;
+    std::string big(3000, 'L');
+    big += '\n';
+    tesser::LineTransport line(w.api, [&](const char* d, size_t n) {
+        out.append(d, n);
+        if (once && out.size() > 2000) {
+            once = false;
+            line.deferLog(big.data(), big.size());
+        }
+    });
+    line.logOutput([&](const char* d, size_t n) {
+        logged += n;
+        out.append(d, n);
+    });
+    std::string req = "{\"id\":2,\"op\":\"get\",\"path\":\"/\",\"view\":\"schema\"}\n";
+    line.feed(req.data(), req.size());
+    CHECK_EQ(logged, size_t(2048));
+    std::string get = "{\"id\":3,\"op\":\"get\",\"path\":\"/x\"}\n";
+    line.feed(get.data(), get.size());
+    CHECK(out.find("L\n{\"id\":3,") != std::string::npos);
+    CHECK(!line.deferLog("I (2) idle\n", 11));
+    CHECK_EQ(logged, size_t(2048 + 11));
+}
+
 TEST(lock_events_of_two_apis) {
     // An event's first emit() finds its API without taking another's lock:
     // each thread holds its own API and emits its own event, at once.

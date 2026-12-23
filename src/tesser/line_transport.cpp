@@ -218,11 +218,20 @@ bool LineTransport::sendPiece(const char* data, size_t len, bool first, bool fin
         // Then log output held while the line streamed (deferLog()), still
         // under this lock, so no reply can start inside it.
         if (deferredLogLen_) {
-            if (output_) output_(deferredLog_, deferredLogLen_);
+            writeLogLocked(deferredLog_, deferredLogLen_);
             deferredLogLen_ = 0;
         }
     }
     return true;
+}
+
+void LineTransport::writeLogLocked(const char* data, size_t len) {
+    const Output& out = logOutput_ ? logOutput_ : output_;
+    if (!len || !out) return;
+    out(data, len);
+    // From what was written, not what was logged: held output cut at the
+    // bound stops mid-line whatever the log line ended with.
+    logMidLine_ = data[len - 1] != '\n';
 }
 
 void LineTransport::terminateLogLineLocked() {
@@ -236,9 +245,8 @@ void LineTransport::terminateLogLineLocked() {
 // of a log line; a reply's first piece takes it for the same reason.
 bool LineTransport::deferLog(const char* data, size_t len) {
     MutexGuard guard(outputMutex_);
-    if (len) logMidLine_ = data[len - 1] != '\n';
     if (!streaming_) {
-        if (output_) output_(data, len);
+        writeLogLocked(data, len);
         return false;
     }
     if (!len) return true;

@@ -46,8 +46,9 @@
 
 void startNetwork(tesser::Api& api);
 
-// Probe logger (board test for the UART log gate): one ESP_LOGW line
-// every 100 ms, on the console UART, while serial clients read.
+#ifdef PROBE_LOGGER
+// For test/probe_uart_log.py: one ESP_LOGW line every 100 ms, on the
+// console UART, while serial clients read.
 void loggerTask(void*) {
     uint32_t n = 0;
     while (true) {
@@ -55,6 +56,7 @@ void loggerTask(void*) {
         vTaskDelay(pdMS_TO_TICKS(100));
     }
 }
+#endif
 
 namespace {
 
@@ -364,7 +366,9 @@ void serveDemo() {
     // UART0 is also the console: keep logs from interleaving with replies.
     esp_log_level_set("*", ESP_LOG_WARN);
     printf("SERVING err=%d\n", int(err));
-    xTaskCreate(loggerTask, "probe_logger", 2048, nullptr, 4, nullptr);
+#ifdef PROBE_LOGGER
+    xTaskCreate(loggerTask, "probe_logger", 3072, nullptr, 4, nullptr);
+#endif
 }
 
 }  // namespace

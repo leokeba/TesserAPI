@@ -2,8 +2,8 @@
 """Board probe: 50 whole-tree serial reads while a task logs every 100 ms.
 
 Scenario (docs/DESIGN.md, "When the UART is also the console"): the
-test firmware's probe_logger task emits one ESP_LOGW line every 100 ms
-on the console UART while a serial client reads. Each request is
+test firmware's probe_logger task (built with -D PROBE_LOGGER=1) emits
+one ESP_LOGW line every 100 ms on the console UART while a serial client reads. Each request is
 {"id":N,"op":"get","path":"/","view":"schema"}; each reply must parse
 as one JSON line starting at the first '{'. Log lines on the console
 must never land inside a reply. Resets the board (RTS pulse), waits

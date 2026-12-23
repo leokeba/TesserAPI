@@ -42,8 +42,8 @@ public:
     esp_err_t begin(uint32_t stackSize = 6144, UBaseType_t priority = 5, int rxBuffer = 2048);
     void end();
 
-    // Installs the ESP_LOG hook that keeps log output out of a streaming
-    // reply (see logHook), before begin() -- and before anything else
+    // When this port is the console, installs the ESP_LOG hook that keeps
+    // log output out of a streaming reply (see logHook), before begin() -- and before anything else
     // installs its own hook, such as TesserKIT's Log service, whose hook
     // chains to this one. begin() installs the hook itself only when no
     // other hook is there; call holdLogs() early when another hook will
@@ -57,8 +57,8 @@ public:
 private:
     static void taskEntry(void* arg);
     void drain();
-    // Installs logHook as the esp_log vprintf hook, unless this transport
-    // already owns it or another hook is already installed (in which case
+    // Installs logHook as the esp_log vprintf hook, unless the port isn't
+    // the console, this transport already owns it or another hook is already installed (in which case
     // that hook is left alone). Returns whether this transport owns it.
     bool installLogHook();
     // ESP_LOG hook (esp_log_set_vprintf): formats a log line (malloc'd,

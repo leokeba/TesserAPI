@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "sdkconfig.h"
+
 namespace tesser {
 
 UartTransport* UartTransport::logOwner_ = nullptr;
@@ -35,6 +37,19 @@ int UartTransport::logHook(const char* fmt, va_list ap) {
 bool UartTransport::installLogHook() {
     if (logOwner_ == this) return true;
     if (logOwner_ != nullptr) return false;  // another transport holds it
+#ifdef CONFIG_ESP_CONSOLE_UART_NUM
+    if (static_cast<int>(port_) != CONFIG_ESP_CONSOLE_UART_NUM) return false;  // logs go elsewhere
+#else
+    return false;
+#endif
+    // Through the console, as without the hook: uart_write_bytes() fails
+    // before begin() has installed the driver, logging an error of its own
+    // (which would come back here), and a secondary USB console would lose
+    // its copy.
+    line_.logOutput([](const char* data, size_t len) {
+        fwrite(data, 1, len, stdout);
+        fflush(stdout);
+    });
     vprintf_like_t previous = esp_log_set_vprintf(&UartTransport::logHook);
     if (previous != nullptr && previous != reinterpret_cast<vprintf_like_t>(&vprintf)) {
         // Someone else already hooked vprintf (TesserKIT's Log service

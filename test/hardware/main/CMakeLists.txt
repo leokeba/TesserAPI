@@ -15,6 +15,12 @@ set(TEST_WIFI_BSSID "" CACHE STRING "Pin the joined access point by BSSID (aa:bb
 if(TEST_WIFI_BSSID)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE TEST_WIFI_BSSID="${TEST_WIFI_BSSID}")
 endif()
+# A task logging every 100 ms on the console UART, for test/probe_uart_log.py:
+#   tk build hardware --example test/hardware -D PROBE_LOGGER=1
+set(PROBE_LOGGER "" CACHE STRING "Log a line every 100 ms while serving")
+if(PROBE_LOGGER)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE PROBE_LOGGER)
+endif()
 # A test's frame on the main task's 16 KB: at most 7.8 KB in use (esp32, -Og),
 # so a test with its fixtures on the stack stops the build, not the board.
 # Fixtures add up: one to a test. Measured on esp32 only.

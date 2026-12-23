@@ -99,6 +99,10 @@ public:
     // Counts log bytes dropped before deferLog() could take them (the
     // hook's format buffer could not be allocated).
     void countDroppedLogBytes(size_t bytes) { droppedLogBytes_ += bytes; }
+    // Where deferLog() writes, when it isn't the line's own output: the
+    // console (UartTransport), which works before the UART's driver is
+    // installed and may have a second output (USB). Set before any log.
+    void logOutput(Output output) { logOutput_ = std::move(output); }
     size_t droppedLogBytes() const { return droppedLogBytes_; }
 
 private:
@@ -116,6 +120,9 @@ private:
     // checks, but the queued message is moved into pending_, not copied.
     bool send(std::string&& message, bool mayDrop);
     bool sendPiece(const char* data, size_t len, bool first, bool final);
+    // Under outputMutex_: writes log output, and notes whether it stopped
+    // mid-line.
+    void writeLogLocked(const char* data, size_t len);
     // Under outputMutex_: ends a log line stopped mid-line (logMidLine_)
     // with a newline, so a reply starting now is on its own line.
     void terminateLogLineLocked();
@@ -158,6 +165,7 @@ private:
     char* deferredLog_ = nullptr;
     size_t deferredLogLen_ = 0;
     size_t droppedLogBytes_ = 0;
+    Output logOutput_;  // empty: output_
     // Log output stopped mid-line (a fragment without a trailing '\n'):
     // the next reply begins with a newline, so it starts on its own line.
     bool logMidLine_ = false;
