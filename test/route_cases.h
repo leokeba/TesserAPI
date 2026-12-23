@@ -631,6 +631,37 @@ TEST(route_peer_lost_on_the_device) {
     CHECK_EQ(lost.size(), 1u);
 }
 
+TEST(route_node_survives_udp_restart) {
+    // The device's UDP transport goes off and back on, as B's does in
+    // test/e2e_routes.py (set /net/udp/enabled false, then true): the
+    // goodbye drops the UDP route on the master, but the node must stay
+    // mounted over NowTP, and the restart must bring the UDP route back,
+    // so /net/routes/state keeps naming the node instead of returning {}.
+    Defaults d;
+    Rig r;
+    CHECK_EQ(r.node().routes().size(), 2u);
+    CHECK(r.kind() == TransportKind::Udp);
+
+    r.devUdp.stop();
+    r.run();
+    // The UDP route goes offline and NowTP takes over; the route itself
+    // lingers until it is stale, as route_stale_only_route_is_kept pins.
+    CHECK_EQ(r.node().routes().size(), 2u);
+    CHECK(r.kind() == TransportKind::NowTP);
+
+    for (uint32_t nonce : {0x4321u, 0x4322u, 0x4323u}) {
+        r.devUdp.start(nonce);
+        r.run();
+        CHECK(RemoteNode::byDevice(r.peers, r.mac) != nullptr);
+        CHECK_EQ(r.node().routes().size(), 2u);
+        CHECK(r.kind() == TransportKind::Udp);
+        r.advance(6000);
+        r.devUdp.stop();
+        r.run();
+        CHECK(r.kind() == TransportKind::NowTP);
+    }
+}
+
 TEST(route_master_back_after_a_loss) {
     // A device that lost its master (silent over UDP, a failed delivery
     // over NowTP) counts it online again on its first message, not at its
