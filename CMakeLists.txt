@@ -162,6 +162,18 @@ if(TESSER_BUILD_TESTS)
     endif()
     add_test(NAME tesser_tests COMMAND tesser_tests)
 
+    # Python host tests (test/test_*_timeout.py and friends) return 0/1
+    # and import modules from test/, so they run as CTest cases from the
+    # source root: plain `ctest` -- hence `tk check --quick` and CI's
+    # host-tests job -- then exercises the guards, not just pyflakes.
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME python_e2e_timeout_check
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_python_e2e_timeout_check.py)
+        set_tests_properties(python_e2e_timeout_check
+            PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
+    endif()
+
     # Timing probe for Handler::hashHex (test/tools/hash_probe.cpp): a tool,
     # not a test -- timing is machine-dependent, so no ctest case. -O2 so the
     # numbers mean something; run it from a -DTESSER_SANITIZE=OFF build.
