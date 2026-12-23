@@ -57,6 +57,15 @@ def main():
             check(f'setup: {name}', False, repr(e))
             return None
 
+    def raw(method, path, query=None, body=ABSENT, headers=None):
+        # As in e2e_http.py: a dead board must fail this check, not abort
+        # the run. The sentinel (got=None) short-circuits every
+        # `got == ... and json.loads(data)` guard; data carries the error.
+        try:
+            return a.raw(method, path, query, body, headers)
+        except (OSError, urllib.error.URLError) as e:
+            return None, repr(e).encode(), {}, 0.0
+
     mac_b = setup('B /net/mac', lambda: b.call('get', '/net/mac', {}, ABSENT)[1])
     if mac_b is None:
         summary()
@@ -89,9 +98,9 @@ def main():
     conformance.run(Prefixed(a, '/peer'), 'gateway', check)
 
     # Error paths come back under the gateway's path.
-    code, data, _, _ = a.raw('GET', '/peer/nope/x')
+    code, data, _, _ = raw('GET', '/peer/nope/x')
     check('remote 404 mapped', code == 404 and json.loads(data)['path'] == '/peer/nope', (code, data))
-    code, data, _, _ = a.raw('PUT', '/peer/lamp/brightness', None, 999)
+    code, data, _, _ = raw('PUT', '/peer/lamp/brightness', None, 999)
     check('remote 422 mapped', code == 422 and json.loads(data)['path'] == '/peer/lamp/brightness', (code, data))
 
     # Writes through the gateway land on B.
@@ -186,27 +195,27 @@ def main():
     token = {'Authorization': 'Bearer test-token'}
     blob = os.urandom(30000)
     t0 = time.time()
-    code, data, _, _ = a.raw('PUT', base + '/files/blob', None, blob, token)
+    code, data, _, _ = raw('PUT', base + '/files/blob', None, blob, token)
     up = len(blob) / 1024 / (time.time() - t0)
     check(f'relayed HTTP upload ({up:.1f} KB/s)', code == 200 and json.loads(data) == {'bytes': len(blob)},
           (code, data[:200]))
     t0 = time.time()
-    code, data, headers, _ = a.raw('GET', base + '/files/blob', None, ABSENT, token)
+    code, data, headers, _ = raw('GET', base + '/files/blob', None, ABSENT, token)
     down = len(blob) / 1024 / (time.time() - t0)
     check(f'relayed HTTP download ({down:.1f} KB/s)', code == 200 and data == blob and
           headers.get('Content-Length') == str(len(blob)), (code, len(data), headers))
-    code, data, _, _ = a.raw('GET', base + '/files/file', {'filename': 'cal.json'}, ABSENT, token)
+    code, data, _, _ = raw('GET', base + '/files/file', {'filename': 'cal.json'}, ABSENT, token)
     check('relayed HTTP download with ?filename=', code == 200 and data == b'{"k":1}', (code, data))
-    code, data, _, _ = a.raw('PUT', base + '/files/blob', None, os.urandom(40000), token)
+    code, data, _, _ = raw('PUT', base + '/files/blob', None, os.urandom(40000), token)
     check('relayed refusal mapped', code == 413 and json.loads(data)['path'] == base + '/files/blob', (code, data))
-    code, data, _, _ = a.raw('PUT', base + '/lamp/label', None, 'relay')
+    code, data, _, _ = raw('PUT', base + '/lamp/label', None, 'relay')
     check('not a file: forwarded as a set', code == 200 and b.call('get', '/lamp/label', {}, ABSENT) == ('ok', 'relay'),
           (code, data))
     # One transfer per remote node: B keeps one per client, and A is one.
     r = ws.request('upload', base + '/files/blob', size=4, timeout=15)
     check('relay holds B', r.get('status') == 'ok' and r['body'].get('received') == 0, r)
-    code, data, _, _ = a.raw('GET', '/peer/files/blob', None, ABSENT, token)
-    check('another transfer to B is busy', json.loads(data).get('message') ==
+    code, data, _, _ = raw('GET', '/peer/files/blob', None, ABSENT, token)
+    check('another transfer to B is busy', code == 200 and json.loads(data).get('message') ==
           'another transfer to this node is in progress', (code, data))
     check('reads of B go on', a.call('get', base + '/lamp/label', {}, ABSENT) == ('ok', 'relay'))
     r = ws.request('upload', base + '/files/blob', offset=0, data=base64.b64encode(b'abcd').decode(), timeout=15)
@@ -215,10 +224,14 @@ def main():
     b.call('set', '/lamp/label', {}, 'desk')
 
     # Forwarded GET latency, end to end over HTTP + ESP-NOW.
-    times = [a.raw('GET', '/peer/lamp')[3] for _ in range(10)]
-    print(f'     GET /peer/lamp via gateway: median {statistics.median(times):.0f} ms (B asked first if it is a file)')
-    times = [a.raw('GET', '/peer/lamp', {'view': 'schema'})[3] for _ in range(10)]
-    print(f'     GET /peer/lamp?view=schema via gateway: median {statistics.median(times):.0f} ms (one round trip)')
+    times = [raw('GET', '/peer/lamp')[3] for _ in range(10)]
+    check('gateway GET latency probe', all(times), times)
+    if all(times):
+        print(f'     GET /peer/lamp via gateway: median {statistics.median(times):.0f} ms (B asked first if it is a file)')
+    times = [raw('GET', '/peer/lamp', {'view': 'schema'})[3] for _ in range(10)]
+    check('gateway schema latency probe', all(times), times)
+    if all(times):
+        print(f'     GET /peer/lamp?view=schema via gateway: median {statistics.median(times):.0f} ms (one round trip)')
 
     summary()
 
