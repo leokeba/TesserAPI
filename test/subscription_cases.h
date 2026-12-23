@@ -430,6 +430,49 @@ TEST(sub_events_at_cap_notifies_evicted) {
     CHECK(admitted.body.size() > 1 && admitted.body.front() == '{');  // the snapshot reply
 }
 
+// A loopback subscription served through a peer (DESIGN.md section 14.1)
+// is stored under its local path but carries the client-facing wire path
+// (Request::clientPath, stored as Subscription::wirePath). Same cap shape
+// as sub_events_at_cap_notifies_evicted: four changes-only aux subs fill
+// the cap, with the most recent victim created through the wire path, and
+// an events-only sub admitted at the cap evicts it. The evicted frame
+// should name the wire path the client subscribed through, not the local
+// path.
+TEST(sub_evicted_frame_names_wire_path) {
+    cases::Device d;
+    FakeSubscriber s;
+    Query aux;
+    aux.events = false;
+    CHECK_EQ(subscribe(d.api, &s, "/lamp", aux).status, Status::Ok);
+    CHECK_EQ(subscribe(d.api, &s, "/sensors", aux).status, Status::Ok);
+    CHECK_EQ(subscribe(d.api, &s, "/config", aux).status, Status::Ok);
+    // The victim, as a loopback sub served through a peer: stored under
+    // its local path, but the client subscribed through the wire path, so
+    // the sub carries wirePath != path.
+    tesser::Request victimReq;
+    victimReq.op = Op::Subscribe;
+    victimReq.path = "/config/numbers";
+    victimReq.query = aux;
+    victimReq.subscriber = &s;
+    victimReq.clientPath = "/peers/peerx/peers/gw/config/numbers";
+    victimReq.client.access = tesser::Access::Admin;
+    victimReq.client.authenticated = true;
+    tesser::StringReply victimReply;
+    d.api.handle(victimReq, victimReply);
+    CHECK_EQ(victimReply.status, Status::Ok);
+    CHECK_EQ(d.api.subscriptionCount(), 4u);
+    Query events;
+    events.changes = false;
+    events.snapshot = false;
+    s.messages.clear();
+    CHECK_EQ(subscribe(d.api, &s, "/", events).status, Status::Ok);
+    CHECK_EQ(d.api.subscriptionCount(), 4u);
+    CHECK_EQ(s.messages.size(), 1u);
+    if (s.messages.size() == 1)
+        CHECK_EQ(s.messages[0],
+                 "{\"op\":\"evicted\",\"path\":\"/peers/peerx/peers/gw/config/numbers\"}");
+}
+
 // TODO(evicted-sub-signal): a victim made at a ceiling ("sub@user") should
 // carry that ceiling in its evicted frame, as its change notifications do,
 // so a gateway can tell which of its subscriptions it was. Same cap shape
