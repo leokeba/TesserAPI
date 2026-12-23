@@ -60,7 +60,16 @@ void HttpServer::dropWsClient(int fd) {
 // so an interrupted update leaves the device no longer Updating, and the
 // path is free for the next upload (docs/DESIGN.md section 4.6).
 void HttpServer::wsIdlePump() {
-    const uint32_t idleMs = api_.config().transferIdleMs;
+    // Snapshot under the API lock, as in datagram_server.cpp: a caller
+    // changing Config::transferIdleMs takes that lock (Api::Lock), so this
+    // read must too, or it races the write from another task. Taken before
+    // wsMutex_ and released before it is taken: the two locks are never
+    // held together, as on the other paths through wsMutex_.
+    uint32_t idleMs = 0;
+    {
+        MutexGuard guard(api_.mutex());
+        idleMs = api_.config().transferIdleMs;
+    }
     if (!idleMs) return;  // 0: never
     uint32_t now = millis32();
     MutexGuard guard(wsMutex_);
