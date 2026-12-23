@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "background_cases.h"
 #include "file_cases.h"
 #include "relay_cases.h"
 
@@ -525,19 +526,6 @@ TEST(upload_on_the_background_task) {
     relay_cases::Rig& r = *t.rig;
     std::atomic<int> calls{0};
     std::atomic<int> status{-1};
-    // Drain the background task: post a sentinel behind every job queued
-    // so far and wait for it. The background queue is FIFO, so waiting
-    // for the sentinel gives a happens-before edge from all those jobs,
-    // and later tests reusing this case's stack or heap slots do not race
-    // the still-running background thread in TSan. A full queue refuses
-    // the post (and would run the sentinel here instead), so retry until
-    // it is actually queued.
-    auto drainBackground = [&] {
-        std::atomic<bool> drained{false};
-        while (!tesser::background([&] { drained.store(true); })) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        for (int i = 0; i < 10000 && !drained.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        CHECK(drained.load());
-    };
     {
         Upload up(r.gateway);
         tesser::UploadOptions options;
@@ -558,10 +546,10 @@ TEST(upload_on_the_background_task) {
         // step posts, so one sentinel after done() alone is not enough.
         for (int i = 0; i < 10000 && up.active(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         CHECK(!up.active());
-        drainBackground();
+        background_cases::drainBackground();
     }
     // The destructor above posted its stop() step; drain again, behind it.
-    drainBackground();
+    background_cases::drainBackground();
     {
         std::lock_guard<std::recursive_mutex> lock(t.mutex);
         CHECK_EQ(r.got, r.big);

@@ -9,6 +9,7 @@
 #include <thread>
 #include <vector>
 
+#include "background_cases.h"
 #include "core_cases.h"
 #include "subscription_cases.h"
 
@@ -376,19 +377,6 @@ TEST(lock_events_of_two_apis) {
     b.dropSubscriber(&sb);
 }
 
-// Wait until every background job posted so far has finished: a sentinel
-// behind them in the FIFO queue, waited for. Waiting for a reply's
-// delivery is not enough -- Pending::finish() calls pendingDone() after
-// releasing the reply, so the job can still be running when the test
-// returns and its Api is destroyed. A full queue refuses the post, so
-// retry until the sentinel is actually queued.
-inline void drainBackground() {
-    std::atomic<bool> drained{false};
-    while (!tesser::background([&] { drained.store(true); })) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    for (int i = 0; i < 10000 && !drained.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    CHECK(drained.load());
-}
-
 TEST(lock_background_work) {
     // A slow action defers, and its work runs on the background task without
     // the API lock: requests go on meanwhile.
@@ -419,7 +407,7 @@ TEST(lock_background_work) {
     CHECK_EQ(got, "ok42");
     CHECK(lockFree.load());
     CHECK(!tesser::background(nullptr));
-    drainBackground();
+    background_cases::drainBackground();
 }
 
 TEST(lock_background_concurrent) {
@@ -471,7 +459,7 @@ TEST(lock_background_concurrent) {
     CHECK_EQ(bad.load(), 0);
     CHECK(lockFree.load());
     CHECK(!tesser::background(nullptr));
-    drainBackground();
+    background_cases::drainBackground();
 }
 
 TEST(lock_queued_replies_from_several_threads) {
@@ -539,7 +527,7 @@ TEST(lock_queued_replies_from_several_threads) {
     CHECK_EQ(api.queuedRequests(), 0u);
     CHECK_EQ(x, 2);
     CHECK(!tesser::background(nullptr));
-    drainBackground();
+    background_cases::drainBackground();
 }
 
 TEST(lock_remote_node_destroyed_during_its_tick) {
