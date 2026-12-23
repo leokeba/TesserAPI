@@ -47,7 +47,9 @@ def main():
         # unpack it; callers must not index the body unchecked.
         try:
             return transport.call(op, path, query, body)
-        except (OSError, json.JSONDecodeError):
+        except (OSError, json.JSONDecodeError, RuntimeError):
+            # RuntimeError is NowtpRelay's non-ok relay status; a dead board
+            # or a failed relay fails this check, not the whole run.
             return 'error', None
 
     mac_a = setup('A /net/mac', lambda: a.call('get', '/net/mac', {}, conformance.ABSENT)[1])
