@@ -14,7 +14,6 @@ back, and B must never apply an older value after a newer one. Prints
 import json
 import sys
 import time
-import urllib.error
 
 from conformance import ABSENT, Http
 
@@ -39,14 +38,36 @@ def main():
         # URLError is an OSError, as are socket.timeout/TimeoutError.
         try:
             return fn()
-        except (OSError, urllib.error.URLError) as e:
+        except (OSError, json.JSONDecodeError) as e:
             check(f'setup: {name}', False, repr(e))
             return None
 
-    get = lambda board, path: board.call('get', path, {}, ABSENT)[1]  # noqa: E731
+    def call(board, op, path, query, body):
+        # As in e2e_http.py: a dead board must fail this check, not abort
+        # the run. The ('error', None) sentinel fails the checks that
+        # unpack it; callers must not index the body unchecked.
+        try:
+            return board.call(op, path, query, body)
+        except (OSError, json.JSONDecodeError):
+            return 'error', None
+
+    def raw(board, method, path, query=None, body=ABSENT, headers=None):
+        # As in e2e_http.py: the got=None sentinel short-circuits
+        # `got == ... and json.loads(data)` guards.
+        try:
+            return board.raw(method, path, query, body, headers)
+        except (OSError, json.JSONDecodeError) as e:
+            return None, repr(e).encode(), {}, 0.0
+
+    def get(board, path):
+        try:
+            return board.call('get', path, {}, ABSENT)[1]
+        except (OSError, json.JSONDecodeError):
+            return None
 
     def state(board, node):
-        return json.loads(get(board, '/net/routes/state')).get(node, {})
+        body = get(board, '/net/routes/state')
+        return body.get(node, {}) if isinstance(body, dict) else {}
 
     def wait(cond, seconds):
         deadline = time.time() + seconds
@@ -79,9 +100,10 @@ def main():
     check('A uses UDP to B', wait(lambda: state(a, name_b).get('route') == 'udp', 6), state(a, name_b))
 
     # ---- a stream over UDP -----------------------------------------------
-    _, r = a.call('set', '/net/routes/stream', {}, {'count': 200, 'node': name_b})
-    check('stream accepted', r.get('refused') == 0, r)
-    check('stream lands over UDP', wait(lambda: get(b, '/demo/seq') == r['last'], 3), (get(b, '/demo/seq'), r))
+    _, r = call(a, 'set', '/net/routes/stream', {}, {'count': 200, 'node': name_b})
+    check('stream accepted', r is not None and r.get('refused') == 0, r)
+    check('stream lands over UDP', wait(lambda: r is not None and get(b, '/demo/seq') == r.get('last'), 3),
+          (get(b, '/demo/seq'), r))
     # Counted from here: a board A that restarted counts from 1 again.
     backwards0 = get(b, '/demo/seqBackwards')
     st = state(a, name_b)
@@ -93,21 +115,22 @@ def main():
     t0 = time.time()
     for i in range(120):
         if i == 30:
-            b.call('set', '/net/udp/enabled', {}, False)  # a goodbye: failover at once
+            call(b, 'set', '/net/udp/enabled', {}, False)  # a goodbye: failover at once
         if i == 80:
-            b.call('set', '/net/udp/enabled', {}, True)  # a query and an advertisement: back
-        _, r = a.call('set', '/net/routes/stream', {}, {'count': 3, 'node': name_b})
-        last = r['last']
-        if r.get('refused'):
+            call(b, 'set', '/net/udp/enabled', {}, True)  # a query and an advertisement: back
+        _, r = call(a, 'set', '/net/routes/stream', {}, {'count': 3, 'node': name_b})
+        if r:
+            last = r.get('last', last)
+        if r and r.get('refused'):
             print(f'     refused at {i}: {r}')
         route = state(a, name_b).get('route')
         if 32 <= i < 80:
             while_off.add(route)
         if not routes_seen or routes_seen[-1] != route:
             routes_seen.append(route)
-            udp = get(a, '/net/udp/stats')
-            print(f'     {time.time() - t0:5.1f} s (step {i}): {route}; A udp sent {udp["sent"]} '
-                  f'failed {udp["failed"]} retransmits {udp["retransmits"]}', flush=True)
+            udp = get(a, '/net/udp/stats') or {}
+            print(f'     {time.time() - t0:5.1f} s (step {i}): {route}; A udp sent {udp.get("sent")} '
+                  f'failed {udp.get("failed")} retransmits {udp.get("retransmits")}', flush=True)
         time.sleep(0.03)
     elapsed = time.time() - t0
     check('stream lands across both switches', wait(lambda: get(b, '/demo/seq') == last, 5),
@@ -126,7 +149,7 @@ def main():
     # ---- forwarded requests follow the route too ---------------------------
     setup('teardown: B /net/udp/enabled off', lambda: b.call('set', '/net/udp/enabled', {}, False))
     wait(lambda: state(a, name_b).get('route') == 'nowtp', 3)
-    code, data, _, _ = a.raw('GET', f'/both/{name_b}/demo/seq')
+    code, data, _, _ = raw(a, 'GET', f'/both/{name_b}/demo/seq')
     check('a forwarded get over NowTP', code == 200 and json.loads(data) == last, (code, data))
     setup('teardown: B /net/udp/enabled on', lambda: b.call('set', '/net/udp/enabled', {}, True))
     check('back to UDP', wait(lambda: state(a, name_b).get('route') == 'udp', 8), state(a, name_b))
