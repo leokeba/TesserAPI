@@ -172,6 +172,10 @@ if(TESSER_BUILD_TESTS)
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_python_e2e_timeout_check.py)
         set_tests_properties(python_e2e_timeout_check
             PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
+        add_test(NAME python_timeout_e2e_ws
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_python_timeout_e2e_ws.py)
+        set_tests_properties(python_timeout_e2e_ws
+            PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
     endif()
 
     # Timing probe for Handler::hashHex (test/tools/hash_probe.cpp): a tool,
