@@ -41,6 +41,15 @@ def main():
             check(f'setup: {name}', False, repr(e))
             return None
 
+    def call(transport, op, path, query, body):
+        # As in e2e_http.py: a dead board must fail this check, not abort
+        # the run. The ('error', None) sentinel fails the checks that
+        # unpack it; callers must not index the body unchecked.
+        try:
+            return transport.call(op, path, query, body)
+        except (OSError, json.JSONDecodeError):
+            return 'error', None
+
     mac_a = setup('A /net/mac', lambda: a.call('get', '/net/mac', {}, conformance.ABSENT)[1])
     mac_b = setup('B /net/mac', lambda: b.call('get', '/net/mac', {}, conformance.ABSENT)[1])
     if mac_a is None or mac_b is None:
@@ -78,36 +87,38 @@ def main():
     conformance.run_files(a_to_b.envelope, 'nowtp A->B files', check)
 
     # Effects are real: a write over ESP-NOW shows up in B's own HTTP API.
-    a_to_b.call('set', '/lamp/label', {}, 'radio')
-    check('write visible on B', b.call('get', '/lamp/label', {}, conformance.ABSENT) == ('ok', 'radio'))
-    a_to_b.call('set', '/lamp/label', {}, 'desk')
+    call(a_to_b, 'set', '/lamp/label', {}, 'radio')
+    check('write visible on B', call(b, 'get', '/lamp/label', {}, conformance.ABSENT) == ('ok', 'radio'))
+    call(a_to_b, 'set', '/lamp/label', {}, 'desk')
 
     # A response spanning many ESP-NOW frames.
-    status, schema = a_to_b.call('get', '/', {'view': 'schema'}, conformance.ABSENT)
-    size = len(json.dumps(schema, separators=(',', ':')))
+    status, schema = call(a_to_b, 'get', '/', {'view': 'schema'}, conformance.ABSENT)
+    size = len(json.dumps(schema, separators=(',', ':'))) if isinstance(schema, dict) else 0
     check(f'fragmented response ({size} bytes)', status == 'ok' and size > 1000 and
           schema['children']['net']['children']['remote']['type'] == 'action', (status, size))
 
     # Unknown peer: the call fails as soon as NowTP reports the delivery
     # failed (reason send_failed, DESIGN.md §10.3), else when it times out.
-    _, reply = a.call('set', '/net/remote', {}, {'mac': '02:00:00:00:00:01', 'op': 'get', 'path': '/',
+    _, reply = call(a, 'set', '/net/remote', {}, {'mac': '02:00:00:00:00:01', 'op': 'get', 'path': '/',
                                                  'timeoutMs': 600})
-    early = (reply.get('body') or {}).get('reason') == 'send_failed'
-    check('unknown peer fails', reply['status'] == 'timeout' and (early or 550 <= reply['ms']) and reply['ms'] <= 900,
+    early = ((reply or {}).get('body') or {}).get('reason') == 'send_failed'
+    check('unknown peer fails', bool(reply) and reply.get('status') == 'timeout' and
+          (early or 550 <= reply.get('ms', 0)) and reply.get('ms', 0) <= 900,
           reply)
 
     # Latency as measured on board A (request out, response in).
     times = []
     for _ in range(20):
-        _, reply = a.call('set', '/net/remote', {}, {'mac': mac_b, 'op': 'get', 'path': '/lamp'})
-        times.append(reply['ms'])
-    check('20 round trips ok', len(times) == 20)
-    print(f'     NowTP round trip A->B->A: median {statistics.median(times)} ms, max {max(times)} ms')
+        _, reply = call(a, 'set', '/net/remote', {}, {'mac': mac_b, 'op': 'get', 'path': '/lamp'})
+        times.append((reply or {}).get('ms', 0))
+    check('20 round trips ok', len(times) == 20 and all(times))
+    if all(times):
+        print(f'     NowTP round trip A->B->A: median {statistics.median(times)} ms, max {max(times)} ms')
 
     # Subscriptions over NowTP: A subscribes to B; writes on B (over HTTP)
     # reach A as change notifications, events too.
     def notifications():
-        return a.call('get', '/net/notifications', {}, conformance.ABSENT)[1]
+        return call(a, 'get', '/net/notifications', {}, conformance.ABSENT)[1] or {'count': 0}
 
     def wait_count(n, timeout=3):
         end = time.time() + timeout
@@ -118,41 +129,41 @@ def main():
             time.sleep(0.05)
         return notifications()
 
-    subs_b = b.call('get', '/system/subscriptions', {}, conformance.ABSENT)[1]
+    subs_b = call(b, 'get', '/system/subscriptions', {}, conformance.ABSENT)[1] or 0
     start = notifications()['count']
-    status, snap = a_to_b.call('sub', '/lamp', {'keys': 'brightness'}, conformance.ABSENT)
+    status, snap = call(a_to_b, 'sub', '/lamp', {'keys': 'brightness'}, conformance.ABSENT)
     check('sub over NowTP', status == 'ok' and snap == {'brightness': 128}, (status, snap))
     check('B holds the subscription',
-          b.call('get', '/system/subscriptions', {}, conformance.ABSENT)[1] == subs_b + 1)
+          call(b, 'get', '/system/subscriptions', {}, conformance.ABSENT)[1] == subs_b + 1)
     t0 = time.time()
-    b.call('set', '/lamp/brightness', {}, 66)
+    call(b, 'set', '/lamp/brightness', {}, 66)
     got = wait_count(start + 1)
     latency = (time.time() - t0) * 1000
-    check('change reaches A', got['last'] == {'op': 'change', 'path': '/lamp', 'body': {'brightness': 66}}, got)
+    check('change reaches A', (got or {}).get('last') == {'op': 'change', 'path': '/lamp', 'body': {'brightness': 66}}, got)
     print(f'     B write (HTTP) -> notification on A: {latency:.0f} ms, including both HTTP calls')
-    b.call('set', '/lamp/brightness', {}, 128)
+    call(b, 'set', '/lamp/brightness', {}, 128)
     wait_count(start + 2)
-    status, removed = a_to_b.call('unsub', '/lamp', {}, conformance.ABSENT)
+    status, removed = call(a_to_b, 'unsub', '/lamp', {}, conformance.ABSENT)
     check('unsub over NowTP', status == 'ok' and removed == 1, (status, removed))
 
-    a_to_b.call('sub', '/demo', {'keys': 'fired'}, conformance.ABSENT)
+    call(a_to_b, 'sub', '/demo', {'keys': 'fired'}, conformance.ABSENT)
     before = notifications()['count']
-    b.call('set', '/demo/fire', {}, 'hello')
+    call(b, 'set', '/demo/fire', {}, 'hello')
     got = wait_count(before + 1)
-    check('event reaches A', got['last'] == {'op': 'event', 'path': '/demo/fired', 'body': 'hello'}, got)
-    a_to_b.call('unsub', '/demo', {}, conformance.ABSENT)
+    check('event reaches A', (got or {}).get('last') == {'op': 'event', 'path': '/demo/fired', 'body': 'hello'}, got)
+    call(a_to_b, 'unsub', '/demo', {}, conformance.ABSENT)
     check('B back to its subscriptions',
-          b.call('get', '/system/subscriptions', {}, conformance.ABSENT)[1] == subs_b)
+          call(b, 'get', '/system/subscriptions', {}, conformance.ABSENT)[1] == subs_b)
 
     # B trusts no NowTP peer: writes to /secure are refused, reads are fine.
-    status, body = a_to_b.call('set', '/secure/secret', {}, 9)
+    status, body = call(a_to_b, 'set', '/secure/secret', {}, 9)
     check('untrusted peer -> unauthorized', status == 'unauthorized', (status, body))
-    status, body = a_to_b.call('get', '/secure/secret', {}, conformance.ABSENT)
+    status, body = call(a_to_b, 'get', '/secure/secret', {}, conformance.ABSENT)
     check('untrusted peer can read', status == 'ok', (status, body))
 
-    stats = b.call('get', '/net/endpoint', {}, conformance.ABSENT)[1]
+    stats = call(b, 'get', '/net/endpoint', {}, conformance.ABSENT)[1] or {}
     print(f'     B endpoint: {stats}')
-    check('B dropped nothing', stats['dropped'] == 0, stats)
+    check('B dropped nothing', stats.get('dropped') == 0, stats)
 
     summary()
 
