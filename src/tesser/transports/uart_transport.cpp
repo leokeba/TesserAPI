@@ -4,65 +4,32 @@
 
 #if defined(ESP_PLATFORM) && !defined(ARDUINO)
 
-#include <stdarg.h>
 #include <stdio.h>
-#include <stdlib.h>
 
 #include "sdkconfig.h"
+#include "tesser/transports/console_log.h"
 
 namespace tesser {
 
-UartTransport* UartTransport::logOwner_ = nullptr;
-vprintf_like_t UartTransport::previousLog_ = nullptr;
-
-int UartTransport::logHook(const char* fmt, va_list ap) {
-    if (!logOwner_) return vprintf(fmt, ap);
-    // Size the line, then format into a malloc'd buffer: no fixed buffer
-    // on every logging task's stack, and a failure drops the line
-    // (counted by LineTransport) instead of aborting.
-    va_list copy;
-    va_copy(copy, ap);
-    int needed = vsnprintf(nullptr, 0, fmt, copy);
-    va_end(copy);
-    if (needed < 0) return needed;
-    char* buf = static_cast<char*>(malloc(static_cast<size_t>(needed) + 1));
-    if (!buf) {
-        logOwner_->line_.countDroppedLogBytes(static_cast<size_t>(needed));
-        return needed;
-    }
-    vsnprintf(buf, static_cast<size_t>(needed) + 1, fmt, ap);
-    logOwner_->line_.deferLog(buf, static_cast<size_t>(needed));
-    free(buf);
-    return needed;
-}
-
 bool UartTransport::installLogHook() {
-    if (logOwner_ == this) return true;
-    if (logOwner_ != nullptr) return false;  // another transport holds it
+    if (logJoined_) return true;
 #ifdef CONFIG_ESP_CONSOLE_UART_NUM
     if (static_cast<int>(port_) != CONFIG_ESP_CONSOLE_UART_NUM) return false;  // logs go elsewhere
 #else
     return false;
 #endif
-    // Through the console, as without the hook: uart_write_bytes() fails
-    // before begin() has installed the driver, logging an error of its own
-    // (which would come back here), and a secondary USB console would lose
-    // its copy.
-    line_.logOutput([](const char* data, size_t len) {
-        fwrite(data, 1, len, stdout);
-        fflush(stdout);
+    uart_port_t port = port_;
+    logJoined_ = consoleLogJoin(line_, [port](const char* data, size_t len) {
+        if (uart_is_driver_installed(port)) {
+            uart_write_bytes(port, data, len);
+        } else {
+            // Before begin(): uart_write_bytes() fails until the driver
+            // is installed; through the console, as without the hook.
+            fwrite(data, 1, len, stdout);
+            fflush(stdout);
+        }
     });
-    vprintf_like_t previous = esp_log_set_vprintf(&UartTransport::logHook);
-    if (previous != nullptr && previous != reinterpret_cast<vprintf_like_t>(&vprintf)) {
-        // Someone else already hooked vprintf (TesserKIT's Log service
-        // after a late begin(), say): leave their hook alone; holdLogs()
-        // is the early call that makes them chain to this one instead.
-        esp_log_set_vprintf(previous);
-        return false;
-    }
-    previousLog_ = previous;
-    logOwner_ = this;
-    return true;
+    return logJoined_;
 }
 
 void UartTransport::holdLogs() { installLogHook(); }
@@ -84,17 +51,16 @@ esp_err_t UartTransport::begin(uint32_t stackSize, UBaseType_t priority, int rxB
         task_ = nullptr;
         return ESP_ERR_NO_MEM;
     }
-    // Keep ESP_LOG out of a streaming reply (logHook), unless holdLogs()
+    // Keep ESP_LOG out of a streaming reply (console_log.h), unless holdLogs()
     // already installed it or another hook is there.
     installLogHook();
     return ESP_OK;
 }
 
 void UartTransport::end() {
-    if (logOwner_ == this) {
-        esp_log_set_vprintf(previousLog_);
-        logOwner_ = nullptr;
-        previousLog_ = nullptr;
+    if (logJoined_) {
+        consoleLogLeave(line_);
+        logJoined_ = false;
     }
     if (!task_) return;
     running_ = false;

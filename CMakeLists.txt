@@ -44,8 +44,18 @@ if(ESP_PLATFORM)
     else()
         set(TESSER_UART_REQ driver)
     endif()
+    # The USB-Serial-JTAG driver component appeared in ESP-IDF 5.1
+    # (before that it was part of "driver"); the transport itself
+    # compiles to nothing on chips without the port.
+    if(IDF_VERSION_MAJOR GREATER 5 OR (IDF_VERSION_MAJOR EQUAL 5 AND IDF_VERSION_MINOR GREATER_EQUAL 1))
+        set(TESSER_USJ_REQ esp_driver_usb_serial_jtag)
+    else()
+        set(TESSER_USJ_REQ "")
+    endif()
     set(TESSER_SRCS ${TESSER_CORE_SRCS}
+        src/tesser/transports/console_log.cpp
         src/tesser/transports/uart_transport.cpp
+        src/tesser/transports/usb_serial_jtag_transport.cpp
         src/tesser/transports/http_server.cpp
         src/tesser/transports/http_request.cpp
         src/tesser/transports/http_websocket.cpp
@@ -54,7 +64,7 @@ if(ESP_PLATFORM)
         src/tesser/transports/http_files.cpp
         src/tesser/transports/http_mdns.cpp
         src/tesser/transports/udp_transport.cpp)
-    set(TESSER_REQS ${TESSER_UART_REQ} esp_http_server)
+    set(TESSER_REQS ${TESSER_UART_REQ} ${TESSER_USJ_REQ} esp_http_server)
     # The NowTP transport is built when a NowTP component is part of the build.
     idf_build_get_property(TESSER_BUILD_COMPONENTS BUILD_COMPONENTS)
     set(TESSER_NOWTP "")

@@ -19,4 +19,5 @@
 #include "tesser/transports/nowtp_transport.h"
 #include "tesser/transports/stream_transport.h"
 #include "tesser/transports/uart_transport.h"
+#include "tesser/transports/usb_serial_jtag_transport.h"
 #include "tesser/transports/udp_transport.h"

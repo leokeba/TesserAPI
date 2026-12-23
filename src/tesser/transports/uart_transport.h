@@ -8,8 +8,6 @@
 // Safe.
 #if defined(ESP_PLATFORM) && !defined(ARDUINO)
 
-#include <stdarg.h>
-
 #include "driver/uart.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -42,12 +40,14 @@ public:
     esp_err_t begin(uint32_t stackSize = 6144, UBaseType_t priority = 5, int rxBuffer = 2048);
     void end();
 
-    // When this port is the console, installs the ESP_LOG hook that keeps
-    // log output out of a streaming reply (see logHook), before begin() -- and before anything else
-    // installs its own hook, such as TesserKIT's Log service, whose hook
-    // chains to this one. begin() installs the hook itself only when no
-    // other hook is there; call holdLogs() early when another hook will
-    // be installed after it. Idempotent; end() restores the previous hook.
+    // When this port is the console, installs the shared ESP_LOG hook
+    // (console_log.h) that keeps log output out of a streaming reply,
+    // before begin() -- and before anything else installs its own hook,
+    // such as TesserKIT's Log service, whose hook chains to this one.
+    // begin() installs the hook itself only when no other hook is there;
+    // call holdLogs() early when another hook will be installed after
+    // it. Idempotent; end() restores the previous hook. A second console
+    // port (USB-Serial-JTAG) joins the same hook and fan-out.
     void holdLogs();
 
     LineTransport& lines() { return line_; }
@@ -57,19 +57,11 @@ public:
 private:
     static void taskEntry(void* arg);
     void drain();
-    // Installs logHook as the esp_log vprintf hook, unless the port isn't
-    // the console, this transport already owns it or another hook is already installed (in which case
-    // that hook is left alone). Returns whether this transport owns it.
+    // Joins the shared ESP_LOG hook (console_log.h), unless the port
+    // isn't the console, this transport already joined or another hook
+    // is already installed (in which case that hook is left alone).
+    // Returns whether this transport joined.
     bool installLogHook();
-    // ESP_LOG hook (esp_log_set_vprintf): formats a log line (malloc'd,
-    // no fixed buffer on every logging task's stack) and routes it
-    // through LineTransport::deferLog(), so it is held while a reply
-    // streams and written at once otherwise. Panic output does not go
-    // through vprintf (panic.c writes the UART HAL directly), so it is
-    // unaffected; ROM and printf() output do not either.
-    static int logHook(const char* fmt, va_list ap);
-    static UartTransport* logOwner_;
-    static vprintf_like_t previousLog_;
 
     uart_port_t port_;
     LineTransport line_;
@@ -77,6 +69,7 @@ private:
     QueueHandle_t events_ = nullptr;
     volatile uint32_t overruns_ = 0;
     volatile bool running_ = false;
+    bool logJoined_ = false;
 };
 
 }  // namespace tesser

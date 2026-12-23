@@ -70,6 +70,15 @@ size_t LineTransport::logFanoutCount() {
     return logFanoutLines().size();
 }
 
+void LineTransport::countDroppedLogBytesAll(size_t bytes) {
+    std::vector<LineTransport*> lines;
+    {
+        MutexGuard guard(logFanoutMutex());
+        lines = logFanoutLines();
+    }
+    for (LineTransport* l : lines) l->countDroppedLogBytes(bytes);
+}
+
 bool LineTransport::notify(const std::string& message, Delivery) { return send(message, true); }
 
 // A change notification the API hands over (subscription.cpp, DESIGN 15):

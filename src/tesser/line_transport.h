@@ -99,6 +99,10 @@ public:
     // Counts log bytes dropped before deferLog() could take them (the
     // hook's format buffer could not be allocated).
     void countDroppedLogBytes(size_t bytes) { droppedLogBytes_ += bytes; }
+    // The same, for every line in the log fan-out (the shared ESP_LOG
+    // hook formats once, so it cannot tell which line would have taken
+    // the line).
+    static void countDroppedLogBytesAll(size_t bytes);
     // Where deferLog() writes, when it isn't the line's own output: the
     // console (UartTransport), which works before the UART's driver is
     // installed and may have a second output (USB). Set before any log.
