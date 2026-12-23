@@ -32,7 +32,9 @@ UsbSerialJtagTransport::~UsbSerialJtagTransport() { end(); }
 esp_err_t UsbSerialJtagTransport::begin(uint32_t stackSize, UBaseType_t priority) {
     if (task_) return ESP_ERR_INVALID_STATE;
     if (!usb_serial_jtag_is_driver_installed()) {
-        usb_serial_jtag_driver_config_t config = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
+        // Bigger than the 256-byte defaults: a reply piece larger than
+        // the ring would otherwise wait on the host for every piece.
+        usb_serial_jtag_driver_config_t config = {.tx_buffer_size = 1024, .rx_buffer_size = 1024};
         esp_err_t err = usb_serial_jtag_driver_install(&config);
         if (err != ESP_OK) return err;
         installedByUs_ = true;
@@ -94,8 +96,18 @@ bool UsbSerialJtagTransport::installLogHook() {
 
 void UsbSerialJtagTransport::writeBounded(const char* data, size_t len) {
     if (!usb_serial_jtag_is_driver_installed()) return;
-    int n = usb_serial_jtag_write_bytes(data, len, pdMS_TO_TICKS(kWriteTimeoutMs));
-    if (n < static_cast<int>(len)) droppedWrites_ = droppedWrites_ + 1;
+    // Retry until the deadline: one write_bytes() call stops at a full
+    // ring, and dropping the rest of a piece on every full ring garbles
+    // a streaming reply. The deadline bounds the wait when no host
+    // reads, so the caller never blocks without limit.
+    TickType_t end = xTaskGetTickCount() + pdMS_TO_TICKS(kWriteTimeoutMs);
+    size_t sent = 0;
+    while (sent < len && static_cast<TickType_t>(end - xTaskGetTickCount()) > 0) {
+        TickType_t remain = static_cast<TickType_t>(end - xTaskGetTickCount());
+        int n = usb_serial_jtag_write_bytes(data + sent, len - sent, remain);
+        if (n > 0) sent += static_cast<size_t>(n);
+    }
+    if (sent < len) droppedWrites_ = droppedWrites_ + 1;
 }
 
 void UsbSerialJtagTransport::taskEntry(void* arg) {

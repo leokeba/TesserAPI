@@ -52,7 +52,10 @@ public:
     // no host was reading: the rest of the call was dropped.
     uint32_t droppedWrites() const { return droppedWrites_; }
     // Per output call, not per reply: a streaming reply is many calls.
-    static constexpr uint32_t kWriteTimeoutMs = 10;
+    // writeBounded() retries until the deadline, so a host that reads
+    // normally never sees a drop; a host that never reads costs at
+    // most this much per call.
+    static constexpr uint32_t kWriteTimeoutMs = 50;
 
 private:
     static void taskEntry(void* arg);
