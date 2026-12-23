@@ -164,11 +164,13 @@ def boot_info(run, name, seconds=90):
     return 'SERVING' in out, ip, bssid, channel
 
 
-def board_channel(run, name):
-    """/net/channel from the board's console (tk get --serial: the console is
-    Admin, answers in seconds, no token, nothing over Wi-Fi). The node is a
-    uint8 and tk get prints it as JSON; None when it does not answer."""
-    _rc, out = run.run(['tk', 'get', name, '/net/channel', '--serial'], timeout=120)
+def _board_int(run, name, path):
+    """An int node from the board's console (tk get --serial: the console
+    is Admin, answers in seconds, no token, nothing over Wi-Fi -- so a
+    board whose HTTP is wedged, or whose Wi-Fi dropped, still answers
+    here unless it has rebooted or hung). tk get prints it as JSON, bare
+    or under "value"; None when it does not answer."""
+    _rc, out = run.run(['tk', 'get', name, path, '--serial'], timeout=120)
     try:
         value = json.loads(out.strip())
     except ValueError:
@@ -178,26 +180,31 @@ def board_channel(run, name):
     if isinstance(value, dict) and isinstance(value.get('value'), int):
         return value['value']
     return None
+
+
+def board_channel(run, name):
+    """/net/channel (a uint8) from the board's console; see _board_int."""
+    return _board_int(run, name, '/net/channel')
 
 
 def board_min_heap(run, name):
-    """/system/minHeap from the board's console (tk get --serial, as in
-    board_channel: the console is Admin, answers in seconds, no token,
-    nothing over Wi-Fi -- so a board whose HTTP is wedged, or whose Wi-Fi
-    dropped, still answers here unless it has rebooted or hung). The
-    test firmware mounts this under "system" (test/hardware/main/main.cpp:
-    179-181); the nightly firmware calls the same quantity
-    /sys/status/minHeap. None when it does not answer."""
-    _rc, out = run.run(['tk', 'get', name, '/system/minHeap', '--serial'], timeout=120)
-    try:
-        value = json.loads(out.strip())
-    except ValueError:
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, dict) and isinstance(value.get('value'), int):
-        return value['value']
-    return None
+    """/system/minHeap: the lowest free heap the board has ever seen, a
+    historical floor -- peak pressure, not a leak verdict (a current heap
+    that does not recover between suites is the leak signal; see
+    board_heap). The test firmware mounts this under "system"
+    (test/hardware/main/main.cpp:182-183); the nightly firmware calls
+    the same quantity /sys/status/minHeap. None when it does not answer."""
+    return _board_int(run, name, '/system/minHeap')
+
+
+def board_heap(run, name):
+    """/system/heap: the current free heap (test/hardware/main/main.cpp:182,
+    heap_caps_get_free_size; nightly: /sys/status/heap). Logged at the
+    same boundaries as board_min_heap so a heap that does not recover
+    between suites -- while minHeap only ever falls -- shows up as a
+    leak signal for the next card. Diagnostic only: a None here with
+    minHeap answering does not stop the run. See _board_int."""
+    return _board_int(run, name, '/system/heap')
 
 
 def finish(run):
@@ -296,10 +303,18 @@ def main():
         # probe at a known suite boundary, not only as the next suite's
         # missing summary -- which a Wi-Fi drop would also produce. The
         # serial probe still answers when HTTP does not, and a None
-        # there means a reboot or a hang, not a lost packet.
+        # there means a reboot or a hang, not a lost packet. Probe the
+        # current heap (/system/heap) at the same boundaries and log
+        # both: minHeap is a floor that only falls, so only a current
+        # heap that does not recover between suites is a leak signal.
+        # The heap probe follows the minHeap one and is skipped when
+        # minHeap did not answer -- no point waiting out its timeout
+        # against a dead board.
         min_heap = board_min_heap(run, a_name)
         run.check(f'{a_name}: minHeap before case 3 ({min_heap})', min_heap is not None,
                   'no /system/minHeap answer before the suites')
+        heap = board_heap(run, a_name) if min_heap is not None else None
+        run.note(f'  {a_name}: heap before case 3 = {heap} (minHeap {min_heap})')
         for script in SCRIPTS:
             if script.endswith('e2e_nowtp.py'):
                 args = [f'http://{ips[a_name]}/api', f'http://{ips[b_name]}/api']
@@ -310,20 +325,22 @@ def main():
             run.check(f'{os.path.basename(script)}: every check passed',
                       bool(m) and m.group(2) == '0',
                       m.group(0) if m else f'no E2E summary (exit {rc})')
-            heap = board_min_heap(run, a_name)
-            run.note(f'  {a_name}: minHeap after {os.path.basename(script)} = {heap} '
-                     f'(before case 3: {min_heap})')
+            heap_after = board_min_heap(run, a_name)
+            heap_now = board_heap(run, a_name) if heap_after is not None else None
+            run.note(f'  {a_name}: minHeap after {os.path.basename(script)} = {heap_after} '
+                     f'(before case 3: {min_heap}); heap after {os.path.basename(script)} = {heap_now} '
+                     f'(before case 3: {heap})')
             run.check(f'{a_name}: still answers after {os.path.basename(script)} '
-                      f'(minHeap {heap})', heap is not None,
+                      f'(minHeap {heap_after})', heap_after is not None,
                       f'no /system/minHeap answer after {os.path.basename(script)}: '
                       f'A wedged or rebooted on this suite')
-            if heap is None:
+            if heap_after is None:
                 # A is dead (reboot or hang, per the serial probe above):
                 # the next suite would only spend its timeout against a
                 # board that is not there. The finally still restores
                 # both boards' nightly firmware.
                 break
-            min_heap = heap
+            min_heap, heap = heap_after, heap_now
     finally:
         if touched:
             builds = nightly_builds()
