@@ -44,10 +44,11 @@ if(ESP_PLATFORM)
     else()
         set(TESSER_UART_REQ driver)
     endif()
-    # The USB-Serial-JTAG driver component appeared in ESP-IDF 5.1
-    # (before that it was part of "driver"); the transport itself
-    # compiles to nothing on chips without the port.
-    if(IDF_VERSION_MAJOR GREATER 5 OR (IDF_VERSION_MAJOR EQUAL 5 AND IDF_VERSION_MINOR GREATER_EQUAL 1))
+    # The USB-Serial-JTAG driver component appeared in ESP-IDF 5.3
+    # (before that it was part of "driver", without the calls the transport
+    # needs); the transport compiles to nothing there and on chips
+    # without the port.
+    if(IDF_VERSION_MAJOR GREATER 5 OR (IDF_VERSION_MAJOR EQUAL 5 AND IDF_VERSION_MINOR GREATER_EQUAL 3))
         set(TESSER_USJ_REQ esp_driver_usb_serial_jtag)
     else()
         set(TESSER_USJ_REQ "")

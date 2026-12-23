@@ -12,10 +12,14 @@
 // A transport joins only when its port is a console output (primary or
 // secondary) and no foreign hook is already installed (holdLogs() early,
 // before another hook such as TesserKIT's Log service, whose hook chains
-// to this one). Its `logOutput` writes to its own port's driver, falling
-// back to stdout while that driver is not installed yet -- so lines
-// logged before begin() still reach the console, possibly on both
-// ports; once installed, each port gets exactly one copy.
+// to this one).
+//
+// stdout reaches both the primary console and a secondary USB one, so who
+// writes where depends on what is served: until the USB transport runs,
+// the UART's line writes stdout for both ports (an application that never
+// starts the USB transport keeps its USB console); from then on each line
+// writes its own port's driver. When only the USB transport is used, logs
+// go to USB alone once it runs.
 #if defined(ESP_PLATFORM) && !defined(ARDUINO)
 
 #include "tesser/line_transport.h"
@@ -29,6 +33,11 @@ bool consoleLogJoin(LineTransport& line, LineTransport::Output logOutput);
 // leaves. Only call for a line that joined (consoleLogJoin() returned
 // true); the transports remember that.
 void consoleLogLeave(LineTransport& line);
+
+// Whether the USB transport writes the USB console's copy itself; set by
+// its begin() and end().
+void consoleUsbServed(bool served);
+bool consoleUsbServed();
 
 }  // namespace tesser
 

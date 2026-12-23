@@ -113,7 +113,9 @@ public:
     // the UART is also the console"). Join/leave from the transport's
     // begin()/end() (the destructor leaves too); deferLogAll() from
     // logging tasks. Lines that never join get no log output.
-    void joinLogFanout();
+    // False when kMaxLogFanout lines have joined already.
+    static constexpr size_t kMaxLogFanout = 4;
+    bool joinLogFanout();
     void leaveLogFanout();
     // True if any joined line held the line (it was streaming).
     static bool deferLogAll(const char* data, size_t len);

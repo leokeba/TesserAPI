@@ -13,6 +13,7 @@ namespace {
 int owners_ = 0;
 bool installed_ = false;
 vprintf_like_t previous_ = nullptr;
+volatile bool usbServed_ = false;
 
 int logHook(const char* fmt, va_list ap) {
     if (!installed_) return vprintf(fmt, ap);
@@ -38,8 +39,8 @@ int logHook(const char* fmt, va_list ap) {
 
 bool consoleLogJoin(LineTransport& line, LineTransport::Output logOutput) {
     if (installed_) {
-        line.joinLogFanout();
         line.logOutput(std::move(logOutput));
+        if (!line.joinLogFanout()) return false;
         owners_++;
         return true;
     }
@@ -52,9 +53,9 @@ bool consoleLogJoin(LineTransport& line, LineTransport::Output logOutput) {
         return false;
     }
     previous_ = previous;
-    installed_ = true;
-    line.joinLogFanout();
     line.logOutput(std::move(logOutput));
+    line.joinLogFanout();  // the first line: there is room
+    installed_ = true;
     owners_ = 1;
     return true;
 }
@@ -67,6 +68,9 @@ void consoleLogLeave(LineTransport& line) {
         installed_ = false;
     }
 }
+
+void consoleUsbServed(bool served) { usbServed_ = served; }
+bool consoleUsbServed() { return usbServed_; }
 
 }  // namespace tesser
 

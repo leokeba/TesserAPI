@@ -20,11 +20,13 @@ bool UartTransport::installLogHook() {
 #endif
     uart_port_t port = port_;
     logJoined_ = consoleLogJoin(line_, [port](const char* data, size_t len) {
-        if (uart_is_driver_installed(port)) {
+        if (consoleUsbServed() && uart_is_driver_installed(port)) {
             uart_write_bytes(port, data, len);
         } else {
-            // Before begin(): uart_write_bytes() fails until the driver
-            // is installed; through the console, as without the hook.
+            // Through the console, as without the hook: a secondary USB
+            // console that no transport serves keeps its copy, and
+            // uart_write_bytes() fails before begin() has installed the
+            // driver, logging an error that would come back here.
             fwrite(data, 1, len, stdout);
             fflush(stdout);
         }

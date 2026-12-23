@@ -23,8 +23,13 @@ namespace {
 // Lines taking part in the ESP_LOG fan-out (see LineTransport::joinLogFanout).
 // Function-local statics: no initialisation-order dependence on another
 // translation unit's globals (Arduino sketches declare transports globally).
-std::vector<LineTransport*>& logFanoutLines() {
-    static std::vector<LineTransport*> lines;
+// A fixed table: deferLogAll() copies it for every log line, often on a
+// heap that just ran short, where a vector's copy would abort.
+struct LogFanout {
+    LineTransport* line[LineTransport::kMaxLogFanout] = {};
+};
+LogFanout& logFanoutLines() {
+    static LogFanout lines;
     return lines;
 }
 Mutex& logFanoutMutex() {
@@ -33,50 +38,55 @@ Mutex& logFanoutMutex() {
 }
 }  // namespace
 
-void LineTransport::joinLogFanout() {
+bool LineTransport::joinLogFanout() {
     MutexGuard guard(logFanoutMutex());
-    for (const LineTransport* l : logFanoutLines())
-        if (l == this) return;
-    logFanoutLines().push_back(this);
+    LineTransport** room = nullptr;
+    for (LineTransport*& l : logFanoutLines().line) {
+        if (l == this) return true;
+        if (!l && !room) room = &l;
+    }
+    if (!room) return false;
+    *room = this;
+    return true;
 }
 
 void LineTransport::leaveLogFanout() {
     MutexGuard guard(logFanoutMutex());
-    std::vector<LineTransport*>& lines = logFanoutLines();
-    for (auto it = lines.begin(); it != lines.end(); ++it) {
-        if (*it == this) {
-            lines.erase(it);
-            return;
-        }
-    }
+    for (LineTransport*& l : logFanoutLines().line)
+        if (l == this) l = nullptr;
 }
 
 bool LineTransport::deferLogAll(const char* data, size_t len) {
     // Snapshot under the registry lock, then defer without it: deferLog()
     // takes each line's own output lock, and a logging task must not hold
     // the registry while a streaming reply's end is waiting on that lock.
-    std::vector<LineTransport*> lines;
+    LogFanout lines;
     {
         MutexGuard guard(logFanoutMutex());
         lines = logFanoutLines();
     }
     bool held = false;
-    for (LineTransport* l : lines) held = l->deferLog(data, len) || held;
+    for (LineTransport* l : lines.line)
+        if (l) held = l->deferLog(data, len) || held;
     return held;
 }
 
 size_t LineTransport::logFanoutCount() {
     MutexGuard guard(logFanoutMutex());
-    return logFanoutLines().size();
+    size_t count = 0;
+    for (const LineTransport* l : logFanoutLines().line)
+        if (l) count++;
+    return count;
 }
 
 void LineTransport::countDroppedLogBytesAll(size_t bytes) {
-    std::vector<LineTransport*> lines;
+    LogFanout lines;
     {
         MutexGuard guard(logFanoutMutex());
         lines = logFanoutLines();
     }
-    for (LineTransport* l : lines) l->countDroppedLogBytes(bytes);
+    for (LineTransport* l : lines.line)
+        if (l) l->countDroppedLogBytes(bytes);
 }
 
 bool LineTransport::notify(const std::string& message, Delivery) { return send(message, true); }
