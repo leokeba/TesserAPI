@@ -83,11 +83,13 @@ def run_files(send, label, report, size=12000):
     As in run(), above: a timeout or dropped connection mid-transfer must
     fail this check and let the caller reach its E2E summary, not abort
     the run with a traceback. TimeoutError and ConnectionError are
-    OSError subclasses, as are socket.timeout and URLError.
+    OSError subclasses, as are socket.timeout and URLError. RuntimeError
+    is the no-reply / non-ok relay status raised by the UDP and NowTP
+    relay transports' envelope().
     """
     try:
         _run_files(send, label, report, size)
-    except (OSError, json.JSONDecodeError) as e:
+    except (OSError, json.JSONDecodeError, RuntimeError) as e:
         report(f'{label}: transfer interrupted', False, repr(e))
 
 
