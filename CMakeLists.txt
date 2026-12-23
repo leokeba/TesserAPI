@@ -176,6 +176,27 @@ if(TESSER_BUILD_TESTS)
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_python_timeout_e2e_ws.py)
         set_tests_properties(python_timeout_e2e_ws
             PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
+        # The remaining standalone Python host tests: each fakes a link
+        # that dies mid-run and returns 0/1, so it registers directly
+        # (no driver needed). The slowest take ~11 s on this box, hence
+        # a 60 s timeout; `ctest -j` runs them in parallel.
+        foreach(script
+                test_e2e_gateway_timeout.py
+                test_e2e_nowtp_timeout.py
+                test_e2e_routes_timeout.py
+                test_e2e_udp_timeout.py
+                test_e2e_udp_runtimeerror.py
+                test_e2e_nowtp_relay_runtimeerror.py
+                test_run_files_timeout.py
+                test_run_bssid_pin_backtoback.py)
+            get_filename_component(stem ${script} NAME_WE)
+            add_test(NAME python_${stem}
+                COMMAND ${Python3_EXECUTABLE}
+                        ${CMAKE_CURRENT_SOURCE_DIR}/test/${script})
+            set_tests_properties(python_${stem}
+                PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+                           TIMEOUT 60)
+        endforeach()
     endif()
 
     # Timing probe for Handler::hashHex (test/tools/hash_probe.cpp): a tool,
