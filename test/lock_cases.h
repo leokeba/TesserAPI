@@ -449,9 +449,13 @@ TEST(lock_remote_node_destroyed_during_its_tick) {
     // A remote node destroyed while its endpoint's process() calls it from
     // another task: the destructor waits for the call to end.
     datagram_cases::Net net;
-    tesser::DatagramEndpoint end(nullptr, tesser::TransportKind::NowTP, net.sender(datagram_cases::addr(1)),
-                                 net.clockFn());
-    auto* node = new tesser::RemoteNode("lamp", end, datagram_cases::addr(2), "/");
+    // Heap-allocated: a stack endpoint would reuse the stack slot of the
+    // still-running background thread from upload_on_the_background_task,
+    // merging TSan history for two different objects (tsan-fp-isolate).
+    auto end = std::make_unique<tesser::DatagramEndpoint>(nullptr, tesser::TransportKind::NowTP,
+                                                          net.sender(datagram_cases::addr(1)),
+                                                          net.clockFn());
+    auto* node = new tesser::RemoteNode("lamp", *end, datagram_cases::addr(2), "/");
     std::atomic<bool> once{false}, destroyed{false}, destroyedDuringCall{false};
     std::thread destroyer;
     tesser::RemoteNode::onStateChange([&](tesser::RemoteNode& n) {
@@ -464,7 +468,7 @@ TEST(lock_remote_node_destroyed_during_its_tick) {
         for (int i = 0; i < 10 && !destroyed; i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
         destroyedDuringCall = destroyed.load();
     });
-    std::thread ticking([&] { end.process(); });
+    std::thread ticking([&] { end->process(); });
     ticking.join();
     if (destroyer.joinable()) destroyer.join();
     tesser::RemoteNode::onStateChange(nullptr);
