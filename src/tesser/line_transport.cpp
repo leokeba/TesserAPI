@@ -89,6 +89,8 @@ void LineTransport::countDroppedLogBytesAll(size_t bytes) {
         if (l) l->countDroppedLogBytes(bytes);
 }
 
+size_t LineTransport::maxLine() const { return api_.config().maxRequestBody + 256; }
+
 bool LineTransport::notify(const std::string& message, Delivery) { return send(message, true); }
 
 // A change notification the API hands over (subscription.cpp, DESIGN 15):
@@ -174,11 +176,11 @@ void LineTransport::feed(char c) {
         return;
     }
     if (discarding_) return;
-    if (line_.size() >= api_.config().maxRequestBody + 256 || !growLine(line_)) {
+    if (line_.size() >= maxLine() || !growLine(line_)) {
         // Too long, or the heap can't hold it: the rest of the line goes,
         // and its end gets an error (busy when it was the heap). Its start
         // is kept for the id.
-        starved_ = line_.size() < api_.config().maxRequestBody + 256;
+        starved_ = line_.size() < maxLine();
         discarding_ = true;
         if (line_.size() > kKept) line_.resize(kKept);
         line_.shrink_to_fit();

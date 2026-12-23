@@ -37,8 +37,10 @@ public:
 
     // Installs the USB-Serial-JTAG driver if nobody did, then starts the
     // reader task. Handlers run in that task, under the API lock.
-    // Stack stays at the UART transport's 6144.
-    esp_err_t begin(uint32_t stackSize = 6144, UBaseType_t priority = 5);
+    // Stack stays at the UART transport's 6144. `rxBuffer`: 0 holds the
+    // longest request line (about 4.6 KB); a smaller one loses input when
+    // the reader task is late, with nothing to tell the client.
+    esp_err_t begin(uint32_t stackSize = 6144, UBaseType_t priority = 5, size_t rxBuffer = 0);
     void end();
 
     // When the USB port is a console output (primary or secondary),

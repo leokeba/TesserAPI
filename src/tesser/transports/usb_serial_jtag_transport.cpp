@@ -1,7 +1,8 @@
 #include "tesser/transports/usb_serial_jtag_transport.h"
 
-#if defined(ESP_PLATFORM) && !defined(ARDUINO) && defined(SOC_USB_SERIAL_JTAG_SUPPORTED) && \
-    ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 3, 0)
+// Nested as in the header: ESP_IDF_VERSION_VAL isn't defined on Arduino.
+#if defined(ESP_PLATFORM) && !defined(ARDUINO)
+#if defined(SOC_USB_SERIAL_JTAG_SUPPORTED) && ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 3, 0)
 
 #include <stdio.h>
 
@@ -29,12 +30,17 @@ UsbSerialJtagTransport::UsbSerialJtagTransport(Api& api)
 
 UsbSerialJtagTransport::~UsbSerialJtagTransport() { end(); }
 
-esp_err_t UsbSerialJtagTransport::begin(uint32_t stackSize, UBaseType_t priority) {
+esp_err_t UsbSerialJtagTransport::begin(uint32_t stackSize, UBaseType_t priority, size_t rxBuffer) {
     if (task_) return ESP_ERR_INVALID_STATE;
     if (!usb_serial_jtag_is_driver_installed()) {
         // Bigger than the 256-byte defaults, so most reply pieces fit
         // without waiting for the host.
-        usb_serial_jtag_driver_config_t config = {.tx_buffer_size = 1024, .rx_buffer_size = 1024};
+        usb_serial_jtag_driver_config_t config = {};
+        config.tx_buffer_size = 1024;
+        // The driver's interrupt drops packets, silently, when this is
+        // full, and the port doesn't hold the host back: room for a whole
+        // request line, so that a late reader loses nothing of it.
+        config.rx_buffer_size = static_cast<uint32_t>(rxBuffer ? rxBuffer : line_.maxLine() + 256);
         esp_err_t err = usb_serial_jtag_driver_install(&config);
         if (err != ESP_OK) return err;
         installedByUs_ = true;
@@ -130,4 +136,5 @@ void UsbSerialJtagTransport::taskEntry(void* arg) {
 
 }  // namespace tesser
 
+#endif
 #endif

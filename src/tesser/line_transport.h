@@ -74,7 +74,9 @@ public:
     // that feeds the line, between feed() calls, like flush().
     void tick(uint32_t nowMs);
 
-    // Lines dropped for exceeding the limit (Config::maxRequestBody + 256).
+    // The longest line taken: Config::maxRequestBody + 256.
+    size_t maxLine() const;
+    // Lines dropped for exceeding it.
     size_t overflows() const { return overflows_; }
 
     // Bytes were lost on the way in (a UART overrun): the line being read
