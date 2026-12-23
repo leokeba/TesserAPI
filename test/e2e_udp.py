@@ -50,7 +50,26 @@ def main():
             check(f'setup: {name}', False, repr(e))
             return None
 
-    get = lambda board, path: board.call('get', path, {}, ABSENT)[1]  # noqa: E731
+    def call(board, op, path, query, body):
+        # As in e2e_http.py: a dead board must fail this check, not abort
+        # the run. The ('error', None) sentinel fails the checks that
+        # unpack it; callers must not index the body unchecked.
+        try:
+            return board.call(op, path, query, body)
+        except (OSError, json.JSONDecodeError):
+            return 'error', None
+
+    def raw(board, method, path, query=None, body=ABSENT, headers=None):
+        # As in e2e_http.py: the got=None sentinel short-circuits
+        # `got == ... and json.loads(data)` guards.
+        try:
+            return board.raw(method, path, query, body, headers)
+        except (OSError, json.JSONDecodeError) as e:
+            return None, repr(e).encode(), {}, 0.0
+
+    def get(board, path):
+        status, body = call(board, 'get', path, {}, ABSENT)
+        return body if status == 'ok' else None
     for board in (a, b):
         if setup(f'{board.base}: /net/udp/enabled',
                  lambda board=board: board.call('set', '/net/udp/enabled', {}, True)) is None:
@@ -93,7 +112,8 @@ def main():
     conformance.run_files(Transport(client, A).envelope, 'udp A files', check, size=20000)
     # A reply of many datagrams: the whole schema, as HTTP gives it.
     r = client.request(A, 'get', '/', view='schema')
-    http_schema = json.loads(a.raw('GET', '/', {'view': 'schema'})[1])
+    code, data, _, _ = raw(a, 'GET', '/', {'view': 'schema'})
+    http_schema = json.loads(data) if code == 200 else {}
     size = len(json.dumps(http_schema))
     check(f'schema over UDP ({size} bytes) equals HTTP\'s', r and r['status'] == 'ok' and r['body'] == http_schema,
           r and r['status'])
@@ -108,12 +128,12 @@ def main():
     # ---- subscriptions --------------------------------------------------
     r = client.request(B, 'sub', '/lamp', keys='brightness')
     check('subscribe over UDP', r and r['status'] == 'ok' and r['body'] == {'brightness': 128}, r)
-    b.call('set', '/lamp/brightness', {}, 99)
+    call(b, 'set', '/lamp/brightness', {}, 99)
     note = client.take(lambda addr, e: addr == B and e.get('op') == 'change')
     check('change notification over UDP', note == {'op': 'change', 'path': '/lamp', 'body': {'brightness': 99}}, note)
     r = client.request(B, 'unsub', '/lamp')
     check('unsubscribe', r and r['status'] == 'ok' and r['body'] == 1, r)
-    b.call('set', '/lamp/brightness', {}, 128)
+    call(b, 'set', '/lamp/brightness', {}, 128)
 
     # ---- access ---------------------------------------------------------
     secret = get(a, '/secure/secret')
@@ -125,10 +145,10 @@ def main():
     check('an admin peer writes /secure', r and r['status'] == 'ok', r)
     r = client.request(A, 'auth', token='')
     check('signing out: public', r and r['body'] == {'access': 'public'}, r)
-    a.call('set', '/net/udp/peerAccess', {}, 'user')
+    call(a, 'set', '/net/udp/peerAccess', {}, 'user')
     r = client.request(A, 'set', '/secure/secret', body=secret)
     check('peerAccess user: authenticated without a token', r and r['status'] == 'ok', r)
-    a.call('set', '/net/udp/peerAccess', {}, 'public')
+    call(a, 'set', '/net/udp/peerAccess', {}, 'public')
 
     # ---- broadcast writes -----------------------------------------------
     client.messages.clear()
@@ -143,18 +163,18 @@ def main():
           get(a, '/lamp/label') == 'bcast' and get(b, '/lamp/label') == 'bcast',
           (get(a, '/lamp/label'), get(b, '/lamp/label')))
     check('nobody answers it', not replies, replies)
-    status, r = a.call('set', '/net/udp/broadcast', {}, {'path': '/lamp/label', 'value': 'fromA'})
+    status, r = call(a, 'set', '/net/udp/broadcast', {}, {'path': '/lamp/label', 'value': 'fromA'})
     time.sleep(0.3)
     check('A\'s broadcast set lands on B, not on A',
           status == 'ok' and get(b, '/lamp/label') == 'fromA' and get(a, '/lamp/label') == 'bcast',
           (status, r, get(a, '/lamp/label'), get(b, '/lamp/label')))
-    status, r = a.call('set', '/net/udp/broadcast', {}, {'path': '/lamp/label', 'value': 'desk', 'to': bcast,
+    status, r = call(a, 'set', '/net/udp/broadcast', {}, {'path': '/lamp/label', 'value': 'desk', 'to': bcast,
                                                          'replies': True})
     boards = (f'{ip_a}:{PORT}', f'{ip_b}:{PORT}')
     ours = [x for x in r if x.get('from') in boards] if isinstance(r, list) else r
     check('replies collected from a directed broadcast',
           status == 'ok' and ours == [{'from': f'{ip_b}:{PORT}', 'status': 'ok'}], (status, r))
-    a.call('set', '/lamp/label', {}, 'desk')
+    call(a, 'set', '/lamp/label', {}, 'desk')
     check('labels restored', get(a, '/lamp/label') == 'desk' and get(b, '/lamp/label') == 'desk')
 
     # ---- gateway --------------------------------------------------------
@@ -162,25 +182,27 @@ def main():
     conformance.run(via, 'gateway A->B over UDP', check)
     remote, direct = [], []
     for _ in range(15):
-        remote.append(via.raw('GET', '/lamp/on')[3])
-        direct.append(a.raw('GET', '/lamp/on')[3])
+        remote.append(raw(via, 'GET', '/lamp/on')[3])
+        direct.append(raw(a, 'GET', '/lamp/on')[3])
     check(f'GET through the gateway: median {statistics.median(remote):.0f} ms '
           f'(A itself {statistics.median(direct):.0f} ms)', True)
     blob = os.urandom(30000)
     t0 = time.time()
-    code, data, _, _ = via.raw('PUT', '/files/blob', None, blob, TOKEN)
+    code, data, _, _ = raw(via, 'PUT', '/files/blob', None, blob, TOKEN)
     up = len(blob) / 1024 / (time.time() - t0)
     check(f'relayed HTTP upload over UDP ({up:.1f} KB/s)', code == 200 and json.loads(data) == {'bytes': len(blob)},
           (code, data))
     t0 = time.time()
-    code, data, _, _ = via.raw('GET', '/files/blob', None, ABSENT, TOKEN)
+    code, data, _, _ = raw(via, 'GET', '/files/blob', None, ABSENT, TOKEN)
     down = len(blob) / 1024 / (time.time() - t0)
     check(f'relayed HTTP download over UDP ({down:.1f} KB/s)', code == 200 and data == blob, (code, len(data)))
 
     # ---- on and off at run time ------------------------------------------
     def online_on_a():
-        s = json.loads(a.raw('GET', '/lan', {'view': 'schema', 'depth': 1, 'keys': name_b})[1])
-        return s['children'][name_b].get('online', True)
+        code, data, _, _ = raw(a, 'GET', '/lan', {'view': 'schema', 'depth': 1, 'keys': name_b})
+        if code != 200:
+            return False
+        return json.loads(data)['children'][name_b].get('online', True)
 
     setup('teardown: B /net/udp/enabled off', lambda: b.call('set', '/net/udp/enabled', {}, False))
     time.sleep(0.5)
