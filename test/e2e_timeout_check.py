@@ -17,6 +17,11 @@ DEAD_A = 'http://127.0.0.1:1/api'
 DEAD_B = 'http://127.0.0.1:2/api'
 
 CASES = [
+    # Scenario: e2e_http.py's direct calls go through raw()/call() wrappers
+    # that return a sentinel on OSError/URLError, and its stream and
+    # raw-socket blocks are guarded, so against a dead board each check
+    # fails and the E2E pass= summary prints instead of a traceback.
+    ('e2e_http.py', [DEAD_A]),
     ('e2e_nowtp.py', [DEAD_A, DEAD_B]),
     ('e2e_gateway.py', ['127.0.0.1:1', '127.0.0.1:2']),
     ('e2e_udp.py', ['127.0.0.1:1', '127.0.0.1:2']),
