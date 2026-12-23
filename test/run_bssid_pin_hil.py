@@ -317,8 +317,13 @@ def main():
                       f'(minHeap {heap})', heap is not None,
                       f'no /system/minHeap answer after {os.path.basename(script)}: '
                       f'A wedged or rebooted on this suite')
-            if heap is not None:
-                min_heap = heap
+            if heap is None:
+                # A is dead (reboot or hang, per the serial probe above):
+                # the next suite would only spend its timeout against a
+                # board that is not there. The finally still restores
+                # both boards' nightly firmware.
+                break
+            min_heap = heap
     finally:
         if touched:
             builds = nightly_builds()

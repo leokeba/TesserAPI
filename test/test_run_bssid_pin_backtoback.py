@@ -49,7 +49,8 @@ def fake_run(calls, heaps):
         if cmd[:2] == ['tk', 'get'] and cmd[3] == '/net/channel':
             return 0, '4\n'
         if cmd[:2] == ['tk', 'get'] and cmd[3] == '/system/minHeap':
-            return 0, f'{next(heap_iter)}\n'
+            heap = next(heap_iter)
+            return 0, 'no answer\n' if heap is None else f'{heap}\n'
         if cmd[:2] == ['board', 'flash']:
             return 0, 'flashed\n'
         if cmd[0] == 'python3':
@@ -108,6 +109,16 @@ def main():
           code == 0 and kinds(calls) == ['probe', 'e2e_nowtp.py', 'probe', 'e2e_gateway.py',
                                          'probe', 'e2e_udp.py', 'probe', 'e2e_routes.py', 'probe']
           and 'minHeap after e2e_udp.py = 27000' in out,
+          (code, kinds(calls), out[-600:]))
+
+    # A wedges on e2e_udp (its file upload, as in hil-pin-run3.log): the
+    # post-udp probe gets no answer. The run must fail at that boundary
+    # and not spend the routes suite against a dead board.
+    code, calls, out = drive([30000, 29000, 28000, None])
+    check('pinned back-to-back: A dead after udp stops case 3 before routes',
+          code == 1 and kinds(calls) == ['probe', 'e2e_nowtp.py', 'probe', 'e2e_gateway.py',
+                                         'probe', 'e2e_udp.py', 'probe']
+          and 'FAIL gledopto-c: still answers after e2e_udp.py' in out,
           (code, kinds(calls), out[-600:]))
 
     return 0 if all(results) else 1
