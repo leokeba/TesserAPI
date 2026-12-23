@@ -15,7 +15,6 @@ import socket
 import struct
 import sys
 import time
-import urllib.error
 
 import conformance
 from conformance import ABSENT, Http
@@ -97,14 +96,21 @@ class WebSocket:
     def request(self, op, path, timeout=3, **kw):
         rid = self.next_id
         self.next_id += 1
-        self.send(json.dumps({'id': rid, 'op': op, 'path': path, **kw}))
-        end = time.time() + timeout
-        while time.time() < end:
-            msg = self.message(end - time.time())
-            if msg.get('id') == rid:
-                return msg
-            self.notifications.append(msg)
-        raise TimeoutError(f'no reply to {op} {path}')
+        # A timeout or dropped connection must fail the caller's check,
+        # not abort the run (conformance.run already guards its vectors
+        # the same way). TimeoutError and ConnectionError are OSError
+        # subclasses; the sentinel body keeps r.get('body', {}) safe.
+        try:
+            self.send(json.dumps({'id': rid, 'op': op, 'path': path, **kw}))
+            end = time.time() + timeout
+            while time.time() < end:
+                msg = self.message(end - time.time())
+                if msg.get('id') == rid:
+                    return msg
+                self.notifications.append(msg)
+            raise TimeoutError(f'no reply to {op} {path}')
+        except (OSError, json.JSONDecodeError):
+            return {'id': rid, 'status': 'error', 'body': {}}
 
     def wait_notification(self, pred, timeout=3):
         for i, m in enumerate(self.notifications):
@@ -114,7 +120,7 @@ class WebSocket:
         while time.time() < end:
             try:
                 msg = self.message(end - time.time())
-            except (TimeoutError, socket.timeout):
+            except OSError:  # TimeoutError, socket.timeout, ConnectionError
                 break
             if pred(msg):
                 return msg
@@ -136,6 +142,24 @@ class WebSocket:
         self.sock.close()
 
 
+class DeadSocket:
+    """Stand-in for a connection that failed: every request fails as a
+    check (the error sentinel from WebSocket.request), nothing raises."""
+
+    def __init__(self):
+        self.notifications = []
+        self.frames = 0
+
+    def request(self, op, path, timeout=3, **kw):
+        return {'status': 'error', 'body': {}}
+
+    def wait_notification(self, pred, timeout=3):
+        return None
+
+    def close(self):
+        pass
+
+
 def main():
     host = sys.argv[1]
     http = Http(f'http://{host}/api')
@@ -155,29 +179,56 @@ def main():
         # URLError is an OSError, as are socket.timeout/TimeoutError.
         try:
             return fn()
-        except (OSError, urllib.error.URLError) as e:
+        except (OSError, json.JSONDecodeError) as e:
             check(f'setup: {name}', False, repr(e))
             return None
 
+    def call(op, path, query, body):
+        # As in e2e_http.py: a dead board must fail this check, not abort
+        # the run. The ('error', None) sentinel fails the checks that
+        # unpack it.
+        try:
+            return http.call(op, path, query, body)
+        except (OSError, json.JSONDecodeError):
+            return 'error', None
+
+    def raw(method, path, query=None, body=ABSENT, headers=None):
+        # As in e2e_http.py: the got=None sentinel short-circuits
+        # `got == ... and json.loads(data)` guards.
+        try:
+            return http.raw(method, path, query, body, headers)
+        except (OSError, json.JSONDecodeError) as e:
+            return None, repr(e).encode(), {}, 0.0
+
+    def connect(*args, **kw):
+        # A refused connection must fail the checks that use it, not
+        # abort the run: DeadSocket answers every request with the
+        # error sentinel.
+        try:
+            return WebSocket(*args, **kw)
+        except OSError as e:
+            check('WebSocket connect', False, repr(e))
+            return DeadSocket()
+
     def subs():
-        return http.call('get', '/system/subscriptions', {}, ABSENT)[1]
+        return call('get', '/system/subscriptions', {}, ABSENT)[1]
 
     base_subs = setup('/system/subscriptions', subs)
-    ws = setup('WebSocket connect', lambda: WebSocket(host))
+    ws = setup('WebSocket connect', lambda: connect(host))
     if base_subs is None or ws is None:
         summary()
     conformance.run(ws, 'ws', check)
     conformance.run_files(conformance.envelope_sender(ws.request), 'ws files', check, size=20000)
 
     # A closed connection's upload is aborted at once: the path is free.
-    c = WebSocket(host)
+    c = connect(host)
     r = c.request('upload', '/files/blob', size=100)
     check('ws upload open', r.get('status') == 'ok', r)
-    code, data, _, _ = http.raw('PUT', '/files/blob', None, b'x')
+    code, data, _, _ = raw('PUT', '/files/blob', None, b'x')
     check('busy while open', code == 503, (code, data))
     c.close()
     time.sleep(0.5)
-    code, data, _, _ = http.raw('PUT', '/files/blob', None, b'x')
+    code, data, _, _ = raw('PUT', '/files/blob', None, b'x')
     check('free once closed', code == 200, (code, data))
 
     # An upload over a WebSocket connection that goes quiet without closing
@@ -189,11 +240,11 @@ def main():
     # upload larger than one chunk with its first chunk included, stop
     # sending without closing, then observe over HTTP that the path frees
     # itself and a second upload opens.
-    idle = WebSocket(host)
+    idle = connect(host)
     r = idle.request('upload', '/files/blob', size=4096,
                      data=base64.b64encode(b'x' * 64).decode())
     check('ws idle upload open', r.get('status') == 'ok' and r.get('body', {}).get('received') == 64, r)
-    code, data, _, _ = http.raw('PUT', '/files/blob', None, b'x')
+    code, data, _, _ = raw('PUT', '/files/blob', None, b'x')
     check('idle upload busy', code == 503, (code, data))
     # Go quiet without closing: no chunk, no claim on the path by anyone
     # else (a new claim would take the transfer over even without the
@@ -212,7 +263,7 @@ def main():
     # exposes "Updating" over the wire in this firmware; the timeout/idle
     # above plus the free path are the observable proof the sink was
     # dropped without finish().)
-    second = WebSocket(host)
+    second = connect(host)
     r = second.request('upload', '/files/blob', size=5,
                        data=base64.b64encode(b'hello').decode())
     check('path free after idle expiry', r.get('status') == 'ok' and r.get('body') == {'bytes': 5}, r)
@@ -223,20 +274,20 @@ def main():
     r = ws.request('sub', '/lamp', keys='on,brightness')
     check('sub snapshot', r['status'] == 'ok' and r['body'] == {'on': False, 'brightness': 128}, r)
     check('subscription registered', subs() == base_subs + 1)
-    http.call('set', '/lamp/brightness', {}, 77)
+    call('set', '/lamp/brightness', {}, 77)
     n = ws.wait_notification(lambda m: m.get('op') == 'change')
     check('change from HTTP write', n == {'op': 'change', 'path': '/lamp', 'body': {'brightness': 77}}, n)
-    http.call('set', '/lamp/label', {}, 'zz')  # filtered out by keys
-    http.call('set', '/lamp', {}, {'on': True, 'brightness': 128, 'label': 'desk'})
+    call('set', '/lamp/label', {}, 'zz')  # filtered out by keys
+    call('set', '/lamp', {}, {'on': True, 'brightness': 128, 'label': 'desk'})
     n = ws.wait_notification(lambda m: m.get('op') == 'change')
     check('patch notification, filtered', n and n['body'] == {'on': True, 'brightness': 128}, n)
     r = ws.request('unsub', '/lamp')
     check('unsub', r['body'] == 1, r)
-    http.call('set', '/lamp/on', {}, False)
+    call('set', '/lamp/on', {}, False)
     check('nothing after unsub', ws.wait_notification(lambda m: m.get('op') == 'change', 0.5) is None)
 
     # watch(): the counter changes without anyone calling changed().
-    http.call('set', '/demo/running', {}, True)
+    call('set', '/demo/running', {}, True)
     r = ws.request('sub', '/demo', keys='counter', interval=300)
     n1 = ws.wait_notification(lambda m: m.get('op') == 'change')
     n2 = ws.wait_notification(lambda m: m.get('op') == 'change')
@@ -253,17 +304,17 @@ def main():
     n = ws.wait_notification(lambda m: m.get('path') == '/demo/ticks', 2.5)
     check('explicit changed()', n and isinstance(n['body'], int) and n['body'] > r['body'], (r, n))
     ws.request('unsub', '/demo/ticks')
-    http.call('set', '/demo/running', {}, False)
+    call('set', '/demo/running', {}, False)
     ws.notifications.clear()
 
     # Events, with and without "events": false.
     ws.request('sub', '/demo', keys='fired', events=True)
-    http.call('set', '/demo/fire', {}, {'n': 1})
+    call('set', '/demo/fire', {}, {'n': 1})
     n = ws.wait_notification(lambda m: m.get('op') == 'event')
     check('event', n == {'op': 'event', 'path': '/demo/fired', 'body': {'n': 1}}, n)
     ws.request('unsub', '/demo')
     ws.request('sub', '/demo', events=False)
-    http.call('set', '/demo/fire', {}, 2)
+    call('set', '/demo/fire', {}, 2)
     check('events: false', ws.wait_notification(lambda m: m.get('op') == 'event', 0.5) is None)
 
     # Subscriptions die with the connection.
@@ -273,13 +324,13 @@ def main():
     check('dropped on disconnect', subs() == base_subs, subs())
 
     # Several clients at once.
-    clients = [WebSocket(host) for _ in range(3)]
+    clients = [connect(host) for _ in range(3)]
     for c in clients:
         c.request('sub', '/lamp/brightness')
-    http.call('set', '/lamp/brightness', {}, 5)
+    call('set', '/lamp/brightness', {}, 5)
     got = [c.wait_notification(lambda m: m.get('op') == 'change') for c in clients]
     check('3 clients notified', all(g and g['body'] == 5 for g in got), got)
-    http.call('set', '/lamp/brightness', {}, 128)
+    call('set', '/lamp/brightness', {}, 128)
     for c in clients:
         c.close()
     time.sleep(0.5)
@@ -290,20 +341,20 @@ def main():
         r = c.request('set', '/secure/secret', body=v)
         c.close()
         return r
-    r = secure_write(WebSocket(host), 1)
+    r = secure_write(connect(host), 1)
     check('ws write without token -> unauthorized', r.get('status') == 'unauthorized', r)
-    r = secure_write(WebSocket(host, '/ws?token=wrong'), 2)
+    r = secure_write(connect(host, '/ws?token=wrong'), 2)
     check('ws wrong token -> unauthorized', r.get('status') == 'unauthorized', r)
-    r = secure_write(WebSocket(host, '/ws?token=test-token'), 3)
+    r = secure_write(connect(host, '/ws?token=test-token'), 3)
     check('ws ?token= -> ok', r.get('status') == 'ok' and r.get('body') == 3, r)
-    r = secure_write(WebSocket(host, headers={'Authorization': 'Bearer test-token'}), 4)
+    r = secure_write(connect(host, headers={'Authorization': 'Bearer test-token'}), 4)
     check('ws bearer token -> ok', r.get('status') == 'ok' and r.get('body') == 4, r)
-    check('ws reads stay open', http.call('get', '/secure/secret', {}, ABSENT) == ('ok', 4))
+    check('ws reads stay open', call('get', '/secure/secret', {}, ABSENT) == ('ok', 4))
     time.sleep(0.5)
 
     # A reply larger than maxResponse (8 KB) streams as a fragmented message.
-    http.call('set', '/demo/tableRows', {}, 300)
-    c = WebSocket(host)
+    call('set', '/demo/tableRows', {}, 300)
+    c = connect(host)
     r = c.request('get', '/demo/table', timeout=10)
     rows = r.get('body') or []
     check(f'large reply streamed ({c.frames} frames)', r.get('status') == 'ok' and len(rows) == 300 and
@@ -311,10 +362,10 @@ def main():
     r = c.request('get', '/lamp/on')
     check('next reply after a streamed one', r.get('status') == 'ok' and c.frames == 1, r)
     c.close()
-    http.call('set', '/demo/tableRows', {}, 0)
+    call('set', '/demo/tableRows', {}, 0)
 
     # Plain HTTP can't subscribe.
-    code, data, _, _ = http.raw('GET', '/lamp')
+    code, data, _, _ = raw('GET', '/lamp')
     summary()
 
 
