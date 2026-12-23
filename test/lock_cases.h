@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -336,14 +337,17 @@ TEST(lock_background_concurrent) {
     // their replies while a fifth client reads the tree, under
     // ThreadSanitizer: no race on the jobs queue, the Pending replies or
     // the API's nodes; the jobs still run without the API lock.
-    Api api;
+    // Heap-allocated: the upload background thread can still be running when
+    // this case runs, and a stack Api would reuse its stack slot, merging
+    // TSan history for two different objects (tsan-fp-isolate pattern).
+    auto api = std::make_unique<Api>();
     int x = 1;
-    api.value("x", x);
+    api->value("x", x);
     std::atomic<bool> lockFree{true};
-    api.action("slow", [&](tesser::Call& call) {
+    api->action("slow", [&](tesser::Call& call) {
         tesser::Pending p = call.defer();
         CHECK(tesser::background([&api, &lockFree, p]() mutable {
-            if (api.mutex().heldByMe()) lockFree = false;  // the work runs off the lock
+            if (api->mutex().heldByMe()) lockFree = false;  // the work runs off the lock
             p.reply(7);
         }));
     });
@@ -351,7 +355,7 @@ TEST(lock_background_concurrent) {
     constexpr int kPer = 8;
     std::atomic<int> bad{0};
     auto run = [&](int) {
-        tesser::LocalClient c(api);
+        tesser::LocalClient c(*api);
         for (int i = 0; i < kPer; i++) {
             std::string got;
             c.set("/slow", "null", [&](Status s, JsonVariantConst v) {
@@ -367,7 +371,7 @@ TEST(lock_background_concurrent) {
     };
     std::vector<std::thread> threads;
     for (int i = 0; i < kThreads; i++) threads.emplace_back(run, i);
-    CHECK_EQ(cases::get(api, "/x").body, "1");  // the API isn't held for long
+    CHECK_EQ(cases::get(*api, "/x").body, "1");  // the API isn't held for long
     for (auto& t : threads) t.join();
     CHECK_EQ(bad.load(), 0);
     CHECK(lockFree.load());
