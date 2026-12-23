@@ -67,6 +67,14 @@ def main():
 
     def state(board, node):
         body = get(board, '/net/routes/state')
+        # The board answers a JSON string holding the state object
+        # (describeRoutes' value returns std::string), not the object
+        # itself; decode it, as e2e_failback_dedupe.py does.
+        if isinstance(body, str):
+            try:
+                body = json.loads(body)
+            except json.JSONDecodeError:
+                return {}
         return body.get(node, {}) if isinstance(body, dict) else {}
 
     def wait(cond, seconds):

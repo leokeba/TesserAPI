@@ -33,8 +33,11 @@ class FakeHttp:
         if path == '/net/mac':
             return 'ok', MAC_A if ':1' in self.base else MAC_B
         if path == '/net/routes/state':
+            # As the board answers it: a JSON string holding the state
+            # object (describeRoutes' value returns std::string), not the
+            # object itself -- e2e_routes.state() must decode it.
             state = {'routes': 2, 'route': 'udp', 'merged': 1, 'failed': 0, 'online': True}
-            return 'ok', {NAME_A: state, NAME_B: state}
+            return 'ok', json.dumps({NAME_A: state, NAME_B: state})
         if path == '/net/routes/stream':
             raised.append(('set', path))
             raise TimeoutError('stream set timed out')
@@ -81,6 +84,13 @@ def main():
           and 'FAIL a forwarded get over NowTP' in out.getvalue()
           and ('set', '/net/routes/stream') in raised and any(op == 'raw' for op, _ in raised),
           (escaped, code, raised, out.getvalue()[-400:]))
+    # The state polls read the string form: a board answering it must pass
+    # the state-dependent checks, not report {} for every node.
+    check('e2e_routes state: string-form state passes the state checks',
+          'PASS A has B over both routes' in out.getvalue()
+          and 'PASS B has A over both routes' in out.getvalue()
+          and 'PASS A uses UDP to B' in out.getvalue(),
+          out.getvalue()[-400:])
 
     return 0 if all(results) else 1
 
