@@ -14,8 +14,60 @@ namespace tesser {
 LineTransport::LineTransport(Api& api, Output output) : api_(api), output_(std::move(output)), files_(api) {}
 
 LineTransport::~LineTransport() {
+    leaveLogFanout();
     free(deferredLog_);
     api_.dropSubscriber(this);
+}
+
+namespace {
+// Lines taking part in the ESP_LOG fan-out (see LineTransport::joinLogFanout).
+// Function-local statics: no initialisation-order dependence on another
+// translation unit's globals (Arduino sketches declare transports globally).
+std::vector<LineTransport*>& logFanoutLines() {
+    static std::vector<LineTransport*> lines;
+    return lines;
+}
+Mutex& logFanoutMutex() {
+    static Mutex mutex(kRankLeaf, "line log fan-out");
+    return mutex;
+}
+}  // namespace
+
+void LineTransport::joinLogFanout() {
+    MutexGuard guard(logFanoutMutex());
+    for (const LineTransport* l : logFanoutLines())
+        if (l == this) return;
+    logFanoutLines().push_back(this);
+}
+
+void LineTransport::leaveLogFanout() {
+    MutexGuard guard(logFanoutMutex());
+    std::vector<LineTransport*>& lines = logFanoutLines();
+    for (auto it = lines.begin(); it != lines.end(); ++it) {
+        if (*it == this) {
+            lines.erase(it);
+            return;
+        }
+    }
+}
+
+bool LineTransport::deferLogAll(const char* data, size_t len) {
+    // Snapshot under the registry lock, then defer without it: deferLog()
+    // takes each line's own output lock, and a logging task must not hold
+    // the registry while a streaming reply's end is waiting on that lock.
+    std::vector<LineTransport*> lines;
+    {
+        MutexGuard guard(logFanoutMutex());
+        lines = logFanoutLines();
+    }
+    bool held = false;
+    for (LineTransport* l : lines) held = l->deferLog(data, len) || held;
+    return held;
+}
+
+size_t LineTransport::logFanoutCount() {
+    MutexGuard guard(logFanoutMutex());
+    return logFanoutLines().size();
 }
 
 bool LineTransport::notify(const std::string& message, Delivery) { return send(message, true); }

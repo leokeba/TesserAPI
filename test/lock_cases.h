@@ -191,6 +191,56 @@ TEST(uart_log_held_out_of_streaming_reply) {
     CHECK_EQ(line.droppedLogBytes(), size_t(0));
 }
 
+TEST(usb_log_fanout_held_only_on_streaming_line) {
+    // Scenario: both serial ports serve envelopes at once -- UART0 and the
+    // chip's own USB-Serial-JTAG (docs/DESIGN.md, "When the UART is also
+    // the console", extended to the USB port). One ESP_LOG line must go to
+    // both ports, each held by its own line: held in the streaming line's
+    // 2 KB buffer while its reply streams, written at once on the idle
+    // line. Neither reply may be corrupted, and nothing is dropped.
+    // Modelled here by one deferLogAll() call, from inside the UART line's
+    // output callback, as the shared ESP_LOG hook would make it.
+    Wide w;
+    std::string uartOut;
+    std::string usbOut;
+    bool once = true;
+    bool uartHeld = false;
+    bool uartHeldBeforeEnd = false;
+    tesser::LineTransport usbLine(w.api, [&](const char* d, size_t n) { usbOut.append(d, n); });
+    tesser::LineTransport uartLine(w.api, [&](const char* d, size_t n) {
+        uartOut.append(d, n);
+        if (once && uartOut.size() > 2000) {
+            once = false;
+            // One log line, fanned out to both lines, between pieces.
+            const char logLine[] = "I (12345) wifi:sta sta:retry\n";
+            uartHeld = tesser::LineTransport::deferLogAll(logLine, sizeof(logLine) - 1);
+            // Held on the UART line, not written into its reply yet.
+            uartHeldBeforeEnd = uartOut.find(logLine) == std::string::npos;
+        }
+    });
+    usbLine.joinLogFanout();
+    uartLine.joinLogFanout();
+    CHECK_EQ(tesser::LineTransport::logFanoutCount(), size_t(2));
+    std::string req = "{\"id\":2,\"op\":\"get\",\"path\":\"/\",\"view\":\"schema\"}\n";
+    uartLine.feed(req.data(), req.size());
+    CHECK(uartOut.size() > 8000);
+    CHECK(uartHeld);  // mid-stream: held on the UART line
+    CHECK(uartHeldBeforeEnd);
+    CHECK_EQ(usbOut, std::string("I (12345) wifi:sta sta:retry\n"));  // idle USB line: at once
+    size_t nl = uartOut.find('\n');
+    CHECK(nl != std::string::npos);
+    if (nl != std::string::npos) {
+        JsonDocument doc;
+        CHECK(!deserializeJson(doc, uartOut.substr(0, nl)));  // the whole reply, one line
+        CHECK_EQ(uartOut.substr(nl + 1), "I (12345) wifi:sta sta:retry\n");  // log after it
+    }
+    CHECK_EQ(uartLine.droppedLogBytes(), size_t(0));
+    CHECK_EQ(usbLine.droppedLogBytes(), size_t(0));
+    usbLine.leaveLogFanout();
+    uartLine.leaveLogFanout();
+    CHECK_EQ(tesser::LineTransport::logFanoutCount(), size_t(0));
+}
+
 TEST(uart_log_fragment_before_reply) {
     // Scenario: ESP_LOG reaches vprintf in fragments (header, then body),
     // so a log line can stop mid-line, without a '\n', just before a reply

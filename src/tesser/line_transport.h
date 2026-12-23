@@ -103,6 +103,17 @@ public:
     // console (UartTransport), which works before the UART's driver is
     // installed and may have a second output (USB). Set before any log.
     void logOutput(Output output) { logOutput_ = std::move(output); }
+    // ESP_LOG fan-out: a line whose port is a console joins, so one hook
+    // formats a log line once and deferLogAll() offers it to every joined
+    // line, each held by its own streaming state (docs/DESIGN.md, "When
+    // the UART is also the console"). Join/leave from the transport's
+    // begin()/end() (the destructor leaves too); deferLogAll() from
+    // logging tasks. Lines that never join get no log output.
+    void joinLogFanout();
+    void leaveLogFanout();
+    // True if any joined line held the line (it was streaming).
+    static bool deferLogAll(const char* data, size_t len);
+    static size_t logFanoutCount();
     size_t droppedLogBytes() const { return droppedLogBytes_; }
 
 private:
