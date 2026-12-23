@@ -78,6 +78,20 @@ def envelope_sender(request):
 
 
 def run_files(send, label, report, size=12000):
+    """File transfers; a transport or JSON error becomes a FAIL check.
+
+    As in run(), above: a timeout or dropped connection mid-transfer must
+    fail this check and let the caller reach its E2E summary, not abort
+    the run with a traceback. TimeoutError and ConnectionError are
+    OSError subclasses, as are socket.timeout and URLError.
+    """
+    try:
+        _run_files(send, label, report, size)
+    except (OSError, json.JSONDecodeError) as e:
+        report(f'{label}: transfer interrupted', False, repr(e))
+
+
+def _run_files(send, label, report, size=12000):
     """File transfers in upload/download envelopes (docs/DESIGN.md section
     10.1.1) against the firmware's /files/blob. send(fields) -> (status, body)
     sends one envelope (its id is the transport's business)."""
