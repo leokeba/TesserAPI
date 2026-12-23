@@ -2,7 +2,10 @@
 // envelopes (docs/DESIGN.md section 10.1.1), through FileSession.
 #pragma once
 
+#include <atomic>
+#include <chrono>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "datagram_cases.h"
@@ -471,6 +474,55 @@ TEST(file_envelope_resume) {
     // An opening at an offset isn't a reopen: it is refused, as before.
     CHECK(line.send("{\"op\":\"upload\",\"path\":\"/sys/firmware\",\"offset\":4,\"size\":9,\"filename\":\"b.bin\"}")
               .find("offset 0") != std::string::npos);
+}
+
+// A writer thread changes Config::transferIdleMs at runtime under
+// tesser::Lock (Api::Lock), while this line's session reopens its upload
+// (FileSession::upload's resume check) and ticks LineTransport::tick()
+// repeatedly. The reads of transferIdleMs must snapshot under the API lock
+// (as datagram_server.cpp does), so under ThreadSanitizer there is no race
+// between the write and either read.
+TEST(file_envelope_transfer_idle_ms_under_lock) {
+    Fixture f;
+    Line line(f.api);
+    // Opened with a name, and 4 bytes received.
+    CHECK(line.send("{\"op\":\"upload\",\"path\":\"/sys/firmware\",\"size\":8,\"filename\":\"fw.bin\",\"data\":\"YWJjZA==\"}")
+              .find("\"received\":4") != std::string::npos);
+    // A writer thread flips transferIdleMs under tesser::Lock while this
+    // thread reopens the upload (FileSession::upload's resume check reads
+    // it) and ticks the line (LineTransport::tick reads it). Both values
+    // are far past the elapsed time, so every reopen must resume from 4
+    // and no tick may expire the upload; under ThreadSanitizer the locked
+    // snapshots in the library are what keep the reads race-free.
+    std::atomic<bool> stop{false};
+    std::thread writer([&] {
+        bool high = false;
+        while (!stop.load()) {
+            {
+                tesser::Lock lock(f.api);
+                f.api.config().transferIdleMs = high ? 60000 : 30000;
+            }
+            high = !high;
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
+        }
+    });
+    for (int i = 0; i < 200; i++) {
+        CHECK_EQ(line.send("{\"op\":\"upload\",\"path\":\"/sys/firmware\",\"size\":8,\"filename\":\"fw.bin\","
+                           "\"data\":\"YWJjZA==\"}"),
+                 "{\"status\":\"ok\",\"body\":{\"received\":4,\"chunk\":2880}}");
+        line.t.tick(tesser::millis32());
+    }
+    stop = true;
+    writer.join();
+    {
+        tesser::Lock lock(f.api);
+        f.api.config().transferIdleMs = 30000;
+    }
+    CHECK_EQ(f.ram.aborted, 0);
+    CHECK(line.send("{\"op\":\"upload\",\"path\":\"/sys/firmware\",\"offset\":4,\"data\":\"ZWZnaA==\"}")
+              .find("\"bytes\":8") != std::string::npos);
+    CHECK_EQ(f.ram.data, "abcdefgh");
+    CHECK_EQ(f.ram.finished, 1);
 }
 
 TEST(file_envelope_transferring) {

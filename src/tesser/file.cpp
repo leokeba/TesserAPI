@@ -778,9 +778,17 @@ void FileSession::upload(JsonObjectConst envelope, std::string_view raw, std::st
     // before `received` are skipped, as for any chunk sent again.
     JsonVariantConst reopen = envelope["size"];
     bool resumed = false;
+    // Snapshot under the API lock, as in datagram_server.cpp: a caller
+    // changing Config::transferIdleMs takes that lock (Api::Lock), so this
+    // read must too, or it races the write from another task.
+    uint32_t idleMs = 0;
+    {
+        MutexGuard guard(api_.mutex());
+        idleMs = api_.config().transferIdleMs;
+    }
     if (reopen.is<uint64_t>() && offset == 0 && state_ && state_->upload && state_->path == path &&
         state_->size == static_cast<int64_t>(reopen.as<uint64_t>()) && !state_->transfer.relay() &&
-        !state_->transfer.expireIfIdle(millis32(), api_.config().transferIdleMs) && state_->transfer.active()) {
+        !state_->transfer.expireIfIdle(millis32(), idleMs) && state_->transfer.active()) {
         JsonVariantConst filename = envelope["filename"];
         resumed = filename.isNull() ? state_->name.empty() : filename.is<const char*>() && text(filename) == state_->name;
     }
