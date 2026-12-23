@@ -1,5 +1,7 @@
 #include "tesser/transports/uart_transport.h"
 
+#include "tesser/transports/line_reader.h"
+
 #if defined(ESP_PLATFORM) && !defined(ARDUINO)
 
 #include <stdarg.h>
@@ -158,28 +160,16 @@ void UartTransport::taskEntry(void* arg) {
         vTaskDelete(nullptr);
         return;
     }
-    char buf[128];
-    while (self->running_) {
-        // Block for the first byte only, then drain what's already buffered:
-        // asking for a full buffer would add the timeout to every request.
-        int n = uart_read_bytes(self->port_, buf, 1, pdMS_TO_TICKS(50));
-        if (n <= 0) {
-            // The line's time-driven work on the quiet: an idle transfer
-            // expires within Config::transferIdleMs (FileSession::
-            // expireIfIdle()), so an interrupted upload leaves the device no
-            // longer Updating without a next claim on the path.
-            self->line_.tick(millis32());
-            continue;
-        }
-        self->line_.feed(buf, 1);
-        size_t buffered = 0;
-        while (uart_get_buffered_data_len(self->port_, &buffered) == ESP_OK && buffered > 0) {
-            size_t chunk = buffered < sizeof(buf) ? buffered : sizeof(buf);
-            n = uart_read_bytes(self->port_, buf, static_cast<uint32_t>(chunk), 0);
-            if (n <= 0) break;
-            self->line_.feed(buf, static_cast<size_t>(n));
-        }
-    }
+    // No event queue: the shared polling loop (line_reader.h) -- the
+    // USB-Serial-JTAG transport feeds its line the same way.
+    uart_port_t port = self->port_;
+    detail::readLineLoop(self->line_,
+                         [port](char* buf, size_t max, uint32_t timeoutMs) -> size_t {
+                             int n = uart_read_bytes(port, buf, static_cast<uint32_t>(max),
+                                                     pdMS_TO_TICKS(timeoutMs));
+                             return n > 0 ? static_cast<size_t>(n) : 0;
+                         },
+                         self->running_);
     self->task_ = nullptr;
     vTaskDelete(nullptr);
 }
