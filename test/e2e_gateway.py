@@ -20,7 +20,7 @@ import urllib.error
 
 import conformance
 from conformance import ABSENT, Http
-from e2e_ws import WebSocket
+from e2e_ws import DeadSocket, WebSocket
 
 
 class Prefixed:
@@ -65,6 +65,16 @@ def main():
             return a.raw(method, path, query, body, headers)
         except (OSError, urllib.error.URLError) as e:
             return None, repr(e).encode(), {}, 0.0
+
+    def connect(host):
+        # A refused connection must fail the checks that use it, not
+        # abort the run: DeadSocket answers every request with the
+        # error sentinel (e2e_ws.WebSocket.request is guarded too).
+        try:
+            return WebSocket(host)
+        except OSError as e:
+            check('WebSocket connect', False, repr(e))
+            return DeadSocket()
 
     mac_b = setup('B /net/mac', lambda: b.call('get', '/net/mac', {}, ABSENT)[1])
     if mac_b is None:
@@ -128,7 +138,7 @@ def main():
     check('mirror in parent read', (top.get('peer') or {}).get('lamp', {}).get('brightness') == 33, top)
 
     # Subscribers on A get B's changes and events.
-    ws = WebSocket(ip_a)
+    ws = connect(ip_a)
     r = ws.request('sub', '/', keys='peer', interval=0)
     check('sub on gateway', r['status'] == 'ok', r)
     t0 = time.time()
@@ -159,7 +169,7 @@ def main():
 
     # Forwarded subscriptions: two WebSocket clients on A share one upstream
     # subscription to B, each with its own filter.
-    ws1, ws2 = WebSocket(ip_a), WebSocket(ip_a)
+    ws1, ws2 = connect(ip_a), connect(ip_a)
     t0 = time.time()
     r1 = ws1.request('sub', base + '/lamp', keys='brightness', timeout=5)
     first_ms = (time.time() - t0) * 1000
@@ -188,7 +198,7 @@ def main():
 
     # File transfers below a remote node are relayed to it: envelopes over
     # WebSocket on A, each reply deferred until B's comes...
-    ws = WebSocket(ip_a)
+    ws = connect(ip_a)
     relayed = conformance.envelope_sender(lambda op, path, **kw: ws.request(op, base + path, timeout=15, **kw))
     conformance.run_files(relayed, 'relayed ws files', check, size=20000)
     # ...and raw bytes over HTTP, which first asks B whether the path is a file.

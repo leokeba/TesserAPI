@@ -22,6 +22,7 @@ MAC_B = '02:00:00:00:00:0b'
 NAME_B = 'tesser-' + MAC_B.replace(':', '')[-4:]
 DEVICE_B = MAC_B.replace(':', '')
 raised = []  # (method, path) the fake board died on, in order
+connect_raised = []  # hosts whose first WebSocket connect failed
 
 
 class FakeHttp:
@@ -67,7 +68,9 @@ class FakeHttp:
 
 class FakeWebSocket:
     def __init__(self, host):
-        pass
+        if not connect_raised:
+            connect_raised.append(host)
+            raise ConnectionError('connect failed')
 
     def request(self, op, path, **kw):
         return {'status': 'ok', 'body': {'brightness': 128, 'label': 'desk',
@@ -111,6 +114,7 @@ def main():
           escaped is None and code == 1 and 'E2E pass=' in out.getvalue()
           and 'FAIL relayed HTTP upload' in out.getvalue()
           and 'FAIL gateway GET latency probe' in out.getvalue()
+          and 'FAIL sub on gateway' in out.getvalue() and bool(connect_raised)
           and any(m == 'PUT' for m, _ in raised) and any(m == 'GET' for m, _ in raised),
           (escaped, code, raised, out.getvalue()[-400:]))
 
