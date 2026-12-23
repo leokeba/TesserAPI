@@ -540,6 +540,17 @@ TEST(upload_on_the_background_task) {
         CHECK_EQ(status.load(), static_cast<int>(Status::Ok));
         CHECK_EQ(up.acknowledged(), 3000u);
     }
+    // Drain the background task before returning: the Upload destructor
+    // above posted its stop() step there, and a step can still be running
+    // when this case ends. The background queue is FIFO, so a sentinel
+    // posted now runs only after every job posted so far (done() is
+    // terminal, so no step posts more after it); waiting for it gives a
+    // happens-before edge, so later tests reusing this case's stack or
+    // heap slots do not race the still-running background thread in TSan.
+    std::atomic<bool> drained{false};
+    CHECK(tesser::background([&] { drained.store(true); }));
+    for (int i = 0; i < 10000 && !drained.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    CHECK(drained.load());
     {
         std::lock_guard<std::recursive_mutex> lock(t.mutex);
         CHECK_EQ(r.got, r.big);
