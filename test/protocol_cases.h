@@ -271,6 +271,34 @@ TEST(protocol_ws_off_warns_when_requested) {
     CHECK(tesser::http::webSocketOffWarning(nullptr).empty());
 }
 
+// Scenario (copied from protocol_ws_off_warns_when_requested above): the
+// same build, CONFIG_HTTPD_WS_SUPPORT off, but this time advertise() runs.
+// It must not publish a "ws" TXT record for a route that is not served:
+// a browser that discovers it would try a WebSocket that never answers.
+// HttpServer is ESP_PLATFORM-only, so this case exercises the
+// host-visible decision behind the TXT record.
+TEST(protocol_ws_off_not_advertised) {
+    using tesser::EnvelopeCall;
+    using Kind = EnvelopeCall::Kind;
+    auto read = [](const char* text, uint8_t takes, EnvelopeCall& call, JsonDocument& doc) {
+        tesser::parseEnvelope(std::string_view(text), doc, 8, takes, call);
+    };
+    constexpr uint8_t all = tesser::kTakesAuth | tesser::kTakesFiles;
+    {
+        JsonDocument doc;
+        EnvelopeCall c;
+        read("{\"id\":7,\"op\":\"get\",\"path\":\"/a\"}", all, c, doc);
+        CHECK(c.status == Status::Ok && c.kind == Kind::Request);
+        CHECK(c.request.path == "/a");
+    }
+    // The advertisement decision advertise() takes: a requested URI is
+    // published only when CONFIG_HTTPD_WS_SUPPORT is compiled in.
+    CHECK(!tesser::http::webSocketAdvertised("/ws", false));
+    CHECK(tesser::http::webSocketAdvertised("/ws", true));
+    CHECK(!tesser::http::webSocketAdvertised(nullptr, true));
+    CHECK(!tesser::http::webSocketAdvertised(nullptr, false));
+}
+
 TEST(protocol_client_token_rechecked) {
     tesser::Api api;
     api.authenticate(tesser::TokenCheck([](std::string_view token, const tesser::Client& client) {

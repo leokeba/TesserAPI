@@ -173,6 +173,8 @@ std::string webSocketOffWarning(const char* uri) {
            " but CONFIG_HTTPD_WS_SUPPORT is off; enable it (menuconfig on ESP-IDF) or WebSocket clients will poll over HTTP";
 }
 
+bool webSocketAdvertised(const char* uri, bool compiledIn) { return uri != nullptr && compiledIn; }
+
 bool AsyncHandoff::replyEnded() {
     // Set the reply bit; answer only if the handler's bit was already set.
     return (bits_.fetch_or(0x1) & 0x2) != 0;

@@ -25,8 +25,11 @@ esp_err_t HttpServer::advertise(const char* instance, const char* hostname) {
     size_t n = 0;
     txt[n++] = {"api", api.c_str()};
 #if CONFIG_HTTPD_WS_SUPPORT
-    if (wsUri_) txt[n++] = {"ws", wsUri_};  // only when the route is served
+    const bool wsCompiledIn = true;
+#else
+    const bool wsCompiledIn = false;
 #endif
+    if (http::webSocketAdvertised(wsUri_, wsCompiledIn)) txt[n++] = {"ws", wsUri_};
     if (!id.empty()) txt[n++] = {"id", id.c_str()};
     if (mdns_service_exists("_tesser", "_tcp", nullptr)) mdns_service_remove("_tesser", "_tcp");
     return mdns_service_add(instance, "_tesser", "_tcp", port_, txt, n);  // the TXT is copied

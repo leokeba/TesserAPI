@@ -79,6 +79,11 @@ bool bodyFramingUnderstood(std::string_view transferEncoding);
 // the support is off, so an application that forgot the option hears about
 // it at boot instead of silently serving no WebSocket.
 std::string webSocketOffWarning(const char* uri);
+// Whether a WebSocket requested at `uri` may be advertised (as an mDNS
+// "ws" TXT record): only when it was requested and
+// CONFIG_HTTPD_WS_SUPPORT is compiled in, so a discovered route is one
+// that actually answers.
+bool webSocketAdvertised(const char* uri, bool compiledIn);
 
 }  // namespace http
 }  // namespace tesser
