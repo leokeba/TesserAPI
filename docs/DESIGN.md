@@ -65,9 +65,9 @@ struct Lamp { bool on = false; int brightness = 128; } lamp;
 
 void setup() {
     auto& l = api.object("lamp");
-    l.value("on", lamp.on);                                    // read/write, bound to a variable
+    auto& on = l.value("on", lamp.on);                         // read/write, bound to a variable
     l.value("brightness", lamp.brightness).range(0, 255);      // validated on write
-    l.action("toggle", [] { lamp.on = !lamp.on; });            // no argument, no result
+    l.action("toggle", [&on] { lamp.on = !lamp.on; on.changed(); });  // no argument, no result
     l.value("temperature", [] { return readTemp(); });         // getter only: read-only
     l.value("version", "1.2.0");                               // constant: read-only
 }
