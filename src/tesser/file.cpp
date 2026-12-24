@@ -402,8 +402,11 @@ bool FileTransfer::flushRelay(Reply& reply, bool all) {
     size_t chunk = relay_->chunk();
     size_t n = all || !chunk ? relayBuf_.size() : relayBuf_.size() / chunk * chunk;
     if (!n) return true;
-    std::vector<uint8_t> part(relayBuf_.begin(), relayBuf_.begin() + static_cast<std::ptrdiff_t>(n));
-    relayBuf_.erase(relayBuf_.begin(), relayBuf_.begin() + static_cast<std::ptrdiff_t>(n));
+    // The part takes the buffer over; only the tail (less than a chunk) is copied.
+    std::vector<uint8_t> tail(relayBuf_.begin() + static_cast<std::ptrdiff_t>(n), relayBuf_.end());
+    std::vector<uint8_t> part = std::move(relayBuf_);
+    part.resize(n);
+    relayBuf_ = std::move(tail);
     JsonDocument body;
     Status s = waitFor(*relay_, [&](FileRelay::Done d) { relay_->write(std::move(part), std::move(d)); }, body);
     if (s != Status::Ok) {

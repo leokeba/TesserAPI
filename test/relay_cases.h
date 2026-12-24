@@ -10,6 +10,7 @@
 #include "datagram_cases.h"
 #include "file_envelope_cases.h"
 #include "memory_cases.h"
+#include "tesser/testing/heap_limit.h"
 
 namespace relay_cases {
 
@@ -1125,6 +1126,40 @@ TEST(relay_waiting) {
         CHECK(f.openDownload("/dev/sys/config", admin, r2) == FileTransfer::Open::Ok);
     }
     CHECK_EQ(r.gateway.pending(), 0);
+}
+
+TEST(relay_flush_hands_chunk_over) {
+    // A relayed upload in whole chunks: flushRelay() must hand its buffer
+    // over instead of copying the chunk (docs/DESIGN.md section 15). At the
+    // default maxRequestBody both sides take 2880-byte chunks, so a copy
+    // holds the chunk twice while the peer answers.
+    Threaded t;
+    Rig& r = *t.rig;
+    {
+        std::lock_guard<std::recursive_mutex> lock(t.mutex);  // the pump stays out of the rig
+        size_t def = tesser::Config{}.maxRequestBody;
+        r.gateway.config().maxRequestBody = def;
+        r.device.api.config().maxRequestBody = def;
+    }
+    tesser::Client admin;
+    admin.authenticated = true;
+    std::string data(8640, 'u');
+    FileTransfer f(r.gateway, FileTransfer::Remotes::Wait);
+    tesser::StringReply reply;
+    CHECK(f.openUpload("/dev/big", admin, data.size(), reply, "b.txt") == FileTransfer::Open::Ok);
+    size_t start = tesser::testing::heapUsed();
+    tesser::testing::resetHeapPeak();
+    for (size_t at = 0; at < data.size();) {
+        size_t n = data.size() - at < 1024 ? data.size() - at : 1024;
+        CHECK(f.write(reinterpret_cast<const uint8_t*>(data.data() + at), n, reply));
+        at += n;
+    }
+    f.finish(reply);
+    size_t growth = tesser::testing::heapPeak() - start;
+    CHECK_EQ(reply.body, "null");
+    CHECK_EQ(r.got, data);
+    // Measured on the host: 15030 B before, 12030 B after; halfway between.
+    CHECK(growth < size_t(13530));
 }
 
 TEST(relay_threaded_frames_one_lock) {
