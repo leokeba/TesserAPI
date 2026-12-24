@@ -5,6 +5,7 @@
 #include "tesser/api.h"
 #include "tesser/budget.h"
 #include "tesser/call.h"
+#include "tesser/detail/comma_list.h"
 #include "tesser/detail/lazy_patch.h"
 #include "tesser/detail/remote_json.h"
 #include "tesser/envelope.h"
@@ -52,24 +53,10 @@ void writeLimited(JsonWriter& w, JsonVariantConst v, int depth) {
     }
 }
 
-bool inList(std::string_view list, std::string_view name) {
-    size_t pos = 0;
-    while (pos <= list.size()) {
-        size_t comma = list.find(',', pos);
-        if (comma == std::string_view::npos) comma = list.size();
-        std::string_view item = list.substr(pos, comma - pos);
-        while (!item.empty() && item.front() == ' ') item.remove_prefix(1);
-        while (!item.empty() && item.back() == ' ') item.remove_suffix(1);
-        if (item == name) return true;
-        pos = comma + 1;
-    }
-    return false;
-}
-
 bool passes(const Subscription& sub, JsonString key) {
     std::string_view k(key.c_str(), key.size());
-    if (!sub.keys.empty() && !inList(sub.keys, k)) return false;
-    if (!sub.exclude.empty() && inList(sub.exclude, k)) return false;
+    if (!sub.keys.empty() && !detail::listContains(sub.keys, k)) return false;
+    if (!sub.exclude.empty() && detail::listContains(sub.exclude, k)) return false;
     return true;
 }
 
@@ -77,16 +64,10 @@ int depthOf(const Subscription& sub) { return sub.depth < 0 ? 255 : sub.depth; }
 
 std::vector<std::string> listItems(std::string_view list) {
     std::vector<std::string> out;
-    size_t pos = 0;
-    while (pos <= list.size()) {
-        size_t comma = list.find(',', pos);
-        if (comma == std::string_view::npos) comma = list.size();
-        std::string_view item = list.substr(pos, comma - pos);
-        while (!item.empty() && item.front() == ' ') item.remove_prefix(1);
-        while (!item.empty() && item.back() == ' ') item.remove_suffix(1);
-        if (!item.empty()) out.emplace_back(item);
-        pos = comma + 1;
-    }
+    detail::forEachItem(list, [&](std::string_view item) {
+        out.emplace_back(item);
+        return true;
+    });
     return out;
 }
 
