@@ -601,7 +601,10 @@ These transports are message-based and two-way, so they share one JSON envelope.
 - **Unknown envelope keys** are ignored, for forward compatibility, unless the envelope is strict (`"v"`, §10.1.2).
 - **Response:** the response is written as a stream: `{"id":…,"status":"…","body":` followed by the body and then `}`.
   - **Buffered** (NowTP, and every deferred or queued reply): the envelope is sent whole, up to `maxResponse`. A larger body is replaced with a `too_large` error.
-  - **Streamed** (serial and WebSocket, for replies sent while the request is handled): `EnvelopeReply::stream()` sends the envelope in 1 KB pieces as it is rendered, so its size isn't limited and memory stays bounded. An error found before the first piece is out still replaces the reply. After that, a failed piece stops the rendering, and nothing more goes out on its connection - not even an empty final piece; the connection is closed (the same rule as a chunked HTTP reply's failed piece, section 10.2).
+  - **Streamed** (serial, Bluetooth and WebSocket, for replies sent while the request is handled): `EnvelopeReply::stream()` sends the envelope in 1 KB pieces as it is rendered, so its size isn't limited and memory stays bounded.
+    An error found before the first piece is out still replaces the reply.
+    On WebSocket, after that a failed piece stops the rendering, and nothing more goes out on its connection - not even an empty final piece; the connection is closed (the same rule as a chunked HTTP reply's failed piece, §10.2).
+    On a line, `LineTransport::sendPiece()` always reports success (`LineTransport::Output` returns void), so rendering runs on: a piece the link can't carry is lost, the line still ends with its newline, and the client sees a line that doesn't parse, as with noise (§10.4, §10.6).
 - **Framing** is the transport's job:
   - Serial: one envelope per line (`\n`). Non-JSON lines from the log are ignored by clients.
   - NowTP and UDP: one envelope per message.
