@@ -2,7 +2,9 @@
 // (docs/DESIGN.md section 10.1.2).
 #pragma once
 
+#include <atomic>
 #include <string>
+#include <thread>
 
 #include "core_cases.h"
 #include "remote_cases.h"
@@ -357,6 +359,53 @@ TEST(protocol_ws_frame_admission) {
     // One below: the room is SIZE_MAX, which the byte budget then refuses.
     CHECK(admitWsFrame(SIZE_MAX - 1, SIZE_MAX, room));
     CHECK_EQ(room, SIZE_MAX);
+}
+
+TEST(protocol_async_handoff) {
+    // Scenario: a deferred HTTP reply that ends as the handler turns async.
+    // DeferredHttpReply::end() reads asyncReady then gives `done`, while
+    // serve() stores asyncReady then tries to take `done`; if the reply's
+    // read comes before httpd's store and its give after httpd's take,
+    // neither side calls answerAsync() and the client gets a 504 after
+    // deferTimeoutMs although the reply was there. The handoff must make
+    // exactly one of replyEnded() and handlerReady() return true, in
+    // either call order and when the two sides race from two threads.
+    using tesser::http::AsyncHandoff;
+    // Reply first: it finds no handler bit, the handler then finds the
+    // reply's, so exactly the second call answers.
+    {
+        AsyncHandoff handoff;
+        CHECK(!handoff.replyEnded());
+        CHECK(handoff.handlerReady());
+    }
+    // Handler first: the mirror image.
+    {
+        AsyncHandoff handoff;
+        CHECK(!handoff.handlerReady());
+        CHECK(handoff.replyEnded());
+    }
+#if !defined(ESP_PLATFORM)
+    // Both sides racing from two threads started together: still exactly
+    // one of the two calls answers, whichever lands second.
+    for (int i = 0; i < 1000; ++i) {
+        AsyncHandoff handoff;
+        bool replyWon = false;
+        bool handlerWon = false;
+        std::atomic<bool> go{false};
+        std::thread reply([&] {
+            while (!go.load()) std::this_thread::yield();
+            replyWon = handoff.replyEnded();
+        });
+        std::thread handler([&] {
+            while (!go.load()) std::this_thread::yield();
+            handlerWon = handoff.handlerReady();
+        });
+        go.store(true);
+        reply.join();
+        handler.join();
+        CHECK(replyWon != handlerWon);
+    }
+#endif
 }
 
 TEST(protocol_http_body_framing) {

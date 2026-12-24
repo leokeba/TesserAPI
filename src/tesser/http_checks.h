@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <atomic>
 #include <string>
 #include <string_view>
 
@@ -41,6 +42,19 @@ std::string contentDisposition(std::string_view name);
 // as SIZE_MAX, where len + 1 would wrap to 0 — a reservation of nothing,
 // then an allocation of len bytes. `room` receives len + 1 when admitted.
 bool admitWsFrame(size_t len, size_t limit, size_t& room);
+// One-shot handoff between a deferred reply ending and the handler turning
+// async: each side sets its own bit and returns true only if the other bit
+// was already set, so exactly one of the two calls answers, whatever the
+// order. (A check-then-act on separate flags lets both sides miss each
+// other and neither answer.)
+class AsyncHandoff {
+public:
+    bool replyEnded();
+    bool handlerReady();
+
+private:
+    std::atomic<uint8_t> bits_{0};
+};
 // Whether a request's Transfer-Encoding announces a body the server can
 // read: understood when the coding list is empty or blank, and not
 // understood -- so serve() refuses the request with 501 -- when it names any

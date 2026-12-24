@@ -144,5 +144,15 @@ bool bodyFramingUnderstood(std::string_view te) {
     return true;
 }
 
+bool AsyncHandoff::replyEnded() {
+    // Set the reply bit; answer only if the handler's bit was already set.
+    return (bits_.fetch_or(0x1) & 0x2) != 0;
+}
+
+bool AsyncHandoff::handlerReady() {
+    // Set the handler bit; answer only if the reply's bit was already set.
+    return (bits_.fetch_or(0x2) & 0x1) != 0;
+}
+
 }  // namespace http
 }  // namespace tesser
