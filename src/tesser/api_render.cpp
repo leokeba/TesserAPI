@@ -275,8 +275,7 @@ void Handler::renderChildren(JsonWriter& w, const Object& o, int depth, const Fi
                 }
                 if (view == View::Value && c->type() == NodeType::Remote && !req_.query.remotes) continue;
                 if (!readable(*c)) continue;
-                if (!f.keys.empty() && !listContains(f.keys, c->name())) continue;
-                if (!f.exclude.empty() && listContains(f.exclude, c->name())) continue;
+                if (!passesKeys(f.keys, f.exclude, c->name())) continue;
                 w.key(c->name());
                 renderAny(w, *c, depth - 1, Filter(), view);
                 yieldPoint();
