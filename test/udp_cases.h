@@ -231,6 +231,37 @@ TEST(udp_onqueued_cleared_after_stop) {
     CHECK_EQ(wakes, 2);
 }
 
+TEST(udp_onqueued_app_hook_survives_failed_begin) {
+    // Scenario: a failed begin() — the receive task would not start, after
+    // the worker's hook was installed (udp_transport.cpp, failed-begin
+    // cleanup) — must clear that hook, as end() does. But a failed begin()
+    // that never installed a worker hook (Tasks::None/Receive, or the
+    // worker itself would not start) must leave an application's own
+    // onQueued hook alone, or poll() never hears of queued work.
+    Pair p;
+    int wakes = 0;
+    bool own = true;  // begin(Tasks::Both) installed the worker's hook
+    p.server.onQueued([&wakes] { wakes++; });
+    p.server.endpoint().wake();
+    CHECK_EQ(wakes, 1);
+    CHECK(own);
+    // Failed begin(): the receive task would not start, so the cleanup
+    // clears the worker's hook it had just installed.
+    p.server.clearOwnedOnQueued(own);
+    CHECK(!own);
+    p.server.endpoint().wake();
+    CHECK_EQ(wakes, 1);
+    // Failed begin() with no worker hook installed (Tasks::None/Receive,
+    // or the worker itself would not start): the application's own hook
+    // is left alone by the same cleanup.
+    own = false;
+    p.server.onQueued([&wakes] { wakes++; });
+    p.server.clearOwnedOnQueued(own);
+    CHECK(!own);
+    p.server.endpoint().wake();
+    CHECK_EQ(wakes, 2);
+}
+
 TEST(udp_fragments) {
     // Small fragments: the schema takes many datagrams each way.
     UdpLink::Options o;
