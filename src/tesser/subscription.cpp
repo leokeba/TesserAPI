@@ -6,6 +6,7 @@
 #include "tesser/api.h"
 #include "tesser/budget.h"
 #include "tesser/call.h"
+#include "tesser/detail/comma_list.h"
 #include "tesser/detail/forwarded.h"
 #include "tesser/detail/lazy_patch.h"
 #include "tesser/remote.h"
@@ -39,23 +40,9 @@ bool findPath(const Object& o, const Node* target, std::string& path) {
     return false;
 }
 
-bool inList(std::string_view list, std::string_view name) {
-    size_t pos = 0;
-    while (pos <= list.size()) {
-        size_t comma = list.find(',', pos);
-        if (comma == std::string_view::npos) comma = list.size();
-        std::string_view item = list.substr(pos, comma - pos);
-        while (!item.empty() && item.front() == ' ') item.remove_prefix(1);
-        while (!item.empty() && item.back() == ' ') item.remove_suffix(1);
-        if (item == name) return true;
-        pos = comma + 1;
-    }
-    return false;
-}
-
 bool passesFilter(const Subscription& sub, std::string_view name) {
-    if (!sub.keys.empty() && !inList(sub.keys, name)) return false;
-    if (!sub.exclude.empty() && inList(sub.exclude, name)) return false;
+    if (!sub.keys.empty() && !detail::listContains(sub.keys, name)) return false;
+    if (!sub.exclude.empty() && detail::listContains(sub.exclude, name)) return false;
     return true;
 }
 
