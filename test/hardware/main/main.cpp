@@ -42,6 +42,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "soc/soc_caps.h"
 #include "freertos/task.h"
 
 void startNetwork(tesser::Api& api);
@@ -156,6 +157,12 @@ tesser::Node* g_secureNode;
 tesser::Node* g_secretNode;
 tesser::NvsStorage* g_storage;
 tesser::UartTransport* g_uart;
+// Guarded like the transport itself (usb_serial_jtag_transport.h):
+// ESP-IDF only, chips with a USB-Serial-JTAG port, ESP-IDF 5.3 or later.
+#if defined(ESP_PLATFORM) && !defined(ARDUINO) && defined(SOC_USB_SERIAL_JTAG_SUPPORTED) && \
+    ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 3, 0)
+tesser::UsbSerialJtagTransport* g_usb;
+#endif
 
 // Rows of a table whose full read (about 11 KB at 300 rows) exceeds
 // Config::maxResponse:
@@ -363,6 +370,14 @@ void serveDemo() {
     printf("PERSIST loaded=%d boots=%u name=%s\n", int(loaded), unsigned(g_boots), g_settingName);
     g_uart = new tesser::UartTransport(g_demo->api);
     esp_err_t err = g_uart->begin();
+#if defined(ESP_PLATFORM) && !defined(ARDUINO) && defined(SOC_USB_SERIAL_JTAG_SUPPORTED) && \
+    ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 3, 0)
+    // The chip's own USB port, beside UART0 (test/probe_usb_log.py).
+    // begin() joins the console log hook itself, so a log line never
+    // lands inside a USB reply either.
+    g_usb = new tesser::UsbSerialJtagTransport(g_demo->api);
+    printf("USB err=%d\n", int(g_usb->begin()));
+#endif
     // UART0 is also the console: keep logs from interleaving with replies.
     esp_log_level_set("*", ESP_LOG_WARN);
     printf("SERVING err=%d\n", int(err));
