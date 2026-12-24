@@ -248,6 +248,19 @@ struct Waited {
     std::vector<uint8_t> data;  // a download's chunk, decoded
 };
 
+// Waits for a started relay call, false on timeout. The relay always
+// answers, after its attempts. This only guards against calls dropped
+// without an answer (their remote node destroyed).
+bool waited(FileRelay& relay, Waited& w) {
+    for (int round = 0; !w.signal.take(relay.patienceMs()); round++) {
+        if (round > 0 || !relay.busy()) {
+            if (w.signal.take(100)) break;
+            return false;
+        }
+    }
+    return true;
+}
+
 Status waitFor(FileRelay& relay, const std::function<void(FileRelay::Done)>& start, JsonDocument& body) {
     auto w = std::make_shared<Waited>();
     start([w](Status s, JsonVariantConst b) {
@@ -255,14 +268,9 @@ Status waitFor(FileRelay& relay, const std::function<void(FileRelay::Done)>& sta
         w->body.set(b);
         w->signal.give();
     });
-    // The relay always answers, after its attempts. This only guards
-    // against calls dropped without an answer (their remote node destroyed).
-    for (int round = 0; !w->signal.take(relay.patienceMs()); round++) {
-        if (round > 0 || !relay.busy()) {
-            if (w->signal.take(100)) break;
-            body.clear();
-            return Status::Timeout;
-        }
+    if (!waited(relay, *w)) {
+        body.clear();
+        return Status::Timeout;
     }
     body = std::move(w->body);
     return w->status;
@@ -297,12 +305,9 @@ Status waitForChunk(FileRelay& relay, uint64_t offset, JsonDocument& body, std::
         }
         w->signal.give();
     });
-    for (int round = 0; !w->signal.take(relay.patienceMs()); round++) {
-        if (round > 0 || !relay.busy()) {
-            if (w->signal.take(100)) break;
-            body.clear();
-            return Status::Timeout;
-        }
+    if (!waited(relay, *w)) {
+        body.clear();
+        return Status::Timeout;
     }
     body = std::move(w->body);
     data = std::move(w->data);
