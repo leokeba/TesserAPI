@@ -499,16 +499,12 @@ void LineTransport::flush() {
 }
 
 void LineTransport::tick(uint32_t nowMs) {
-    // Snapshot under the API lock, as in datagram_server.cpp: a caller
-    // changing Config::transferIdleMs takes that lock (Api::Lock), so this
-    // read must too, or it races the write from another task. The lock is
-    // held only for this one field, so a tick waits at most for a caller
-    // already inside a locked section, as any other API-lock read does.
-    uint32_t idleMs = 0;
-    {
-        MutexGuard guard(api_.mutex());
-        idleMs = api_.config().transferIdleMs;
-    }
+    // Read under the API lock, which a caller changing it holds, but never
+    // waiting for it: end() waits for the task that ticks, and may be called
+    // with the lock held. Taken by another task, the next tick looks.
+    if (!api_.mutex().tryLock()) return;
+    uint32_t idleMs = api_.config().transferIdleMs;
+    api_.mutex().unlock();
     files_.expireIfIdle(nowMs, idleMs);
 }
 

@@ -529,6 +529,35 @@ TEST(file_envelope_transfer_idle_ms_under_lock) {
     CHECK_EQ(f.ram.finished, 1);
 }
 
+// A transport's end() waits for the task that ticks its line, and may be
+// called with the API lock held: a tick that waited for the lock would
+// deadlock (it did on a board, with UartTransport).
+TEST(file_envelope_tick_never_waits_for_the_lock) {
+    Fixture f;
+    f.api.config().transferIdleMs = 1;
+    Line line(f.api);
+    CHECK(line.send("{\"op\":\"upload\",\"path\":\"/sys/firmware\",\"size\":8,\"data\":\"YWJjZA==\"}")
+              .find("\"received\":4") != std::string::npos);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    std::atomic<bool> ticked{false};
+    std::thread ticker;
+    bool returned = false;
+    {
+        tesser::Lock lock(f.api);
+        ticker = std::thread([&] {
+            line.t.tick(tesser::millis32());
+            ticked = true;
+        });
+        for (int i = 0; i < 100 && !ticked; i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        returned = ticked;
+    }
+    ticker.join();
+    CHECK(returned);
+    CHECK_EQ(f.ram.aborted, 0);  // skipped: the lock was taken
+    line.t.tick(tesser::millis32());
+    CHECK_EQ(f.ram.aborted, 1);
+}
+
 TEST(file_envelope_transferring) {
     // transferring(): a transfer under way, not one abandoned.
     Fixture f;
