@@ -644,11 +644,7 @@ void Api::emitEvent(std::string_view path, const std::function<void(JsonWriter&)
     std::string base;
     StringSink sink(base, 0, true);  // guarded: refused on a short heap
     JsonWriter w(sink);
-    bool built = false;
-    if (room) {
-        render(w, path);
-        built = w.ok();
-    }
+    bool rendered = false, built = false;
 
     Access need = readNeed(*this, path);
 
@@ -673,6 +669,11 @@ void Api::emitEvent(std::string_view path, const std::function<void(JsonWriter&)
         if (!room) return nullptr;
         auto held = std::make_shared<Held>();
         if (wire.empty()) {
+            if (!rendered) {
+                rendered = true;
+                render(w, path);
+                built = w.ok();
+            }
             if (!built || !growFor(held->text, base.size() + 48)) return nullptr;
             held->text = base;
         } else {

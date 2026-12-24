@@ -82,6 +82,59 @@ TEST(sub_events_with_a_hint) {
     CHECK_EQ(tesser::parseEnvelope(text, doc, 16, r, id, message), Status::BadRequest);
 }
 
+// An event nobody wants is not rendered: the payload writer runs only
+// when a subscriber that passes every filter asks for the event's own
+// path (the shared `base` in emitEvent), once for however many share it.
+TEST(sub_event_not_rendered_without_events) {
+    Api api;
+    tesser::EventNode& line = api.object("log").event("line");
+    FakeSubscriber s;
+    Query q;
+    q.events = false;
+    CHECK_EQ(subscribe(api, &s, "/", q).status, Status::Ok);
+    int calls = 0;
+    line.emitWith([&](tesser::JsonWriter& w) {
+        calls++;
+        w.integer(3);
+    });
+    CHECK_EQ(calls, 0);
+    CHECK_EQ(s.messages.size(), 0u);
+}
+
+TEST(sub_event_not_rendered_without_hint) {
+    Api api;
+    tesser::EventNode& line = api.object("log").event("line");
+    FakeSubscriber s;
+    Query q;
+    q.eventHint = "toast";
+    CHECK_EQ(subscribe(api, &s, "/", q).status, Status::Ok);
+    int calls = 0;
+    line.emitWith([&](tesser::JsonWriter& w) {
+        calls++;
+        w.integer(3);
+    });
+    CHECK_EQ(calls, 0);
+    CHECK_EQ(s.messages.size(), 0u);
+}
+
+TEST(sub_event_rendered_once_for_many) {
+    Api api;
+    tesser::EventNode& line = api.object("log").event("line");
+    FakeSubscriber a, b;
+    CHECK_EQ(subscribe(api, &a, "/").status, Status::Ok);
+    CHECK_EQ(subscribe(api, &b, "/").status, Status::Ok);
+    int calls = 0;
+    line.emitWith([&](tesser::JsonWriter& w) {
+        calls++;
+        w.integer(3);
+    });
+    CHECK_EQ(calls, 1);
+    CHECK_EQ(a.messages.size(), 1u);
+    CHECK_EQ(b.messages.size(), 1u);
+    if (!a.messages.empty()) CHECK_EQ(a.messages[0], "{\"op\":\"event\",\"path\":\"/log/line\",\"body\":3}");
+    if (!b.messages.empty()) CHECK_EQ(b.messages[0], "{\"op\":\"event\",\"path\":\"/log/line\",\"body\":3}");
+}
+
 TEST(sub_without_snapshot) {
     cases::Device d;
     FakeSubscriber s;
