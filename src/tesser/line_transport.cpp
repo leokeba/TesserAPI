@@ -125,23 +125,10 @@ bool growLine(std::string& s) {
     return true;
 }
 
-// The id at the start of a line, if it is still there.
-EnvelopeId lineId(std::string_view line) {
-    EnvelopeId id;
-    size_t brace = line.find('{');
-    std::string_view raw;
-    if (brace != std::string_view::npos && jsonMember(line.substr(brace), "id", raw) &&
-        raw.size() <= EnvelopeId::kMax) {
-        memcpy(id.json, raw.data(), raw.size());
-        id.length = raw.size();
-    }
-    return id;
-}
-
 }  // namespace
 
 // The id at the start of the line, if it is still there.
-EnvelopeId LineTransport::keptId() const { return lineId(line_); }
+EnvelopeId LineTransport::keptId() const { return rawEnvelopeId(line_); }
 
 void LineTransport::lineDamaged() { damaged_ = true; }
 
@@ -397,7 +384,7 @@ bool LineTransport::sendParts(std::string_view head, OwnedBody& body) {
             p.owned = true;
             pending_.push_back(std::move(p));
         } else {
-            EnvelopeReply refusal(lineId(head), 0, [this](const std::string& m) {
+            EnvelopeReply refusal(rawEnvelopeId(head), 0, [this](const std::string& m) {
                 if (roomFor(m.size() + 1)) {
                     pending_.push_back(Pending{m, std::string(), OwnedBody(), false});
                 } else {
@@ -442,7 +429,7 @@ bool LineTransport::send(const std::string& message, bool mayDrop) {
             // to pending_ itself, not through send(). If even the refusal
             // won't fit, it is dropped and counted with the line's other
             // drops.
-            EnvelopeReply refusal(lineId(message), 0, [this](const std::string& m) {
+            EnvelopeReply refusal(rawEnvelopeId(message), 0, [this](const std::string& m) {
                 if (roomFor(m.size() + 1)) {
                     pending_.push_back(Pending{m, std::string(), OwnedBody(), false});
                 } else {
@@ -483,7 +470,7 @@ bool LineTransport::send(std::string&& message, bool mayDrop) {
             // built under this lock so the refusal's end appends to pending_
             // itself; if even the refusal won't fit, it is dropped and
             // counted with the line's other drops.
-            EnvelopeReply refusal(lineId(message), 0, [this](const std::string& m) {
+            EnvelopeReply refusal(rawEnvelopeId(message), 0, [this](const std::string& m) {
                 if (roomFor(m.size() + 1)) {
                     pending_.push_back(Pending{m, std::string(), OwnedBody(), false});
                 } else {
