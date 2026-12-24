@@ -167,6 +167,12 @@ bool bodyFramingUnderstood(std::string_view te) {
     return true;
 }
 
+std::string webSocketOffWarning(const char* uri) {
+    if (!uri) return std::string();
+    return std::string("WebSocket requested at ") + uri +
+           " but CONFIG_HTTPD_WS_SUPPORT is off; enable it (menuconfig on ESP-IDF) or WebSocket clients will poll over HTTP";
+}
+
 bool AsyncHandoff::replyEnded() {
     // Set the reply bit; answer only if the handler's bit was already set.
     return (bits_.fetch_or(0x1) & 0x2) != 0;

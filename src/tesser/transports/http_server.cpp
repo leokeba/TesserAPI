@@ -186,6 +186,11 @@ esp_err_t HttpServer::attach(httpd_handle_t server, const char* basePath) {
         esp_err_t err = httpd_register_uri_handler(server, &uri);
         if (err != ESP_OK) return err;
     }
+#else
+    // Requested but not compiled in: say so, once, at boot. Without this the
+    // route is simply missing and the interface polls over HTTP.
+    std::string warning = http::webSocketOffWarning(wsUri_);
+    if (!warning.empty()) logWarning("%s", warning.c_str());
 #endif
 
     const httpd_method_t methods[] = {HTTP_GET, HTTP_POST, HTTP_PUT, HTTP_PATCH};

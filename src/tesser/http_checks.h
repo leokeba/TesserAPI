@@ -73,6 +73,12 @@ private:
 // would poison the next request's parse on the connection. RFC 9112 section
 // 6.1: refuse a Transfer-Encoding the server does not understand.
 bool bodyFramingUnderstood(std::string_view transferEncoding);
+// The warning for a WebSocket requested at `uri` (enableWebSocket()) but not
+// compiled in (CONFIG_HTTPD_WS_SUPPORT off), empty when no WebSocket was
+// requested. HttpServer::attach() logs it from the branch taken only when
+// the support is off, so an application that forgot the option hears about
+// it at boot instead of silently serving no WebSocket.
+std::string webSocketOffWarning(const char* uri);
 
 }  // namespace http
 }  // namespace tesser

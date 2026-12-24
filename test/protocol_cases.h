@@ -240,6 +240,37 @@ TEST(protocol_envelopes_sorted_out) {
     }
 }
 
+// Scenario (copied from protocol_envelopes_sorted_out above): an application
+// asks HttpServer for WebSocket (enableWebSocket("/ws")) but the build has
+// CONFIG_HTTPD_WS_SUPPORT off (ESP-IDF's default). attach() then registers
+// no WebSocket handler, so the interface silently polls; attach() must say
+// so with a logWarning naming CONFIG_HTTPD_WS_SUPPORT, and advertise()
+// must not publish a "ws" TXT record. HttpServer is ESP_PLATFORM-only, so
+// this case exercises the host-visible decision behind that warning.
+TEST(protocol_ws_off_warns_when_requested) {
+    using tesser::EnvelopeCall;
+    using Kind = EnvelopeCall::Kind;
+    auto read = [](const char* text, uint8_t takes, EnvelopeCall& call, JsonDocument& doc) {
+        tesser::parseEnvelope(std::string_view(text), doc, 8, takes, call);
+    };
+    constexpr uint8_t all = tesser::kTakesAuth | tesser::kTakesFiles;
+    {
+        JsonDocument doc;
+        EnvelopeCall c;
+        read("{\"id\":7,\"op\":\"get\",\"path\":\"/a\"}", all, c, doc);
+        CHECK(c.status == Status::Ok && c.kind == Kind::Request);
+        CHECK(c.request.path == "/a");
+    }
+    // The WebSocket-off decision attach() takes in the
+    // CONFIG_HTTPD_WS_SUPPORT-off branch: a requested URI warns, naming
+    // the option and the URI; no WebSocket requested, no warning.
+    std::string warning = tesser::http::webSocketOffWarning("/ws");
+    CHECK(warning.find("CONFIG_HTTPD_WS_SUPPORT") != std::string::npos);
+    CHECK(warning.find("/ws") != std::string::npos);
+    CHECK(tesser::http::webSocketOffWarning("/socket").find("/socket") != std::string::npos);
+    CHECK(tesser::http::webSocketOffWarning(nullptr).empty());
+}
+
 TEST(protocol_client_token_rechecked) {
     tesser::Api api;
     api.authenticate(tesser::TokenCheck([](std::string_view token, const tesser::Client& client) {

@@ -24,7 +24,9 @@ esp_err_t HttpServer::advertise(const char* instance, const char* hostname) {
     mdns_txt_item_t txt[3];
     size_t n = 0;
     txt[n++] = {"api", api.c_str()};
-    if (wsUri_) txt[n++] = {"ws", wsUri_};
+#if CONFIG_HTTPD_WS_SUPPORT
+    if (wsUri_) txt[n++] = {"ws", wsUri_};  // only when the route is served
+#endif
     if (!id.empty()) txt[n++] = {"id", id.c_str()};
     if (mdns_service_exists("_tesser", "_tcp", nullptr)) mdns_service_remove("_tesser", "_tcp");
     return mdns_service_add(instance, "_tesser", "_tcp", port_, txt, n);  // the TXT is copied
