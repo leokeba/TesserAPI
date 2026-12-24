@@ -147,6 +147,12 @@ target_include_directories(tesser_core PUBLIC src)
 target_include_directories(tesser_core SYSTEM PUBLIC ${arduinojson_SOURCE_DIR}/src)
 set_target_properties(tesser_core PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_compile_options(tesser_core PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror -fno-exceptions -fno-rtti)
+# Consumers must be built with -fno-rtti too: without this export a
+# no-options consumer fails to link with
+# "undefined reference to `typeinfo for tesser::Node'", which names
+# neither the cause nor the option. (-fno-exceptions and the warnings
+# stay PRIVATE: they are not part of the library's contract.)
+target_compile_options(tesser_core INTERFACE -fno-rtti)
 
 if(TESSER_BUILD_TESTS)
     enable_testing()
@@ -162,6 +168,21 @@ if(TESSER_BUILD_TESTS)
         endforeach()
     endif()
     add_test(NAME tesser_tests COMMAND tesser_tests)
+
+    # core_export_probe: a consumer that links tesser_core and sets no
+    # compile options of its own (no -fno-rtti, -fno-exceptions or warnings).
+    # Only the sanitizer flags tesser_core itself is built with are mirrored,
+    # as for hash_probe below. If tesser_core does not export -fno-rtti this
+    # fails to link with "undefined reference to `typeinfo for tesser::Node'".
+    add_executable(core_export_probe test/core_export_probe.cpp)
+    target_link_libraries(core_export_probe PRIVATE tesser_core)
+    target_include_directories(core_export_probe PRIVATE test)
+    set_target_properties(core_export_probe PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    if(TESSER_SANITIZE)
+        target_compile_options(core_export_probe PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer -g)
+        target_link_options(core_export_probe PRIVATE -fsanitize=address,undefined)
+    endif()
+    add_test(NAME core_export_probe COMMAND core_export_probe)
 
     # Python host tests (test/test_*_timeout.py and friends) return 0/1
     # and import modules from test/, so they run as CTest cases from the
