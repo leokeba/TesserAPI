@@ -41,9 +41,7 @@ bool findPath(const Object& o, const Node* target, std::string& path) {
 }
 
 bool passesFilter(const Subscription& sub, std::string_view name) {
-    if (!sub.keys.empty() && !detail::listContains(sub.keys, name)) return false;
-    if (!sub.exclude.empty() && detail::listContains(sub.exclude, name)) return false;
-    return true;
+    return detail::passesKeys(sub.keys, sub.exclude, name);
 }
 
 void changesIn(const Object& o, uint32_t since, uint32_t now, int depth, const Subscription* top,
