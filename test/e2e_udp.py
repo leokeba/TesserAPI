@@ -195,12 +195,12 @@ def main():
     blob = os.urandom(30000)
     t0 = time.time()
     code, data, _, _ = raw(via, 'PUT', '/files/blob', None, blob, TOKEN)
-    up = len(blob) / 1024 / (time.time() - t0)
+    up = conformance.kbytes_per_s(len(blob), t0)
     check(f'relayed HTTP upload over UDP ({up:.1f} KB/s)', code == 200 and json.loads(data) == {'bytes': len(blob)},
           (code, data))
     t0 = time.time()
     code, data, _, _ = raw(via, 'GET', '/files/blob', None, ABSENT, TOKEN)
-    down = len(blob) / 1024 / (time.time() - t0)
+    down = conformance.kbytes_per_s(len(blob), t0)
     check(f'relayed HTTP download over UDP ({down:.1f} KB/s)', code == 200 and data == blob, (code, len(data)))
 
     # ---- on and off at run time ------------------------------------------

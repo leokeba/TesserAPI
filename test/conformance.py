@@ -55,6 +55,11 @@ VECTORS = [
 ]
 
 
+def kbytes_per_s(size, t0):
+    # A fake board can answer within the clock's resolution.
+    return size / 1024 / max(time.time() - t0, 1e-6)
+
+
 def run(transport, label, report):
     """Runs every vector; report(name, ok, detail) records each result."""
     for name, op, path, query, body, want_status, want_body in VECTORS:
@@ -117,7 +122,7 @@ def _run_files(send, label, report, size=12000):
         at += len(part)
         if status != 'ok' or (at < size and body != {'received': at}):
             break
-    rate = size / 1024 / (time.time() - t0)
+    rate = kbytes_per_s(size, t0)
     check(f'upload {size} bytes in {chunk}-byte chunks ({rate:.1f} KB/s)',
           status == 'ok' and body == {'bytes': size}, (at, status, body))
 
@@ -145,7 +150,7 @@ def _run_files(send, label, report, size=12000):
 
     t0 = time.time()
     got, first, err = download()
-    rate = size / 1024 / (time.time() - t0)
+    rate = kbytes_per_s(size, t0)
     check(f'download {size} bytes ({rate:.1f} KB/s)', got == blob and first.get('size') == size and
           first.get('filename') == 'blob.bin' and first.get('chunk', 0) > 0, err or (first and {
               k: v for k, v in first.items() if k != 'data'}))

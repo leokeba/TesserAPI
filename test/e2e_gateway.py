@@ -206,12 +206,12 @@ def main():
     blob = os.urandom(30000)
     t0 = time.time()
     code, data, _, _ = raw('PUT', base + '/files/blob', None, blob, token)
-    up = len(blob) / 1024 / (time.time() - t0)
+    up = conformance.kbytes_per_s(len(blob), t0)
     check(f'relayed HTTP upload ({up:.1f} KB/s)', code == 200 and json.loads(data) == {'bytes': len(blob)},
           (code, data[:200]))
     t0 = time.time()
     code, data, headers, _ = raw('GET', base + '/files/blob', None, ABSENT, token)
-    down = len(blob) / 1024 / (time.time() - t0)
+    down = conformance.kbytes_per_s(len(blob), t0)
     check(f'relayed HTTP download ({down:.1f} KB/s)', code == 200 and data == blob and
           headers.get('Content-Length') == str(len(blob)), (code, len(data), headers))
     code, data, _, _ = raw('GET', base + '/files/file', {'filename': 'cal.json'}, ABSENT, token)
