@@ -131,12 +131,15 @@ namespace {
 constexpr size_t kKept = 64;
 
 // Room for one more byte: grown by half again, within the byte accountant
-// and the largest block. Unlike growFor(), no room for a copy of the line:
-// nothing copies it on (docs/DESIGN.md section 15).
-bool growLine(std::string& s) {
+// and the largest block, and never past maxLine() -- a line is refused
+// there, so the end of a growth past it would never be used. Unlike
+// growFor(), no room for a copy of the line: nothing copies it on
+// (docs/DESIGN.md section 15).
+bool growLine(std::string& s, size_t maxCapacity) {
     if (s.size() < s.capacity()) return true;
     size_t capacity = s.capacity() + s.capacity() / 2;
     if (capacity < 64) capacity = 64;
+    if (capacity > maxCapacity) capacity = maxCapacity;
     Reservation room;
     if (capacity > 256) {
         room = memoryBudget().reserve(capacity, 0, true, true, mallocPool(capacity));
@@ -184,7 +187,7 @@ void LineTransport::feed(char c) {
         return;
     }
     if (discarding_) return;
-    if (line_.size() >= maxLine() || !growLine(line_)) {
+    if (line_.size() >= maxLine() || !growLine(line_, maxLine())) {
         // Too long, or the heap can't hold it: the rest of the line goes,
         // and its end gets an error (busy when it was the heap). Its start
         // is kept for the id.

@@ -713,4 +713,55 @@ TEST(memory_receive_owned_buffer) {
     CHECK_EQ(r.body, "128");
 }
 
+TEST(memory_line_buffer_capped_at_max_line) {
+    // A line's buffer grows by half again, but a line is refused past
+    // maxLine(), so the end of a 1.5x growth past it is never used: the
+    // buffer is held for the whole request. A 4300-byte line held
+    // 5547 bytes (3698 -> 5547) before the cap; capped at maxLine()
+    // (4352 with the default config) it holds 4369, the reserve's
+    // rounding of 4352.
+    cases::Device d;
+    cases::Lines lines;
+    tesser::LineTransport t(d.api, [&](const char* data, size_t n) { lines.add(data, n); });
+    const char head[] = "{\"id\":1,\"op\":\"get\",\"path\":\"/lamp\",\"pad\":\"";
+    const char tail[] = "\"}";
+    auto padded = [&](const char* headText, size_t total) {
+        std::string line(headText);
+        line.append(total - line.size() - (sizeof(tail) - 1), 'p');
+        line.append(tail, sizeof(tail) - 1);
+        return line;
+    };
+    std::string line = padded(head, 4300);
+    CHECK_EQ(line.size(), 4300u);
+    CHECK(line.size() < t.maxLine());
+    size_t before = tesser::testing::heapUsed();
+    t.feed(line.data(), line.size());  // no newline yet: the line is held
+    size_t held = tesser::testing::heapUsed() - before;
+    printf("memory_line_buffer_capped_at_max_line: maxLine=%u, held %u B for a %u-byte line\n",
+           (unsigned)t.maxLine(), (unsigned)held, (unsigned)line.size());
+#if !defined(ESP_PLATFORM)
+    // heapUsed() is 0 on target; on the host the capped buffer holds
+    // 4369 bytes, well under the uncapped 5547.
+    CHECK(held < 4600);
+#endif
+    t.feed('\n');
+    CHECK_EQ(lines.out.size(), 1u);
+    if (!lines.out.empty()) {
+        CHECK(lines.out[0].find("\"id\":1,\"status\":\"ok\"") != std::string::npos);
+        CHECK(lines.out[0].find("\"on\":false") != std::string::npos);
+    }
+    // Past maxLine() the line is still refused, under its id, as before.
+    lines.out.clear();
+    std::string tooLong = padded(head, t.maxLine() + 1);
+    CHECK_EQ(tooLong.size(), t.maxLine() + 1);
+    t.feed(tooLong.data(), tooLong.size());
+    t.feed('\n');
+    CHECK_EQ(lines.out.size(), 1u);
+    if (!lines.out.empty()) {
+        CHECK(lines.out[0].find("\"status\":\"too_large\"") != std::string::npos);
+        CHECK(lines.out[0].find("line too long") != std::string::npos);
+    }
+    CHECK_EQ(t.overflows(), 1u);
+}
+
 }  // namespace memory_cases
