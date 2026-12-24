@@ -579,6 +579,42 @@ TEST(memory_receive_refused_to_a_link_that_can) {
     CHECK_EQ(narrow.stats().requests, 1u);
 }
 
+TEST(memory_refusal_parses_once) {
+    // A request refused for a full per-peer queue is answered busy by
+    // EndpointServer::refuse(), which must parse the text once (docs/DESIGN.md
+    // section 15): the second parse, in reject(), cost the same again on a
+    // heap already short. Same rig as budget_incoming_per_peer: two requests
+    // fill the per-peer share, the third is refused.
+    cases::Device dev;
+    datagram_cases::Net net;
+    tesser::DatagramEndpoint::Options o;
+    o.queueBytes = 1000;
+    o.queueBytesPerPeer = 600;
+    tesser::DatagramEndpoint ep(&dev.api, tesser::TransportKind::NowTP, net.sender(datagram_cases::addr(2)),
+                                net.clockFn(), o);
+    std::string req = "{\"id\":1,\"op\":\"get\",\"path\":\"/lamp\",\"pad\":\"" + std::string(200, 'p') + "\"}";
+    ep.receive(datagram_cases::addr(1), req.data(), req.size(), true);
+    ep.receive(datagram_cases::addr(1), req.data(), req.size(), true);
+    ep.receive(datagram_cases::addr(1), req.data(), req.size(), true);  // refused: warm-up
+    net.frames.clear();
+    size_t before = tesser::testing::heapAllocations();
+    ep.receive(datagram_cases::addr(1), req.data(), req.size(), true);  // refused, measured
+    size_t refused = tesser::testing::heapAllocations() - before;
+    CHECK_EQ(ep.stats().dropped, 2u);
+    CHECK_EQ(net.frames.size(), 1u);
+    if (!net.frames.empty()) CHECK(net.frames[0].text.find("\"reason\":\"queue_full\"") != std::string::npos);
+#if !defined(ESP_PLATFORM)
+    // On target heapAllocations() counts nothing (host only). The parses
+    // themselves are invisible here: ArduinoJson's pools allocate with
+    // malloc(), not operator new(), so this pins only the error reply's
+    // operator-new cost (4 settled; the first refusal costs one more,
+    // one-time, hence the warm-up above). The one-parse change saves a
+    // malloc/free pair and a parse per refusal; verified with a probe
+    // counting parseJson calls: 2 before, 1 after.
+    CHECK_EQ(refused, size_t(4));
+#endif
+}
+
 TEST(memory_remote_state_needs_room) {
     // Admitted while there was room, the remote's state then finds none:
     // the waiting subscriber hears "busy", and nothing is copied.

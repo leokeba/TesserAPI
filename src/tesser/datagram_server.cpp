@@ -128,9 +128,13 @@ void EndpointServer::ownReplies(EnvelopeReply& reply, const PeerAddress& to, boo
 // and a reply fails its call, at once, rather than either waiting for a
 // timeout and a resend (docs/DESIGN.md section 15).
 void EndpointServer::refuse(const PeerAddress& from, std::string_view text, bool broadcast, Reason reason) {
+    // One parse, with every field either branch reads: a reply fails its
+    // call on id/status, a request is answered on id/op. Parsing again in
+    // reject() would double the cost on the heap-short path this runs on.
     JsonDocument filter;
     filter["id"] = true;
     filter["status"] = true;
+    filter["op"] = true;
     JsonDocument doc;
     if (parseJson(doc, text, kWrittenNesting, filter)) {
         return;
@@ -139,7 +143,7 @@ void EndpointServer::refuse(const PeerAddress& from, std::string_view text, bool
         ep_.calls_.fail(doc["id"].as<uint32_t>(), Status::Busy, reason,
                  reason == Reason::LowMemory ? "not enough memory for the reply" : "no room for the reply");
     } else {
-        reject(from, text, broadcast, Status::Busy, reason,
+        reject(from, doc, broadcast, Status::Busy, reason,
                reason == Reason::LowMemory ? "not enough memory for the request" : "request queue full");
     }
 }
@@ -154,6 +158,11 @@ void EndpointServer::reject(const PeerAddress& from, std::string_view text, bool
     if (parseJson(doc, text, kWrittenNesting, filter)) {
         return;
     }
+    reject(from, doc, broadcast, status, reason, message);
+}
+
+void EndpointServer::reject(const PeerAddress& from, JsonDocument& doc, bool broadcast, Status status, Reason reason,
+                              const char* message) {
     if (!doc["op"].is<const char*>()) return;
     // A broadcast request without an id is never answered.
     if (broadcast && doc["id"].isNull()) return;

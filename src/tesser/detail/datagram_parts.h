@@ -358,6 +358,9 @@ private:
 
     // Replies to `to` hand their buffer to the owned send, when there is one.
     void ownReplies(EnvelopeReply& reply, const PeerAddress& to, bool silent);
+    // reject() on a text refuse() already parsed once: no second parse.
+    void reject(const PeerAddress& from, JsonDocument& doc, bool broadcast, Status status, Reason reason,
+                const char* message);
     void handleFile(JsonObjectConst envelope, const Incoming& msg, const Client& client, EnvelopeReply& reply);
     Subscriber* subscriberFor(const PeerAddress& peer, bool create);
     // Deletes subscribers (`only`, or all) without subscriptions or queued
