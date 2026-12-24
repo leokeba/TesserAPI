@@ -157,6 +157,23 @@ TEST(sub_filters_and_leaf) {
     CHECK_EQ(leaf.last(), "{\"op\":\"change\",\"path\":\"/lamp/on\",\"body\":true}");
 }
 
+// Subscribe to /lamp with `exclude` naming one child (on). Change both
+// the excluded child and another child (brightness), then poll: the
+// notification must carry only the non-excluded child.
+TEST(sub_exclude_child_on_change) {
+    cases::Device d;
+    FakeSubscriber s;
+    Query q;
+    q.exclude = "on";
+    subscribe(d.api, &s, "/lamp", q);
+
+    cases::set(d.api, "/lamp/on", "true");
+    cases::set(d.api, "/lamp/brightness", "200");
+    d.api.poll(1000);
+    CHECK_EQ(s.messages.size(), 1u);
+    CHECK_EQ(s.last(), "{\"op\":\"change\",\"path\":\"/lamp\",\"body\":{\"brightness\":200}}");
+}
+
 TEST(sub_interval_coalesces) {
     cases::Device d;
     FakeSubscriber s;
