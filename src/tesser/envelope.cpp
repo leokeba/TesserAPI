@@ -46,6 +46,18 @@ bool isUploadEnvelope(std::string_view text) {
     return jsonMember(text, "op", op) && op.compare(0, 7, "\"upload") == 0;
 }
 
+EnvelopeId rawEnvelopeId(std::string_view text) {
+    EnvelopeId id;
+    size_t brace = text.find('{');
+    std::string_view raw;
+    if (brace != std::string_view::npos && jsonMember(text.substr(brace), "id", raw) &&
+        raw.size() <= EnvelopeId::kMax) {
+        memcpy(id.json, raw.data(), raw.size());
+        id.length = raw.size();
+    }
+    return id;
+}
+
 JsonVariantConst uploadFilter() {
     static const JsonDocument* filter = [] {
         auto* f = new JsonDocument();  // never destroyed: chunks may come until the end
@@ -68,11 +80,7 @@ Status parseObject(std::string_view text, JsonDocument& doc, uint8_t maxDepth, E
     if (err == DeserializationError::NoMemory) {
         // Not the client's fault: busy, under its id if the text has one,
         // so it sends the request again.
-        std::string_view raw;
-        if (jsonMember(text, "id", raw) && raw.size() <= EnvelopeId::kMax) {
-            memcpy(id.json, raw.data(), raw.size());
-            id.length = raw.size();
-        }
+        id = rawEnvelopeId(text);
         message = "not enough memory for the request";
         if (reason) *reason = Reason::LowMemory;
         return Status::Busy;

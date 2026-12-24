@@ -78,6 +78,11 @@ JsonVariantConst uploadFilter();
 // "upload", "download"). An unusable id is BadRequest with `message`.
 Status envelopeId(JsonObjectConst envelope, EnvelopeId& id, const char*& message);
 
+// The "id" in envelope text that didn't parse (or couldn't be kept): skips to
+// the first '{', copies the raw "id" member if it fits EnvelopeId::kMax, and
+// returns an empty id otherwise.
+EnvelopeId rawEnvelopeId(std::string_view text);
+
 // An envelope sorted out, as every transport of envelopes does it: what it
 // asks for, its id and, for a request, the request, whose strings point into
 // its document. Set `request.client` first if it matters.
