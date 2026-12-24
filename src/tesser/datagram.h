@@ -93,6 +93,17 @@ public:
     // wake its worker: from receive()'s context, or any task's, possibly
     // under the API lock or this endpoint's. It should do no more than that.
     void onQueued(std::function<void()> fn) { onQueued_ = std::move(fn); }
+    // Clears the hook only when `own` says an adapter installed it (its
+    // worker, whose handle the hook captures), and then sets `own` false:
+    // an application's own hook (no worker, `own` false) is left alone.
+    // An adapter calls this when its worker goes away, so a later wake()
+    // can't notify a dead task.
+    void clearOwnedOnQueued(bool& own) {
+        if (own) {
+            onQueued_ = nullptr;
+            own = false;
+        }
+    }
     // A worker sleeping until nextTick() must look again.
     void wake() {
         if (onQueued_) onQueued_();

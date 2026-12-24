@@ -201,6 +201,36 @@ TEST(udp_request_response) {
     CHECK_EQ(p.client.stats().failed, 0u);
 }
 
+TEST(udp_onqueued_cleared_after_stop) {
+    // Scenario: UdpTransport::begin(Tasks::Both) installs a link_.onQueued()
+    // hook capturing the worker's TaskHandle_t and xTaskNotifyGive()-ing it
+    // (udp_transport.cpp:276-282, ownHook_ = true). end() lets the worker
+    // exit, freeing its TCB, but never clears the hook; a later wake() from
+    // another route (RemoteNode::wakeEndpoints(), peer loss, a failed send)
+    // then notifies a dead task handle. Modelled here after Net::start()
+    // (:128-137), whose onQueued hook stands in for the worker wake: queue
+    // work, then what end() must do, then wake again and see the hook gone.
+    Pair p;
+    int wakes = 0;
+    bool own = true;  // begin(Tasks::Both) installed the worker's hook
+    p.server.onQueued([&wakes] { wakes++; });
+    p.server.endpoint().wake();
+    CHECK_EQ(wakes, 1);
+    // end(): the worker is going away, so its hook is cleared.
+    p.server.clearOwnedOnQueued(own);
+    CHECK(!own);
+    p.server.endpoint().wake();
+    CHECK_EQ(wakes, 1);  // no hook left to notify a dead task
+    // An application's own hook (Tasks::None/Receive, own == false) stays:
+    // clearing with own false is a no-op, and wake() still fires it.
+    own = false;
+    p.server.onQueued([&wakes] { wakes++; });
+    p.server.clearOwnedOnQueued(own);
+    CHECK(!own);
+    p.server.endpoint().wake();
+    CHECK_EQ(wakes, 2);
+}
+
 TEST(udp_fragments) {
     // Small fragments: the schema takes many datagrams each way.
     UdpLink::Options o;

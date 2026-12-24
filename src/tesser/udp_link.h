@@ -145,6 +145,8 @@ public:
     // possibly under the API lock or the endpoint's: it should only wake
     // something (DatagramEndpoint::onQueued()).
     void onQueued(std::function<void()> fn) { endpoint_.onQueued(std::move(fn)); }
+    // See DatagramEndpoint::clearOwnedOnQueued().
+    void clearOwnedOnQueued(bool& own) { endpoint_.clearOwnedOnQueued(own); }
 
     // ---- discovery ------------------------------------------------------
     // The advertised name, and the device's MAC (so that a gateway that

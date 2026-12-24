@@ -258,10 +258,9 @@ bool UdpTransport::begin(uint16_t port, Tasks tasks, uint32_t stackSize, UBaseTy
     tasks_ = tasks;
     running_ = true;
     link_.start(esp_random());
-    if (tasks != Tasks::Both && ownHook_) {
+    if (tasks != Tasks::Both) {
         // Our previous worker's: the application's own hook is left alone.
-        link_.onQueued(nullptr);
-        ownHook_ = false;
+        link_.clearOwnedOnQueued(ownHook_);
     }
     // A worker end() left behind sees what it is to do now, not at its next deadline.
     if (tasks != Tasks::Both && workTask_) xTaskNotifyGive(workTask_);
@@ -288,6 +287,10 @@ bool UdpTransport::begin(uint16_t port, Tasks tasks, uint32_t stackSize, UBaseTy
         receiveTask_ = nullptr;
         running_ = false;
         link_.stop();
+        // A worker installed above (or left from a previous begin()) is
+        // gone: its hook must not wake a dead task. An application's own
+        // hook (no worker installed one) is left alone.
+        link_.clearOwnedOnQueued(ownHook_);
         MutexGuard guard(socketMutex_);
         close(s);
         socket_ = -1;
@@ -300,6 +303,10 @@ void UdpTransport::end() {
     if (!running_) return;
     link_.stop();  // the goodbye goes out before the socket closes
     running_ = false;
+    // The worker exits on its own below, freeing its task handle: clear
+    // its hook now, so a wake() while it is going (or after it has gone)
+    // can't notify a dead task. An application's own hook is left alone.
+    link_.clearOwnedOnQueued(ownHook_);
     while (receiveTask_) vTaskDelay(pdMS_TO_TICKS(10));
     {
         MutexGuard guard(socketMutex_);
