@@ -494,6 +494,14 @@ m.action("moveTo", [](float deg) { ... }).range(0, 360).unit("°").ui("confirm",
 m.value("pidKp", kp).ui("advanced");
 ```
 
+The same metadata, known at compile time, goes in a constant block in flash with `annotate()` — a lambda without captures returning a `tesser::Meta` built from the same modifiers (range bounds as in `ValueNode::range()`). It costs no heap allocation, and mixes with the modifiers: a run-time modifier layers a heap block over the constant one, and a second `annotate()` merges field by field, over the first.
+
+```cpp
+m.value("speed", speed).annotate([] {
+    return tesser::Meta().range(0, 100).label("Speed").unit("%").step(5).ui("widget", "knob");
+});
+```
+
 ```json
 "speed": {"type": "integer", "writable": true, "min": 0, "max": 100,
           "label": "Speed", "unit": "%", "step": 5, "ui": {"widget": "knob"}}
@@ -509,6 +517,7 @@ m.value("pidKp", kp).ui("advanced");
 
 - **Vocabulary:** the keys under `ui` are defined by the renderers (TesserUI's specification), not by TesserAPI. Clients ignore keys they don't know.
 - **Cost:** all of it is string literals, in one optional block per annotated node holding only the fields the node has (`NodeMeta`): on 32-bit targets, a 4-byte header, 4 bytes per description, label, unit or step, 16 for a range, and 4 bytes plus 8 per hint for the `ui` hints, before the heap's overhead (one block). A label alone is 8 bytes. Nodes without metadata pay nothing. A watched or validated node's validator and watch hash share this same block (24 bytes on 32-bit targets): one allocation for both, not two. Measured with TesserKIT's `/sys` shape (251 annotated nodes, 243 hints) on the host: 745 blocks before this layout, 251 after; 17.9 KB of 32-bit data before, 4.8 KB after. At most 16 hints per node (a declaration error beyond). Read it through `node.meta()`: `label()`, `unit()`, `step()`, `doc()`, `hasRange()`, `min()`, `max()`, `hint(key)` and `hint(i)` up to `hintCount()`.
+- **Constant metadata:** an `annotate()`d node's metadata lives in a `const` block in flash, laid out as `NodeMeta` reads it, so the node itself is the only allocation: on the host, a value with a description, label, unit, step, range and two hints costs 48 B annotated against 144 B set at run time (`tree_ram_const_metadata`); a watched or validated annotated node pays only for the validator and watch hash, in a heap block layered over the constant one. A run-time modifier after `annotate()` layers the same way, and a second `annotate()` merges field by field. `TESSER_NO_DESCRIPTIONS` drops `doc` and `TESSER_NO_UI` drops `label`, `unit`, `step` and the `ui` hints in `annotate()` too, as in the modifiers.
 - **Hash:** presentation metadata is part of the schema, so it changes `schemaHash()`.
 - `TESSER_NO_UI` compiles it out: the modifiers remain and do nothing.
 
@@ -1246,7 +1255,7 @@ Targets to be measured on a classic ESP32 and a C3, and enforced in CI:
 | Item | Target |
 |---|---|
 | Flash, core + HTTP transport | ≤ 40 KB above the application's baseline, ArduinoJson included (measured below: 45.5 KB) |
-| RAM per value leaf | ≤ 32 B with a bound variable, ≤ 60 B with a getter and setter, + 20 B with a range, 8 B with a description or label (§7.1) |
+| RAM per value leaf | ≤ 32 B with a bound variable, ≤ 60 B with a getter and setter, + 20 B with a range, 8 B with a description or label (§7.1); `annotate()` metadata (§7.1) costs no RAM |
 | RAM per object node | ≤ 36 B |
 | Request handling | Request body document (bounded by `maxRequestBody`) + a streamed reply's window, up to 2 KB (1 KB on serial and Bluetooth lines; HTTP, WebSocket; it waits there to be sent without the API lock, §9), or the response buffer (NowTP and deferred replies, bounded by `maxResponse`) |
 | Stack | Rendering depth bounded by `maxDepth` (default 16). JSON parsing: request bodies nest at most `maxDepth` + 1 levels (one more for an envelope); responses, notifications and stored records up to 65, the most a node's JSON writer produces, since a schema nests two or three levels per tree level and the writing peer's `maxDepth` may differ. On Xtensa with `-Og` (ESP-IDF's default), each tree level costs about 230 B of stack to render a schema or apply a patch, and each JSON level about 96 B to parse (6.2 KB at 65) |
@@ -1305,6 +1314,7 @@ The event, enum and custom rows and the range's metadata are `sizeof` alone: a n
 | Enum bound to a variable | 36 B, and a copy of a braced list of names (none for a static array) |
 | Custom node | 56 B; a validator goes with the metadata (§7.1) |
 | Value with a range | 32 B node + 20 B metadata (from `sizeof`; 40 B in one block and 16 per hint in blocks of their own before 2026-10-28) |
+| Value annotated with `annotate()` | 32 B node only: the metadata is a `const` block in flash (§7.1) |
 | List of any length | one node; elements are built per request |
 | Full GET of a 13-leaf tree (227 B response) | 0.43 ms |
 | Envelope parse + keyed GET + reply | 0.9 ms |

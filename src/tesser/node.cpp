@@ -99,7 +99,7 @@ size_t NodeMeta::slotsOf(Field f, size_t hints) {
 }
 
 size_t NodeMeta::offset(Field f) const {
-    size_t at = 0;
+    size_t at = flags_ & kLayered ? 1 : 0;
     for (uint8_t bit = 1; bit < f; bit = static_cast<uint8_t>(bit << 1)) {
         if (present_ & bit) at += slotsOf(static_cast<Field>(bit), count_);
     }
@@ -109,37 +109,41 @@ size_t NodeMeta::offset(Field f) const {
 size_t NodeMeta::slots() const { return offset(static_cast<Field>(128)); }
 
 float NodeMeta::step() const {
-    if (!(present_ & kStep)) return 0;
+    const NodeMeta* m = from(kStep);
+    if (!m) return 0;
     float v;
-    memcpy(&v, slot(kStep), sizeof(v));
+    memcpy(&v, m->slot(kStep), sizeof(v));
     return v;
 }
 
 double NodeMeta::bound(size_t i) const {
-    if (!(present_ & kRange)) return 0;
+    const NodeMeta* m = from(kRange);
+    if (!m) return 0;
     double v;
-    memcpy(&v, reinterpret_cast<const char*>(slot(kRange)) + i * sizeof(double), sizeof(v));
+    memcpy(&v, reinterpret_cast<const char*>(m->slot(kRange)) + i * sizeof(double), sizeof(v));
     return v;
 }
 
 UiHint NodeMeta::hint(size_t i) const {
     UiHint h;
-    if (i >= count_) return h;
-    Slot* at = slot(kHints);
+    const NodeMeta* m = from(kHints);
+    if (!m || i >= m->count_) return h;
+    Slot* at = m->slot(kHints);
     uint32_t kinds;
-    memcpy(&kinds, at, sizeof(kinds));
+    memcpy(&kinds, static_cast<void*>(at), sizeof(kinds));
     h.kind = static_cast<UiHint::Kind>((kinds >> (2 * i)) & 3);
-    h.key = static_cast<const char*>(at[1 + 2 * i]);
+    h.key = at[1 + 2 * i].s;
     if (h.kind == UiHint::Kind::Number) {
         memcpy(&h.num, &at[2 + 2 * i], sizeof(h.num));
     } else {
-        h.str = static_cast<const char*>(at[2 + 2 * i]);
+        h.str = at[2 + 2 * i].s;
     }
     return h;
 }
 
 UiHint NodeMeta::hint(const char* key) const {
-    for (size_t i = 0; key && i < count_; i++) {
+    size_t count = hintCount();
+    for (size_t i = 0; key && i < count; i++) {
         UiHint h = hint(i);
         if (strcmp(h.key, key) == 0) return h;
     }
@@ -147,6 +151,7 @@ UiHint NodeMeta::hint(const char* key) const {
 }
 
 NodeMeta* NodeMeta::grow(NodeMeta* old, Field f) {
+    if (old && old->flags_ & kConst) old = layer(nullptr, old);
     NodeMeta header;
     if (old) header = *old;
     size_t before = old ? old->slots() : 0;
@@ -172,23 +177,38 @@ NodeMeta* NodeMeta::grow(NodeMeta* old, Field f) {
     Slot* to = reinterpret_cast<Slot*>(m + 1);
     if (old) {
         const Slot* from = reinterpret_cast<const Slot*>(old + 1);
-        memcpy(to, from, at * sizeof(Slot));
-        memcpy(to + at + added, from + at, (before - at) * sizeof(Slot));
+        memcpy(static_cast<void*>(to), from, at * sizeof(Slot));
+        memcpy(static_cast<void*>(to + at + added), from + at, (before - at) * sizeof(Slot));
         ::operator delete(old);  // the Extra, if any, moved
     }
-    memset(to + at, 0, added * sizeof(Slot));
+    memset(static_cast<void*>(to + at), 0, added * sizeof(Slot));
+    return m;
+}
+
+NodeMeta* NodeMeta::layer(NodeMeta* old, const NodeMeta* base) {
+    NodeMeta header;
+    if (old) header = *old;
+    size_t before = old ? old->slots() : 0;
+    header.flags_ |= kLayered;
+    auto* m = new (::operator new(sizeof(NodeMeta) + (before + 1) * sizeof(Slot))) NodeMeta(header);
+    Slot* to = reinterpret_cast<Slot*>(m + 1);
+    to[0].base = base;
+    if (old) {
+        memcpy(static_cast<void*>(to + 1), old + 1, before * sizeof(Slot));
+        ::operator delete(old);
+    }
     return m;
 }
 
 void NodeMeta::destroy(NodeMeta* m) {
-    if (!m) return;
+    if (!m || m->flags_ & kConst) return;
     if (Extra* e = m->extra()) e->~Extra();  // the Extra lives in the block's slots
     ::operator delete(m);
 }
 
 NodeMeta::Slot* Node::metaSlot(NodeMeta::Field f) {
     touch();  // a modifier is changing the node's schema
-    if (!meta_ || !(meta_->present_ & f)) meta_ = NodeMeta::grow(meta_, f);
+    if (!meta_ || (meta_->flags_ & NodeMeta::kConst) || !(meta_->present_ & f)) meta_ = NodeMeta::grow(meta_, f);
     return meta_->slot(f);
 }
 
@@ -198,9 +218,31 @@ NodeMeta::Extra& Node::editExtra() {
     return *reinterpret_cast<NodeMeta::Extra*>(metaSlot(NodeMeta::kExtra));
 }
 
+void Node::setConstMeta(const NodeMeta* block) {
+    touch();
+    if (!meta_) {
+        meta_ = const_cast<NodeMeta*>(block);
+        return;
+    }
+    if (!(meta_->flags_ & (NodeMeta::kConst | NodeMeta::kLayered))) {
+        meta_ = NodeMeta::layer(meta_, block);
+        return;
+    }
+    // A second constant block: its fields one by one, over the first's.
+    if (block->doc()) setDoc(block->doc());
+    if (block->label()) setLabel(block->label());
+    if (block->unit()) setUnit(block->unit());
+    if (block->from(NodeMeta::kStep)) setStep(static_cast<double>(block->step()));
+    if (block->hasRange()) setRange(block->min(), block->max());
+    for (size_t i = 0; i < block->hintCount(); i++) {
+        UiHint h = block->hint(i);
+        addHint(h.key, h.kind, h.kind == UiHint::Kind::Number ? nullptr : h.str, h.kind == UiHint::Kind::Number ? h.num : 0);
+    }
+}
+
 void Node::setDoc(const char* text) {
 #if !defined(TESSER_NO_DESCRIPTIONS)
-    *metaSlot(NodeMeta::kDoc) = const_cast<char*>(text);
+    metaSlot(NodeMeta::kDoc)->s = text;
 #else
     (void)text;
 #endif
@@ -208,7 +250,7 @@ void Node::setDoc(const char* text) {
 
 void Node::setLabel(const char* text) {
 #if !defined(TESSER_NO_UI)
-    *metaSlot(NodeMeta::kLabel) = const_cast<char*>(text);
+    metaSlot(NodeMeta::kLabel)->s = text;
 #else
     (void)text;
 #endif
@@ -216,7 +258,7 @@ void Node::setLabel(const char* text) {
 
 void Node::setUnit(const char* text) {
 #if !defined(TESSER_NO_UI)
-    *metaSlot(NodeMeta::kUnit) = const_cast<char*>(text);
+    metaSlot(NodeMeta::kUnit)->s = text;
 #else
     (void)text;
 #endif
@@ -225,18 +267,40 @@ void Node::setUnit(const char* text) {
 void Node::setStep(double s) {
 #if !defined(TESSER_NO_UI)
     float v = static_cast<float>(s);
-    memcpy(metaSlot(NodeMeta::kStep), &v, sizeof(v));
+    memcpy(static_cast<void*>(metaSlot(NodeMeta::kStep)), &v, sizeof(v));
 #else
     (void)s;
 #endif
 }
 
+void NodeMeta::write(size_t i, const char* key, UiHint::Kind kind, const char* str, float num) {
+    Slot* at = slot(kHints);
+    uint32_t kinds;
+    memcpy(&kinds, static_cast<void*>(at), sizeof(kinds));
+    kinds = (kinds & ~(uint32_t(3) << (2 * i))) | (uint32_t(kind) << (2 * i));
+    memcpy(static_cast<void*>(at), &kinds, sizeof(kinds));
+    at[1 + 2 * i] = Slot(key);
+    at[2 + 2 * i] = kind == UiHint::Kind::Number ? Slot(num) : Slot(str);
+}
+
+void Node::appendHint(const UiHint& h) {
+    meta_ = NodeMeta::grow(meta_, NodeMeta::kHints);
+    bool number = h.kind == UiHint::Kind::Number;
+    meta_->write(meta_->count_ - size_t(1), h.key, h.kind, number ? nullptr : h.str, number ? h.num : 0);
+}
+
 void Node::addHint(const char* key, UiHint::Kind kind, const char* str, float num) {
 #if !defined(TESSER_NO_UI)
     if (!key) return;
+    // The const block's hints come along: the heap block's hide them.
+    bool own = meta_ && !(meta_->flags_ & NodeMeta::kConst) && (meta_->present_ & NodeMeta::kHints);
+    if (meta_ && !own && meta_->hintCount()) {
+        const NodeMeta* b = meta_->from(NodeMeta::kHints);  // const: it outlives the growth
+        for (size_t n = 0; n < b->hintCount(); n++) appendHint(b->hint(n));
+    }
     // Setting a key again replaces it; otherwise hints keep declaration order.
     size_t i = 0;
-    size_t count = meta_ ? meta_->count_ : 0;
+    size_t count = meta_ ? meta_->hintCount() : 0;
     while (i < count && strcmp(meta_->hint(i).key, key) != 0) i++;
     if (i == count) {
         if (count == NodeMeta::kMaxHints) {
@@ -248,18 +312,7 @@ void Node::addHint(const char* key, UiHint::Kind kind, const char* str, float nu
         meta_ = NodeMeta::grow(meta_, NodeMeta::kHints);
     }
     touch();
-    NodeMeta::Slot* at = meta_->slot(NodeMeta::kHints);
-    uint32_t kinds;
-    memcpy(&kinds, at, sizeof(kinds));
-    kinds = (kinds & ~(uint32_t(3) << (2 * i))) | (uint32_t(kind) << (2 * i));
-    memcpy(at, &kinds, sizeof(kinds));
-    at[1 + 2 * i] = const_cast<char*>(key);
-    at[2 + 2 * i] = nullptr;
-    if (kind == UiHint::Kind::Number) {
-        memcpy(&at[2 + 2 * i], &num, sizeof(num));
-    } else {
-        at[2 + 2 * i] = const_cast<char*>(str);
-    }
+    meta_->write(i, key, kind, str, num);
 #else
     (void)key;
     (void)kind;
@@ -276,7 +329,7 @@ void Node::setAccess(Access read, Access write) {
 
 void Node::setRange(double min, double max) {
     double bounds[2] = {min, max};
-    memcpy(metaSlot(NodeMeta::kRange), bounds, sizeof(bounds));
+    memcpy(static_cast<void*>(metaSlot(NodeMeta::kRange)), bounds, sizeof(bounds));
 }
 
 ValueNode& ValueNode::range(double min, double max) {

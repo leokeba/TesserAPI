@@ -64,11 +64,14 @@ public:
     const char* label() const { return pointer(kLabel); }
     const char* unit() const { return pointer(kUnit); }
     float step() const;
-    bool hasRange() const { return present_ & kRange; }
+    bool hasRange() const { return from(kRange) != nullptr; }
     double min() const { return bound(0); }
     double max() const { return bound(1); }
     // Hints in declaration order; hint(key) is false when the node has none.
-    size_t hintCount() const { return count_; }
+    size_t hintCount() const {
+        const NodeMeta* m = from(kHints);
+        return m ? m->count_ : 0;
+    }
     UiHint hint(size_t i) const;
     UiHint hint(const char* key) const;
 
@@ -77,6 +80,8 @@ private:
     friend class ValueNode;
     friend class CustomNode;
     friend class Api;
+    template <size_t N>
+    friend struct ConstMeta;
     // Fields in the order they are laid out in the block.
     enum Field : uint8_t {
         kDoc = 1,
@@ -93,25 +98,183 @@ private:
         uint32_t hash = 0;  // watch(): the last sample
         bool hashed = false;
     };
-    using Slot = void*;
+    // A pointer's worth of the block, written at compile time or at run time.
+    union Slot {
+        const char* s;
+        const NodeMeta* base;
+        float f;
+        uint32_t u[sizeof(void*) / sizeof(uint32_t)];
+        constexpr Slot() : s(nullptr) {}
+        constexpr Slot(const char* v) : s(v) {}
+        constexpr Slot(float v) : f(v) {}
+        // Two words of one value (a range bound): on a 32-bit target the
+        // second word goes in a slot of its own, so `b` is ignored there.
+        constexpr Slot(uint32_t a, uint32_t b) : u{} {
+            u[0] = a;
+            if (sizeof(u) > sizeof(uint32_t)) u[sizeof(u) / sizeof(uint32_t) - 1] = b;
+        }
+    };
+    static_assert(sizeof(Slot) == sizeof(void*), "a slot is a pointer");
+    enum BlockFlags : uint8_t {
+        kConst = 1,    // a const table's, never written or freed
+        kLayered = 2,  // on the heap, over a const block: the first slot points to it
+    };
     static constexpr size_t kMaxHints = 16;
 
     NodeMeta() = default;
+    constexpr NodeMeta(uint8_t present, uint8_t count, uint8_t flags) : present_(present), count_(count), flags_(flags) {}
+    // The const block below this one, if any.
+    const NodeMeta* base() const { return flags_ & kLayered ? reinterpret_cast<const Slot*>(this + 1)->base : nullptr; }
+    // The block that holds `f`: this one, else the const one below; null if neither.
+    const NodeMeta* from(Field f) const {
+        if (present_ & f) return this;
+        const NodeMeta* b = base();
+        return b && (b->present_ & f) ? b : nullptr;
+    }
     static size_t slotsOf(Field f, size_t hints);
     size_t offset(Field f) const;  // in slots, after the header
     size_t slots() const;
     Slot* slot(Field f) const { return reinterpret_cast<Slot*>(const_cast<NodeMeta*>(this) + 1) + offset(f); }
-    const char* pointer(Field f) const { return present_ & f ? static_cast<const char*>(*slot(f)) : nullptr; }
+    const char* pointer(Field f) const {
+        const NodeMeta* m = from(f);
+        return m ? m->slot(f)->s : nullptr;
+    }
     double bound(size_t i) const;
     Extra* extra() const { return present_ & kExtra ? reinterpret_cast<Extra*>(slot(kExtra)) : nullptr; }
     // A copy of `old` (which may be null) with room for `f` (for kHints,
     // one more hint, counted); `old` is freed.
     static NodeMeta* grow(NodeMeta* old, Field f);
+    // `old` (a heap block, not layered) over the const block `base`.
+    void write(size_t hint, const char* key, UiHint::Kind kind, const char* str, float num);
+    static NodeMeta* layer(NodeMeta* old, const NodeMeta* base);
     static void destroy(NodeMeta* m);
 
     uint8_t present_ = 0;  // Field bits
     uint8_t count_ = 0;    // hints
+    uint8_t flags_ = 0;    // BlockFlags
 };
+
+// Metadata known at compile time, for annotate(): the same modifiers a node
+// has. Range bounds as in ValueNode::range().
+class Meta {
+public:
+    constexpr Meta() = default;
+    constexpr Meta doc(const char* t) const { Meta m = *this; m.doc_ = t; return m; }
+    constexpr Meta label(const char* t) const { Meta m = *this; m.label_ = t; return m; }
+    constexpr Meta unit(const char* t) const { Meta m = *this; m.unit_ = t; return m; }
+    constexpr Meta step(double v) const { Meta m = *this; m.step_ = static_cast<float>(v); m.hasStep_ = true; return m; }
+    constexpr Meta range(double lo, double hi) const { Meta m = *this; m.min_ = lo; m.max_ = hi; m.hasRange_ = true; return m; }
+    constexpr Meta ui(const char* key) const { return hint(Hint{key, nullptr, 0, UiHint::Kind::Flag}); }
+    constexpr Meta ui(const char* key, const char* v) const { return hint(Hint{key, v, 0, UiHint::Kind::String}); }
+    template <class T, std::enable_if_t<std::is_arithmetic<T>::value && !std::is_same<T, bool>::value, int> = 0>
+    constexpr Meta ui(const char* key, T v) const { return hint(Hint{key, nullptr, static_cast<float>(v), UiHint::Kind::Number}); }
+
+private:
+    template <size_t N>
+    friend struct ConstMeta;
+    template <class F>
+    friend const NodeMeta* constMeta(F f);
+    struct Hint {
+        const char* key = nullptr;
+        const char* str = nullptr;
+        float num = 0;
+        UiHint::Kind kind = UiHint::Kind::Flag;
+    };
+    static constexpr bool same(const char* a, const char* b) {
+        while (*a && *a == *b) { a++; b++; }
+        return *a == *b;
+    }
+    constexpr Meta hint(Hint h) const {
+        Meta m = *this;
+        size_t i = 0;
+        while (i < m.count_ && !same(m.hints_[i].key, h.key)) i++;
+        m.hints_[i] = h;  // a 17th hint doesn't compile
+        if (i == m.count_) m.count_++;
+        return m;
+    }
+    // The slots the const block needs: a field the modifiers drop is not
+    // stored, as Node::setDoc() and Node::setLabel() drop it at run time.
+    constexpr size_t slots() const {
+        size_t n = hasRange_ ? sizeof(double) * 2 / sizeof(void*) : 0;
+#if !defined(TESSER_NO_DESCRIPTIONS)
+        if (doc_) n++;
+#endif
+#if !defined(TESSER_NO_UI)
+        n += (label_ ? 1 : 0) + (unit_ ? 1 : 0) + (hasStep_ ? 1 : 0) + (count_ ? 1 + 2 * count_ : 0);
+#endif
+        return n;
+    }
+
+    const char* doc_ = nullptr;
+    const char* label_ = nullptr;
+    const char* unit_ = nullptr;
+    float step_ = 0;
+    double min_ = 0, max_ = 0;
+    Hint hints_[16] = {};
+    uint8_t count_ = 0;
+    bool hasStep_ = false, hasRange_ = false;
+};
+
+// A const metadata block, laid out as NodeMeta reads it.
+template <size_t N>
+struct ConstMeta {
+    NodeMeta head;
+    NodeMeta::Slot slots[N ? N : 1];
+
+    constexpr explicit ConstMeta(const Meta& m) : head(0, 0, NodeMeta::kConst), slots{} {
+        size_t at = 0;
+        uint8_t present = 0;
+#if !defined(TESSER_NO_DESCRIPTIONS)
+        if (m.doc_) { slots[at++] = NodeMeta::Slot(m.doc_); present |= NodeMeta::kDoc; }
+#endif
+#if !defined(TESSER_NO_UI)
+        if (m.label_) { slots[at++] = NodeMeta::Slot(m.label_); present |= NodeMeta::kLabel; }
+        if (m.unit_) { slots[at++] = NodeMeta::Slot(m.unit_); present |= NodeMeta::kUnit; }
+        if (m.hasStep_) { slots[at++] = NodeMeta::Slot(m.step_); present |= NodeMeta::kStep; }
+#endif
+        if (m.hasRange_) {
+            put(at, m.min_);
+            put(at, m.max_);
+            present |= NodeMeta::kRange;
+        }
+#if !defined(TESSER_NO_UI)
+        if (m.count_) {
+            uint32_t kinds = 0;
+            for (size_t i = 0; i < m.count_; i++) kinds |= static_cast<uint32_t>(m.hints_[i].kind) << (2 * i);
+            slots[at++] = NodeMeta::Slot(kinds, 0);
+            for (size_t i = 0; i < m.count_; i++) {
+                const Meta::Hint& h = m.hints_[i];
+                slots[at++] = NodeMeta::Slot(h.key);
+                slots[at++] = h.kind == UiHint::Kind::Number ? NodeMeta::Slot(h.num) : NodeMeta::Slot(h.str);
+            }
+            present |= NodeMeta::kHints;
+        }
+        head = NodeMeta(present, m.count_, NodeMeta::kConst);
+#else
+        head = NodeMeta(present, 0, NodeMeta::kConst);
+#endif
+    }
+
+private:
+    struct Words { uint32_t w[2]; };
+    constexpr void put(size_t& at, double v) {
+        Words b = __builtin_bit_cast(Words, v);
+        if (sizeof(void*) == 8) {
+            slots[at++] = NodeMeta::Slot(b.w[0], b.w[1]);
+        } else {
+            slots[at++] = NodeMeta::Slot(b.w[0], 0);
+            slots[at++] = NodeMeta::Slot(b.w[1], 0);
+        }
+    }
+};
+
+template <class F>
+const NodeMeta* constMeta(F f) {
+    static_assert(std::is_empty<F>::value, "annotate() takes a lambda without captures: what it returns is a constant");
+    constexpr Meta m = f();
+    static constexpr ConstMeta<m.slots()> block{m};
+    return &block.head;
+}
 
 // An enum's names, in order of their underlying values. A braced list is
 // copied (at its exact size: the list itself is a temporary); a static array
@@ -253,6 +416,8 @@ protected:
     void setRange(double min, double max);
     void addHint(const char* key, UiHint::Kind kind, const char* str, float num);
     void setAccess(Access read, Access write);
+    void setConstMeta(const NodeMeta* block);
+    void appendHint(const UiHint& h);
     // Range check for values and numeric action arguments.
     Check checkRange(double v) const;
 
@@ -279,6 +444,14 @@ public:
     using Node::readAccess;
     using Node::writeAccess;
 
+    // The metadata below as a constant, in flash, with the same compile-outs
+    // as the modifiers below (TESSER_NO_DESCRIPTIONS, TESSER_NO_UI):
+    // annotate([] { return Meta().label("Speed").unit("%"); }).
+    template <class F>
+    Self& annotate(F f) {
+        setConstMeta(constMeta(f));
+        return self();
+    }
     // Schema description. Compiled out with TESSER_NO_DESCRIPTIONS.
     Self& doc(const char* text) {
         setDoc(text);

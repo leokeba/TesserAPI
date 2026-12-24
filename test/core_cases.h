@@ -358,6 +358,29 @@ TEST(schema_presentation) {
     CHECK_EQ(get(api, "/motor/level3", schema()).body, "{\"type\":\"integer\",\"writable\":true,\"step\":0.1}");
 }
 
+// Constant metadata reads as the same metadata set at run time, alone or
+// mixed with it in either order.
+TEST(schema_metadata_const) {
+    Api api, want;
+    int x = 0;
+    auto ok = [](int) { return tesser::Check::ok(); };
+    want.value("a", x).range(-4, 1e12).label("A").doc("D").unit("mm").step(0.25).ui("advanced").ui("precision", 2).ui("widget", "knob");
+    api.value("a", x).annotate([] {
+        return tesser::Meta().ui("advanced").ui("precision", 1).ui("widget", "knob").ui("precision", 2)
+            .range(-4, 1e12).label("A").doc("D").unit("mm").step(0.25);
+    });
+    // Over the constant block: new fields, a replaced one, hints added and replaced.
+    want.value("b", x).doc("D2").label("B").range(0, 9).ui("advanced").ui("widget", "slider").ui("more").watch().validate(ok);
+    api.value("b", x).watch().annotate([] { return tesser::Meta().doc("D").label("B").ui("advanced").ui("widget", "knob"); })
+        .validate(ok).ui("widget", "slider").ui("more").doc("D2").range(0, 9);
+    want.value("c", x).unit("s").label("C2").ui("k", "2").ui("n").watch();
+    api.value("c", x).unit("s").annotate([] { return tesser::Meta().label("C").ui("k", "1"); })
+        .annotate([] { return tesser::Meta().label("C2").ui("k", "2").ui("n"); }).watch();
+    for (const char* path : {"/a", "/b", "/c"}) CHECK_EQ(get(api, path, schema()).body, get(want, path, schema()).body);
+    CHECK_EQ(set(api, "/a", "-5").status, Status::InvalidValue);
+    CHECK_EQ(set(api, "/b", "10").status, Status::InvalidValue);
+}
+
 // Metadata is one block holding just the fields a node has: fields added in
 // any order land in their place, and the ones after them move along.
 TEST(schema_metadata_any_order) {

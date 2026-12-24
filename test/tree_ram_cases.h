@@ -69,6 +69,21 @@ TEST(tree_ram_value) {
                        .validate([](int v) { return v >= 0 ? Check::ok() : Check::fail(Status::InvalidValue, "neg"); }));
 }
 
+TEST(tree_ram_const_metadata) {
+    using namespace tesser;
+    Api api;
+    int i = 0;
+    auto all = [] { return Meta().doc("D").label("L").unit("%").step(5).range(0, 255).ui("widget", "knob").ui("advanced"); };
+    // The same fields set at run time cost a metadata block; annotated,
+    // they cost nothing: the node alone (48 B), the block living in flash.
+    // The run-time row only holds when neither define drops a field.
+#if !defined(TESSER_NO_DESCRIPTIONS) && !defined(TESSER_NO_UI)
+    PIN_BYTES(144, api.value("r_all", i).doc("D").label("L").unit("%").step(5).range(0, 255).ui("widget", "knob").ui("advanced"));
+#endif
+    PIN_BYTES(48, api.value("k_all", i).annotate(all));
+    PIN_BYTES(48 + 8 + 8 + 32, api.value("k_watch", i).annotate(all).watch());
+}
+
 TEST(tree_ram_enum_names) {
     using namespace tesser;
     Api api;
