@@ -41,6 +41,8 @@ Every subtree is addressable. These examples use HTTP; the same requests work ov
 
 Message transports (serial, WebSocket, NowTP, UDP, Bluetooth) can subscribe to any subtree, and get sparse change notifications and events. Plain HTTP can too, with a long `GET /api/<path>?sub` that streams one notification per line:
 
+Writes through the API are noticed automatically, but a bound variable the application itself changes is not: call `changed()` on its node (or `api.changed("/path")`) after changing it, or use `.watch()` for a value that is only shown.
+
 ```cpp
 auto& button = api.object("button");
 auto& pressed = button.event("pressed");
