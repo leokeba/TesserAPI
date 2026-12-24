@@ -54,10 +54,7 @@ void writeLimited(JsonWriter& w, JsonVariantConst v, int depth) {
 }
 
 bool passes(const Subscription& sub, JsonString key) {
-    std::string_view k(key.c_str(), key.size());
-    if (!sub.keys.empty() && !detail::listContains(sub.keys, k)) return false;
-    if (!sub.exclude.empty() && detail::listContains(sub.exclude, k)) return false;
-    return true;
+    return passesKeys(sub.keys, sub.exclude, std::string_view(key.c_str(), key.size()));
 }
 
 int depthOf(const Subscription& sub) { return sub.depth < 0 ? 255 : sub.depth; }
