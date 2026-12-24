@@ -190,8 +190,7 @@ void Mounter::apply(const SeenPeer& seen) {
             r->setRouteOnline(&ep_, seen.peer, true, now);
             r->setAdvertisedSchema(seen.schemaHash);
             r->setProtocol(seen.protocol);
-            // A mounted peer that changed its group is checked again.
-            if (r->setGroup(seen.group) && r->autoMounted()) recheck_ = true;
+            r->setGroup(seen.group);
             routed.add(r);
         }
         ep_.peers_.setAdvertised(seen.peer, seen.schemaHash, seen.protocol);
@@ -199,11 +198,13 @@ void Mounter::apply(const SeenPeer& seen) {
     }
     if (!ep_.api_) return;
     MutexGuard apiGuard(ep_.api_->mutex());
-    // A node declared with this address learns the device it reaches.
-    if (device.length) {
-        for (RemoteNode* r : routed.nodes) {
-            if (!r->device().length) r->setDevice(device);
-        }
+    for (RemoteNode* r : routed.nodes) {
+        // A node declared with this address learns the device it reaches.
+        if (device.length && !r->device().length) r->setDevice(device);
+        // A mounted peer that left the group loses its route here. Checked
+        // at each announcement, not only when the node's group changes:
+        // another endpoint it is mounted through may have heard first.
+        if (r->autoMounted() && !admits(seen.peer, r->device(), r->name(), seen.group)) recheck_ = true;
     }
     for (auto& m : mounts) mount(*m.first, m.second, seen, device);
 }

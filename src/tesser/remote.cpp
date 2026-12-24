@@ -357,14 +357,13 @@ std::string RemoteNode::group() const {
     return group_;
 }
 
-bool RemoteNode::setGroup(std::string_view group) {
+void RemoteNode::setGroup(std::string_view group) {
     {
         MutexGuard guard(leaf_);
-        if (group_ == group) return false;
+        if (group_ == group) return;
         group_.assign(group.data(), group.size());
     }
     changed();
-    return true;
 }
 
 void RemoteNode::detach(const DatagramEndpoint* endpoint) {

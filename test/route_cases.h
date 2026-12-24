@@ -574,6 +574,39 @@ TEST(route_groups_on_both_links) {
     if (RemoteNode::byDevice(r.peers, r.mac)) CHECK_EQ(r.node().routes().size(), 2u);
 }
 
+TEST(route_group_left_on_both_links) {
+    // A device that leaves the group says so on each link: each drops its
+    // route, whichever hears first, although the node they share has the
+    // new group since the first (docs/DESIGN.md section 14.1).
+    Defaults d;
+    Rig r;
+    auto nowtpSeen = [&r](const char* group) {
+        r.gwNow.peerSeen(r.mac, "lamp", r.dev.schemaHash(), PeerAddress(), 2, 0, group);
+        r.run();
+    };
+    auto join = [&]() {
+        CHECK(r.devUdp.endpoint().setGroup("ballet"));
+        r.advance(200);
+        nowtpSeen("ballet");
+        RemoteNode* n = RemoteNode::byDevice(r.peers, r.mac);
+        CHECK(n != nullptr);
+        if (n) CHECK_EQ(n->routes().size(), 2u);
+    };
+    join();
+    CHECK(r.gwUdp.endpoint().setGroup("ballet"));
+    CHECK(r.gwNow.setGroup("ballet"));
+    r.advance(200);
+
+    for (bool udpFirst : {true, false}) {
+        if (!udpFirst) nowtpSeen("");
+        CHECK(r.devUdp.endpoint().setGroup(""));
+        r.advance(200);
+        if (udpFirst) nowtpSeen("");
+        CHECK(RemoteNode::byDevice(r.peers, r.mac) == nullptr);
+        join();
+    }
+}
+
 TEST(route_peer_lost_on_the_device) {
     Defaults d;
     Rig r;
