@@ -774,30 +774,8 @@ void FileSession::handle(JsonObjectConst envelope, const Client& from, Reply& re
     }
 }
 
-void FileSession::upload(JsonObjectConst envelope, std::string_view raw, std::string_view path, uint64_t offset,
-                         const Client& client, Reply& reply) {
-    // Opened again at the upload this session still holds (same path, size
-    // and filename, not idle for transferIdleMs): it goes on from the bytes
-    // already received, not from 0 (docs/DESIGN.md section 10.1.1). The
-    // opening's data, if any, is taken as a chunk at offset 0: the bytes
-    // before `received` are skipped, as for any chunk sent again.
-    JsonVariantConst reopen = envelope["size"];
-    bool resumed = false;
-    // Snapshot under the API lock, as in datagram_server.cpp: a caller
-    // changing Config::transferIdleMs takes that lock (Api::Lock), so this
-    // read must too, or it races the write from another task.
-    uint32_t idleMs = 0;
-    {
-        MutexGuard guard(api_.mutex());
-        idleMs = api_.config().transferIdleMs;
-    }
-    if (reopen.is<uint64_t>() && offset == 0 && state_ && state_->upload && state_->path == path &&
-        state_->size == static_cast<int64_t>(reopen.as<uint64_t>()) && !state_->transfer.relay() &&
-        !state_->transfer.expireIfIdle(millis32(), idleMs) && state_->transfer.active()) {
-        JsonVariantConst filename = envelope["filename"];
-        resumed = filename.isNull() ? state_->name.empty() : filename.is<const char*>() && text(filename) == state_->name;
-    }
-    std::vector<uint8_t> data;
+bool FileSession::chunkData(JsonObjectConst envelope, std::string_view raw, std::string_view path,
+                            uint64_t offset, std::vector<uint8_t>& data, Reply& reply) {
     JsonVariantConst d = envelope["data"];
     // Left out of the parsed envelope: read from its text, a JSON string
     // (base64 has no escapes).
@@ -821,17 +799,17 @@ void FileSession::upload(JsonObjectConst envelope, std::string_view raw, std::st
     if (!bad && !crc.isNull()) bad = !detail::crc32OfBase64(b64, sum);
     if (bad || b64.size() % 4) {
         writeError(reply, Status::BadRequest, path, "data must be base64");
-        return;
+        return false;
     }
     if (!crc.isNull()) {
         if (!crc.is<uint32_t>()) {
             writeError(reply, Status::BadRequest, path, "crc32 must be an unsigned 32-bit integer");
-            return;
+            return false;
         }
         if (sum != crc.as<uint32_t>()) {
             writeError(reply, Status::BadRequest, Reason::Checksum, path,
                        "the data doesn't match its crc32: send the chunk again");
-            return;
+            return false;
         }
     }
     // As much of it as the heap holds now, decoded in one block, only with
@@ -856,14 +834,42 @@ void FileSession::upload(JsonObjectConst envelope, std::string_view raw, std::st
         Reservation room = memoryBudget().reserve(b64.size() / 4 * 3, 0, true);
         if (!room) {
             writeError(reply, Status::Busy, Reason::LowMemory, path, "not enough memory for the chunk");
-            return;
+            return false;
         }
         data.reserve(b64.size() / 4 * 3);
     }
     if (!b64.empty() && !detail::base64Decode(b64, data)) {
         writeError(reply, Status::BadRequest, path, "data must be base64");
-        return;
+        return false;
     }
+    return true;
+}
+
+void FileSession::upload(JsonObjectConst envelope, std::string_view raw, std::string_view path, uint64_t offset,
+                         const Client& client, Reply& reply) {
+    // Opened again at the upload this session still holds (same path, size
+    // and filename, not idle for transferIdleMs): it goes on from the bytes
+    // already received, not from 0 (docs/DESIGN.md section 10.1.1). The
+    // opening's data, if any, is taken as a chunk at offset 0: the bytes
+    // before `received` are skipped, as for any chunk sent again.
+    JsonVariantConst reopen = envelope["size"];
+    bool resumed = false;
+    // Snapshot under the API lock, as in datagram_server.cpp: a caller
+    // changing Config::transferIdleMs takes that lock (Api::Lock), so this
+    // read must too, or it races the write from another task.
+    uint32_t idleMs = 0;
+    {
+        MutexGuard guard(api_.mutex());
+        idleMs = api_.config().transferIdleMs;
+    }
+    if (reopen.is<uint64_t>() && offset == 0 && state_ && state_->upload && state_->path == path &&
+        state_->size == static_cast<int64_t>(reopen.as<uint64_t>()) && !state_->transfer.relay() &&
+        !state_->transfer.expireIfIdle(millis32(), idleMs) && state_->transfer.active()) {
+        JsonVariantConst filename = envelope["filename"];
+        resumed = filename.isNull() ? state_->name.empty() : filename.is<const char*>() && text(filename) == state_->name;
+    }
+    std::vector<uint8_t> data;
+    if (!chunkData(envelope, raw, path, offset, data, reply)) return;
     JsonVariantConst size = envelope["size"];
     if (!size.isNull() && !resumed) {
         // A size starts a new upload, ending whatever was in progress.

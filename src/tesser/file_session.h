@@ -90,6 +90,11 @@ private:
     void upload(JsonObjectConst envelope, std::string_view raw, std::string_view path, uint64_t offset,
                 const Client& client,
                 Reply& reply);
+    // Decodes one upload chunk into `data` (the base64 from the parsed
+    // envelope or its text, crc32 checked, cut to what the heap holds).
+    // False once it has answered `reply` with the refusal.
+    bool chunkData(JsonObjectConst envelope, std::string_view raw, std::string_view path, uint64_t offset,
+                   std::vector<uint8_t>& data, Reply& reply);
     void download(JsonObjectConst envelope, std::string_view path, uint64_t offset, const Client& client,
                   Reply& reply);
     // Below a remote node: the transfer is relayed (docs/DESIGN.md section
