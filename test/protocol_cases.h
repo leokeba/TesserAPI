@@ -361,6 +361,33 @@ TEST(protocol_ws_frame_admission) {
     CHECK_EQ(room, SIZE_MAX);
 }
 
+TEST(protocol_ws_frame_header) {
+    // Scenario: a WebSocket frame longer than 65,535 bytes is sent as a
+    // whole frame or as a subscription notification. wsWriteFrame builds
+    // its 64-bit big-endian length header inline by shifting a 32-bit
+    // size_t by 56..32 on ESP targets, which is undefined behaviour and
+    // writes the low 32 bits in both halves of the length, so a client
+    // stalls or desynchronises. The header construction should move to a
+    // host-tested helper in http_checks.h (beside admitWsFrame) that
+    // shifts a uint64_t, and this case should assert the header for
+    // 65536 and 0x12345678 is 0x7f plus the big-endian 8-byte length.
+    using tesser::http::wsFrameHeader;
+    uint8_t header[10];
+    // 0x1 is HTTPD_WS_TYPE_TEXT; a final, unfragmented frame sets FIN.
+    // 65536: 0x7f, then the 8-byte big-endian length 0x0000000000010000.
+    CHECK_EQ(wsFrameHeader(header, 0x1, true, false, 65536), 10u);
+    const uint8_t want64[10] = {0x81, 0x7f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00};
+    for (int i = 0; i < 10; i++) {
+        CHECK_EQ(static_cast<int>(header[i]), static_cast<int>(want64[i]));
+    }
+    // 0x12345678: the high 32 bits stay zero, the low 32 bits follow.
+    CHECK_EQ(wsFrameHeader(header, 0x1, true, false, 0x12345678), 10u);
+    const uint8_t want32[10] = {0x81, 0x7f, 0x00, 0x00, 0x00, 0x00, 0x12, 0x34, 0x56, 0x78};
+    for (int i = 0; i < 10; i++) {
+        CHECK_EQ(static_cast<int>(header[i]), static_cast<int>(want32[i]));
+    }
+}
+
 TEST(protocol_async_handoff) {
     // Scenario: a deferred HTTP reply that ends as the handler turns async.
     // DeferredHttpReply::end() reads asyncReady then gives `done`, while

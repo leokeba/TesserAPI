@@ -129,6 +129,29 @@ bool admitWsFrame(size_t len, size_t limit, size_t& room) {
     return true;
 }
 
+size_t wsFrameHeader(uint8_t* header, uint8_t type, bool final, bool fragmented, size_t len) {
+    header[0] = static_cast<uint8_t>((fragmented && !final ? 0x00 : 0x80) | type);
+    if (len <= 125) {
+        header[1] = static_cast<uint8_t>(len);
+        return 2;
+    }
+    if (len <= 65535) {
+        header[1] = 126;
+        header[2] = static_cast<uint8_t>(len >> 8);
+        header[3] = static_cast<uint8_t>(len & 0xFF);
+        return 4;
+    }
+    header[1] = 127;
+    // Widen first: shifting a 32-bit size_t by 56..32 is undefined
+    // behaviour, and on Xtensa the shift amount is taken modulo 32, so
+    // both 32-bit halves of the length came out as the low bits of len.
+    const uint64_t wide = static_cast<uint64_t>(len);
+    for (int i = 0; i < 8; i++) {
+        header[2 + i] = static_cast<uint8_t>(wide >> (56 - 8 * i));
+    }
+    return 10;
+}
+
 bool bodyFramingUnderstood(std::string_view te) {
     while (!te.empty()) {
         size_t comma = te.find(',');

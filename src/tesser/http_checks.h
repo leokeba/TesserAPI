@@ -42,6 +42,14 @@ std::string contentDisposition(std::string_view name);
 // as SIZE_MAX, where len + 1 would wrap to 0 — a reservation of nothing,
 // then an allocation of len bytes. `room` receives len + 1 when admitted.
 bool admitWsFrame(size_t len, size_t limit, size_t& room);
+// The header a WebSocket frame goes out with (RFC 6455, unmasked): FIN
+// unless this is a fragment that isn't the message's end, then the length
+// in the smallest of the three encodings. Writes the header into `header`
+// and returns its length (2, 4 or 10). The 64-bit length is shifted from
+// a uint64_t, not from `len`: on a 32-bit target shifting a 32-bit
+// size_t by 56..32 is undefined behaviour and writes the low 32 bits in
+// both halves of the length.
+size_t wsFrameHeader(uint8_t* header, uint8_t type, bool final, bool fragmented, size_t len);
 // One-shot handoff between a deferred reply ending and the handler turning
 // async: each side sets its own bit and returns true only if the other bit
 // was already set, so exactly one of the two calls answers, whatever the

@@ -173,26 +173,10 @@ bool HttpServer::wsSendShared(int fd, std::shared_ptr<const std::string> message
 // (docs/DESIGN.md section 10.5).
 bool HttpServer::wsWriteFrame(int fd, httpd_ws_type_t type, bool final, bool fragmented,
                               const void* payload, size_t len) {
-    // The header httpd would build (RFC 6455, unmasked): FIN unless this is
-    // a fragment that isn't the message's end, then the length in the
-    // smallest of the three encodings.
+    // The header httpd would build (RFC 6455, unmasked), from the
+    // host-tested helper (http_checks.h).
     uint8_t header[10];
-    size_t hlen = 2;
-    header[0] = static_cast<uint8_t>((fragmented && !final ? 0x00 : 0x80) | type);
-    if (len <= 125) {
-        header[1] = static_cast<uint8_t>(len);
-    } else if (len <= 65535) {
-        header[1] = 126;
-        header[2] = static_cast<uint8_t>(len >> 8);
-        header[3] = static_cast<uint8_t>(len & 0xFF);
-        hlen = 4;
-    } else {
-        header[1] = 127;
-        for (int i = 0; i < 8; i++) {
-            header[2 + i] = static_cast<uint8_t>(len >> (56 - 8 * i));
-        }
-        hlen = 10;
-    }
+    const size_t hlen = wsFrameHeader(header, static_cast<uint8_t>(type), final, fragmented, len);
     const int64_t deadline = esp_timer_get_time() + kWsSendWaitUs;
     auto writeAll = [&](const char* data, size_t left) {
         while (left) {
