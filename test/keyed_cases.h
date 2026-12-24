@@ -1,6 +1,7 @@
 // Keyed lists (docs/DESIGN.md section 4.4).
 #pragma once
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -129,6 +130,36 @@ TEST(keyed_replace_matches_keys) {
     // Inside a parent patch.
     CHECK_EQ(cases::set(f.api, "/", "{\"sources\":[{\"name\":\"Sun\"}]}").status, Status::Ok);
     CHECK(f.sources.size() == 1 && f.sources[0].az == 120.0f);
+}
+
+// A keyed replacement can keep, drop and add elements in one write, and the
+// pointers owned by kept elements move with them: the element type need not
+// be copyable, only move-assignable.
+struct OwnedItem {
+    std::string id;
+    std::unique_ptr<int> p;
+};
+
+TEST(keyed_replace_move_only_elements) {
+    Api api;
+    std::vector<OwnedItem> items(2);
+    items[0].id = "a";
+    items[0].p.reset(new int(1));
+    items[1].id = "b";
+    items[1].p.reset(new int(2));
+    int* a = items[0].p.get();
+    int* b = items[1].p.get();
+    api.list("items", items, [](tesser::Object& o, OwnedItem& i) { o.value("id", i.id); }).key("id");
+    CHECK_EQ(cases::set(api, "/items", "[{\"id\":\"b\"},{\"id\":\"c\"},{\"id\":\"a\"}]").status, Status::Ok);
+    CHECK_EQ(items.size(), 3u);
+    if (items.size() == 3) {
+        CHECK_EQ(items[0].id, "b");
+        CHECK(items[0].p.get() == b);
+        CHECK_EQ(items[1].id, "c");
+        CHECK(!items[1].p);
+        CHECK_EQ(items[2].id, "a");
+        CHECK(items[2].p.get() == a);
+    }
 }
 
 TEST(keyed_replace_validation) {
