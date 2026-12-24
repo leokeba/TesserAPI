@@ -477,9 +477,9 @@ esp_err_t HttpServer::serve(httpd_req_t* req, bool inWorker) {
             st->deadlineMs = millis32() + cfg.deferTimeoutMs;
             st->path = path;
             watchAsync(st);
-            st->asyncReady = true;
-            // It may have ended before asyncReady: then it gave `done`.
-            if (xSemaphoreTake(st->done, 0) == pdTRUE) answerAsync(st, false);
+            // It may have ended before the handoff: then replyEnded() set
+            // its bit, and handlerReady() answers.
+            if (st->handoff.handlerReady()) answerAsync(st, false);
             return ESP_OK;
         }
 #endif

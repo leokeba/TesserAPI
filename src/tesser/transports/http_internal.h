@@ -125,12 +125,14 @@ struct HttpServer::DeferredState {
     // The timeout's answer, apart: a reply arriving at the same moment may
     // still be writing `body` from another task.
     std::string timeoutBody;
-    // Async (docs/DESIGN.md section 10.2): set before asyncReady.
+    // Async (docs/DESIGN.md section 10.2): set before the handoff.
     httpd_req_t* async = nullptr;
     HttpServer* server = nullptr;
     uint32_t deadlineMs = 0;
     std::string path;
-    std::atomic<bool> asyncReady{false};
+    // The reply and the handler hand off through this one atomic: exactly
+    // one of replyEnded()/handlerReady() answers (see http_checks.h).
+    http::AsyncHandoff handoff;
     std::atomic<bool> answered{false};
 
     void unref() {

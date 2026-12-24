@@ -29,13 +29,11 @@ public:
     }
     bool outOfMemory() const override { return sink_.lowMemory; }
     void end() override {
-        // Async: the server answers, from its own task. Else the parked
-        // handler does, or serve() finds it done (see serve()).
-        if (st_->asyncReady.load()) {
-            st_->server->answerAsync(st_, false);
-        } else {
-            xSemaphoreGive(st_->done);
-        }
+        // Always give `done`: the parked path still waits on it. When the
+        // handler has already turned async, the handoff answers here;
+        // otherwise serve()'s handlerReady() answers once it turns async.
+        xSemaphoreGive(st_->done);
+        if (st_->handoff.replyEnded()) st_->server->answerAsync(st_, false);
     }
     bool rollback() override {
         st_->body.clear();
