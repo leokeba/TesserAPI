@@ -1615,6 +1615,10 @@ Object& Object::mount(const char* name, T& thing) {
 
 template <class T>
 class VectorList final : public ListNode {
+    // Reordering move-assigns kept elements into a pre-sized vector, so
+    // an element with a const or reference member cannot be used.
+    static_assert(std::is_move_assignable<T>::value,
+                  "list element type must be move-assignable: no const or reference member");
 public:
     using Describe = Fn<void(Object&, T&)>;
     VectorList(const char* name, std::vector<T>& items, Describe describe)
@@ -1635,14 +1639,10 @@ public:
     }
     void resize(size_t n) override { items_.resize(n); }
     void reorder(const std::vector<int>& from) override {
-        std::vector<T> next;
-        next.reserve(from.size());
-        for (int i : from) {
-            if (i >= 0 && static_cast<size_t>(i) < items_.size()) {
-                next.push_back(std::move(items_[static_cast<size_t>(i)]));
-            } else {
-                next.emplace_back();
-            }
+        std::vector<T> next(from.size());
+        for (size_t i = 0; i < from.size(); i++) {
+            size_t at = static_cast<size_t>(from[i]);  // < 0: past every size
+            if (at < items_.size()) next[i] = std::move(items_[at]);
         }
         items_ = std::move(next);
     }

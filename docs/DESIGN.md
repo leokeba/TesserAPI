@@ -207,7 +207,7 @@ api.list("remotes", remotes).maxSize(8);                                // uses 
 api.list("levels", levels, [](tesser::Object& o, int& v) { o.value("v", v); });   // or a lambda
 ```
 
-- **Cost:** a list is one node. Elements are described on demand into temporary objects, built for the request and freed after it, so a list costs nothing at rest however long it is. `T` must be default-constructible.
+- **Cost:** a list is one node. Elements are described on demand into temporary objects, built for the request and freed after it, so a list costs nothing at rest however long it is. `T` must be default-constructible and move-assignable: a replacement or reorder move-assigns kept elements into a new vector, so an element with a `const` or reference member cannot be used.
 - **Reading:** `GET /remotes` renders an array of objects; `/remotes/1` and `/remotes/1/port` address elements and fields by index (`/remotes/01` and out-of-range indexes are `not_found`).
 - **Writing:** set a field (`PUT /remotes/1/port 8080`) or patch an element (`{"port": 1}`), and actions inside elements work too.
 - **Replacing:** setting the list itself to an array replaces it. The array's length is the new size (capped by `maxSize`, default 32). Each array item is a patch for the element at that index; existing elements keep the fields the patch omits, new ones start from defaults. Every item is validated before anything changes. The same applies inside a parent patch.
