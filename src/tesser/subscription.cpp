@@ -472,14 +472,16 @@ void Api::sampleWatched(Node& node) {
         for (Node* c = static_cast<Object&>(node).first(); c; c = c->next()) sampleWatched(*c);
         return;
     }
-    NodeMeta::Extra* m = node.meta_ ? node.meta_->extra() : nullptr;
-    if (node.type() != NodeType::Value || !node.watched() || !m) return;
+    uint32_t* hash = node.meta_ ? node.meta_->watchHash() : nullptr;
+    if (node.type() != NodeType::Value || !node.watched() || !hash) return;
     HashSink sink;
     JsonWriter w(sink);
     static_cast<ValueNode&>(node).write(w);
-    if (m->hashed && m->hash != sink.hash) node.changed();
-    m->hash = sink.hash;
-    m->hashed = true;
+    // 0 means "not sampled yet"; a computed 0 is stored as 1, so the next
+    // sample can tell a first sample from a changed one.
+    uint32_t sampled = sink.hash ? sink.hash : 1;
+    if (*hash && *hash != sampled) node.changed();
+    *hash = sampled;
 }
 
 void Api::flush(Subscription& sub, uint32_t nowMs) {

@@ -91,7 +91,8 @@ Node::~Node() { NodeMeta::destroy(meta_); }
 
 size_t NodeMeta::slotsOf(Field f, size_t hints) {
     switch (f) {
-        case kExtra: return (sizeof(Extra) + sizeof(Slot) - 1) / sizeof(Slot);
+        case kValidator: return (sizeof(Validator) + sizeof(Slot) - 1) / sizeof(Slot);
+        case kHash: return 1;
         case kRange: return (2 * sizeof(double) + sizeof(Slot) - 1) / sizeof(Slot);
         case kHints: return 1 + 2 * hints;
         default: return 1;
@@ -106,7 +107,9 @@ size_t NodeMeta::offset(Field f) const {
     return at;
 }
 
-size_t NodeMeta::slots() const { return offset(static_cast<Field>(128)); }
+// kHash takes the last bit of present_, so it is the end marker itself:
+// offset() stops before it, and its slot is counted here.
+size_t NodeMeta::slots() const { return offset(kHash) + (present_ & kHash ? slotsOf(kHash, 0) : 0); }
 
 float NodeMeta::step() const {
     const NodeMeta* m = from(kStep);
@@ -179,7 +182,7 @@ NodeMeta* NodeMeta::grow(NodeMeta* old, Field f) {
         const Slot* from = reinterpret_cast<const Slot*>(old + 1);
         memcpy(static_cast<void*>(to), from, at * sizeof(Slot));
         memcpy(static_cast<void*>(to + at + added), from + at, (before - at) * sizeof(Slot));
-        ::operator delete(old);  // the Extra, if any, moved
+        ::operator delete(old);  // the validator Fn, if any, moved
     }
     memset(static_cast<void*>(to + at), 0, added * sizeof(Slot));
     return m;
@@ -202,7 +205,7 @@ NodeMeta* NodeMeta::layer(NodeMeta* old, const NodeMeta* base) {
 
 void NodeMeta::destroy(NodeMeta* m) {
     if (!m || m->flags_ & kConst) return;
-    if (Extra* e = m->extra()) e->~Extra();  // the Extra lives in the block's slots
+    if (Validator* v = m->validator()) v->~Validator();  // the validator lives in the block's slots
     ::operator delete(m);
 }
 
@@ -212,10 +215,15 @@ NodeMeta::Slot* Node::metaSlot(NodeMeta::Field f) {
     return meta_->slot(f);
 }
 
-NodeMeta::Extra& Node::editExtra() {
-    // The Extra lives in the metadata block's own slots, zeroed by grow(): a
-    // watched or validated node costs one allocation for both, not two.
-    return *reinterpret_cast<NodeMeta::Extra*>(metaSlot(NodeMeta::kExtra));
+NodeMeta::Validator& Node::editValidator() {
+    // The validator lives in the metadata block's own slots, zeroed by grow():
+    // a validated node costs one allocation for its metadata, not two.
+    return *reinterpret_cast<NodeMeta::Validator*>(metaSlot(NodeMeta::kValidator));
+}
+
+uint32_t& Node::editWatchHash() {
+    // One slot, zeroed by grow(): 0 is "not sampled yet" (see sampleWatched).
+    return *reinterpret_cast<uint32_t*>(metaSlot(NodeMeta::kHash));
 }
 
 void Node::setConstMeta(const NodeMeta* block) {
@@ -359,7 +367,7 @@ void ValueNode::setValidator(Fn<Check(JsonVariantConst)> v, const ValueKind* arg
                  kindName(kind()));
         return;
     }
-    editExtra().validator = std::move(v);
+    editValidator() = std::move(v);
 }
 
 void EnumNode::write(JsonWriter& w) const {
@@ -392,7 +400,7 @@ size_t EnumNode::index(const char* s) const {
 
 ValueNode& ValueNode::watch() {
     setFlag(kWatch);
-    editExtra();
+    editWatchHash();
     return *this;
 }
 

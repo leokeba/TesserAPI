@@ -46,14 +46,16 @@ TEST(tree_ram_value) {
     // A value bound to a variable, and what each modifier adds to it.
     PIN_BYTES(48, api.value("v_bare", i));
     PIN_BYTES(48, api.value("v_access", i).readAccess(Access::Admin).writeAccess(Access::Admin));
-    PIN_BYTES(88, api.value("v_watch", i).watch());
-    PIN_BYTES(88, api.value("v_validate", i).validate([](int) { return Check::ok(); }));
-    // One metadata block holds the validator and the watch hash together.
+    // Watch and validate are separate fields of one block: the hash alone
+    // is one slot, the validator Fn alone is three slots on the host
+    // (16 B on 32-bit targets, where the hash is 4 B).
+    PIN_BYTES(64, api.value("v_watch", i).watch());
+    PIN_BYTES(80, api.value("v_validate", i).validate([](int) { return Check::ok(); }));
     PIN_BYTES(88, api.value("v_watch_validate", i).watch().validate([](int) { return Check::ok(); }));
-    PIN_BYTES(88, api.value("v_access_watch", i).readAccess(Access::Admin).writeAccess(Access::Admin).watch());
+    PIN_BYTES(64, api.value("v_access_watch", i).readAccess(Access::Admin).writeAccess(Access::Admin).watch());
     // The annotated value of a typical /sys node, all at once: node, then one
     // metadata block (doc, label, unit, step, range, two hints, the validator
-    // and the watch hash), nothing else.
+    // and the watch hash in separate fields), nothing else.
     PIN_BYTES(176, api.value("v_everything", brightness)
                        .doc("PWM duty")
                        .label("Brightness")
@@ -81,7 +83,7 @@ TEST(tree_ram_const_metadata) {
     PIN_BYTES(144, api.value("r_all", i).doc("D").label("L").unit("%").step(5).range(0, 255).ui("widget", "knob").ui("advanced"));
 #endif
     PIN_BYTES(48, api.value("k_all", i).annotate(all));
-    PIN_BYTES(48 + 8 + 8 + 32, api.value("k_watch", i).annotate(all).watch());
+    PIN_BYTES(48 + 8 + 8 + 8, api.value("k_watch", i).annotate(all).watch());
 }
 
 TEST(tree_ram_enum_names) {
@@ -172,10 +174,10 @@ TEST(tree_ram_meta_allocations) {
     // with the kinds slot): four blocks made, three freed.
     ValueNode* typical = nullptr;
     PIN_ALLOCS(5, typical = &api.value("m_typical", i).doc("A description").label("Label").ui("widget", "slider").ui("advanced"));
-    // Replacing a hint, or adding the validator next to a watch's hash,
-    // reuses the block.
+    // Replacing a hint reuses the block; the validator and the watch hash
+    // are separate fields, so each grows the block once.
     PIN_ALLOCS(0, typical->ui("widget", "knob"));
-    PIN_ALLOCS(9, api.value("m_everything", brightness)
+    PIN_ALLOCS(10, api.value("m_everything", brightness)
                       .doc("PWM duty")
                       .label("Brightness")
                       .unit("%")

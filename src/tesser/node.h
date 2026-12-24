@@ -88,16 +88,12 @@ private:
         kLabel = 2,
         kUnit = 4,
         kStep = 8,
-        kExtra = 16,  // the validator and the watch hash, in the block's own slots
+        kValidator = 16,  // the validator Fn, in the block's own slots
         kRange = 32,
         kHints = 64,  // a slot of 2-bit kinds, then a key and a value per hint
+        kHash = 128,  // watch(): the last sampled hash, one slot; 0: not sampled yet
     };
-    // What few nodes have.
-    struct Extra {
-        Fn<Check(JsonVariantConst)> validator;  // ValueNode::validate(), CustomNode::validate()
-        uint32_t hash = 0;  // watch(): the last sample
-        bool hashed = false;
-    };
+    using Validator = Fn<Check(JsonVariantConst)>;  // ValueNode::validate(), CustomNode::validate()
     // A pointer's worth of the block, written at compile time or at run time.
     union Slot {
         const char* s;
@@ -140,7 +136,8 @@ private:
         return m ? m->slot(f)->s : nullptr;
     }
     double bound(size_t i) const;
-    Extra* extra() const { return present_ & kExtra ? reinterpret_cast<Extra*>(slot(kExtra)) : nullptr; }
+    Validator* validator() const { return present_ & kValidator ? reinterpret_cast<Validator*>(slot(kValidator)) : nullptr; }
+    uint32_t* watchHash() const { return present_ & kHash ? reinterpret_cast<uint32_t*>(slot(kHash)) : nullptr; }
     // A copy of `old` (which may be null) with room for `f` (for kHints,
     // one more hint, counted); `old` is freed.
     static NodeMeta* grow(NodeMeta* old, Field f);
@@ -407,7 +404,8 @@ protected:
 
     // The metadata's slot for `f`, added if the node hasn't one yet.
     NodeMeta::Slot* metaSlot(NodeMeta::Field f);
-    NodeMeta::Extra& editExtra();
+    NodeMeta::Validator& editValidator();
+    uint32_t& editWatchHash();
     void setDoc(const char* text);
     // Compiled out with TESSER_NO_UI.
     void setLabel(const char* text);
@@ -559,8 +557,9 @@ protected:
     virtual bool canWrite() const = 0;
     // The validator, for check() once the type and range passed.
     Check validated(JsonVariantConst v) const {
-        NodeMeta::Extra* e = meta_ ? meta_->extra() : nullptr;
-        return e && e->validator ? e->validator(v) : Check::ok();
+        NodeMeta::Validator* validator = meta_ ? meta_->validator() : nullptr;
+        if (validator && *validator) return (*validator)(v);
+        return Check::ok();
     }
 
 private:
@@ -843,7 +842,7 @@ public:
 
     // Kept with the node's metadata: most custom nodes have none.
     CustomNode& validate(Validator v) {
-        editExtra().validator = std::move(v);
+        editValidator() = std::move(v);
         return *this;
     }
     CustomNode& persist() {
@@ -864,8 +863,9 @@ public:
         }
     }
     Check check(JsonVariantConst v) const {
-        NodeMeta::Extra* e = meta_ ? meta_->extra() : nullptr;
-        return e && e->validator ? e->validator(v) : Check::ok();
+        NodeMeta::Validator* validator = meta_ ? meta_->validator() : nullptr;
+        if (validator && *validator) return (*validator)(v);
+        return Check::ok();
     }
     Status apply(JsonVariantConst v) { return applier_ ? applier_(v) : Status::ReadOnly; }
 
