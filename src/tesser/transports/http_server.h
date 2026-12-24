@@ -202,8 +202,9 @@ private:
     const char* token_ = nullptr;
     mutable Mutex strictMutex_{kRankLeaf, "http strict"};
     std::shared_ptr<const StrictOptions> strict_;  // null: off
-    mutable Mutex wsMutex_;
+    mutable Mutex wsMutex_{kRankLeaf, "http websockets"};  // never held while taking the API lock
     std::vector<WsClient*> wsClients_;
+    std::atomic<WsClient*> wsPumped_{nullptr};  // the client wsIdlePump() is using
     bool wsAuthWarned_ = false;
     mutable Mutex streamsMutex_{kRankLeaf, "http streams"};  // never held while taking the API lock
     std::vector<Stream*> streams_;

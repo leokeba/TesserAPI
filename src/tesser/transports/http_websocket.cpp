@@ -48,6 +48,9 @@ void HttpServer::dropWsClient(int fd) {
         }
     }
     if (!gone) return;
+    // wsIdlePump() is using it: only when end() drops it from another task,
+    // since the pump and the other callers share the httpd task.
+    while (wsPumped_.load() == gone) sleepMs(1);
     api_.dropSubscriber(gone);  // waits for any notify() in progress
     delete gone;
 }
@@ -62,9 +65,7 @@ void HttpServer::dropWsClient(int fd) {
 void HttpServer::wsIdlePump() {
     // Snapshot under the API lock, as in datagram_server.cpp: a caller
     // changing Config::transferIdleMs takes that lock (Api::Lock), so this
-    // read must too, or it races the write from another task. Taken before
-    // wsMutex_ and released before it is taken: the two locks are never
-    // held together, as on the other paths through wsMutex_.
+    // read must too, or it races the write from another task.
     uint32_t idleMs = 0;
     {
         MutexGuard guard(api_.mutex());
@@ -72,8 +73,21 @@ void HttpServer::wsIdlePump() {
     }
     if (!idleMs) return;  // 0: never
     uint32_t now = millis32();
-    MutexGuard guard(wsMutex_);
-    for (WsClient* c : wsClients_) c->files.expireIfIdle(now, idleMs);
+    // Expiring takes the API lock (FileTransfer::close()), and an
+    // application's getter may call webSocketClients() under it: wsMutex_ is
+    // let go meanwhile. Clients are deleted in this task only, but for
+    // end()'s, which waits for the one named here (dropWsClient()).
+    for (size_t i = 0;; i++) {
+        WsClient* c = nullptr;
+        {
+            MutexGuard guard(wsMutex_);
+            if (i >= wsClients_.size()) break;
+            c = wsClients_[i];
+            wsPumped_ = c;
+        }
+        c->files.expireIfIdle(now, idleMs);
+        wsPumped_ = nullptr;
+    }
 }
 
 #if CONFIG_HTTPD_WS_SUPPORT
