@@ -612,11 +612,12 @@ TEST(memory_refusal_parses_once) {
     // malloc/free pair and a parse per refusal; verified with a probe
     // counting parseJson calls: 2 before, 1 after. libstdc++'s std::function
     // small-object buffer is 8 bytes on 32-bit hosts (16 on 64-bit), so the
-    // two copies of the link's send closure allocate there too (6 settled).
+    // two copies of the link's send closure allocate there too (6 settled). Upper bounds: libc++ settles
+    // at 3.
 #if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 4
-    CHECK_EQ(refused, size_t(6));
+    CHECK(refused <= size_t(6));
 #else
-    CHECK_EQ(refused, size_t(4));
+    CHECK(refused <= size_t(4));
 #endif
 #endif
 }

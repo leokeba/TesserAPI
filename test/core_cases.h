@@ -1253,12 +1253,13 @@ TEST(line_transport_deferred_reply_takes_message) {
         }
     }
 #if !defined(ESP_PLATFORM)
-    // On target heapAllocations() counts nothing (host only).
+    // On target heapAllocations() counts nothing (host only). Upper bounds:
+    // libstdc++ allocates 5 times, libc++ 4.
     CHECK_EQ(allocs.size(), 4u);
     if (allocs.size() == 4) {
-        CHECK_EQ(allocs[1], size_t(5));
-        CHECK_EQ(allocs[2], size_t(5));
-        CHECK_EQ(allocs[3], size_t(5));
+        CHECK(allocs[1] <= size_t(5));
+        CHECK(allocs[2] <= size_t(5));
+        CHECK(allocs[3] <= size_t(5));
     }
 #endif
 }
