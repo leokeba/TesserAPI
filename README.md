@@ -104,6 +104,8 @@ wifi.value("password", password).secret().persist();     // writable and persist
 wifi.value("ssid", ssid).validate([](const std::string& s) { return !s.empty(); });  // checked before anything applies
 ```
 
+`.watch()` samples a value only while someone is subscribed, so it does not save it when nobody is: a persisted value the application changes itself needs `changed()`.
+
 ## Composition
 
 A component describes itself once and can be mounted any number of times:
