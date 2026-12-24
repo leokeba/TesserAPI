@@ -254,25 +254,33 @@ void describeRoutes(tesser::Object& net, tesser::Object& both) {
         call.reply(out.as<JsonVariantConst>());
     });
     // Per node: route in use, routes known, stream statistics.
-    routes.value("state", [&both] {
-        std::string s = "{";
+    routes.custom("state", [&both](tesser::JsonWriter& w) {
+        w.beginObject();
         for (const tesser::Node* c = both.first(); c; c = c->next()) {
             if (c->type() != tesser::NodeType::Remote) continue;
             auto* node = static_cast<const tesser::RemoteNode*>(c);
             tesser::RemoteNode::Route r;
             bool have = node->route(r);
             tesser::RemoteNode::StreamStats st = node->streamStats();
-            char item[200];
-            snprintf(item, sizeof(item),
-                     "%s\"%s\":{\"route\":\"%s\",\"routes\":%u,\"online\":%s,\"rttMs\":%lu,\"merged\":%lu,"
-                     "\"sent\":%lu,\"failed\":%lu}",
-                     s.size() > 1 ? "," : "", c->name(), have ? tesser::toString(r.kind()) : "none",
-                     unsigned(node->routes().size()), node->online() ? "true" : "false",
-                     static_cast<unsigned long>(have ? r.rttMs : 0), static_cast<unsigned long>(st.merged),
-                     static_cast<unsigned long>(st.sent), static_cast<unsigned long>(st.failed));
-            s += item;
+            w.key(c->name());
+            w.beginObject();
+            w.key("route");
+            w.string(have ? tesser::toString(r.kind()) : "none");
+            w.key("routes");
+            w.uinteger(node->routes().size());
+            w.key("online");
+            w.boolean(node->online());
+            w.key("rttMs");
+            w.uinteger(have ? r.rttMs : 0);
+            w.key("merged");
+            w.uinteger(st.merged);
+            w.key("sent");
+            w.uinteger(st.sent);
+            w.key("failed");
+            w.uinteger(st.failed);
+            w.endObject();
         }
-        return s + "}";
+        w.endObject();
     });
 }
 

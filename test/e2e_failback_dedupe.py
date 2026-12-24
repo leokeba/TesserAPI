@@ -45,7 +45,6 @@ Two things the fake Net does not have, and what this script does about them:
   failure. B's UDP stats delta around the burst is printed as evidence of
   what the link carried.
 """
-import json
 import sys
 import threading
 import time
@@ -69,7 +68,8 @@ def main():
     get = lambda board, path: board.call('get', path, {}, ABSENT)[1]  # noqa: E731
 
     def state(board, node):
-        return json.loads(get(board, '/net/routes/state')).get(node, {})
+        body = get(board, '/net/routes/state')
+        return body.get(node, {}) if isinstance(body, dict) else {}
 
     def wait(cond, seconds):
         deadline = time.time() + seconds
