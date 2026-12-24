@@ -157,6 +157,19 @@ void notifyChange(Subscription& sub, const std::function<void(JsonWriter&)>& bod
     if (!m.ok() || !sub.subscriber->notifyOwned(std::move(msg), Delivery::Reliable)) sub.subscriber->missed = true;
 }
 
+// The answer to an unsubscribe is never read: one named no-op for all of them.
+void ignoreUnsubscribe(Status, JsonVariantConst) {}
+
+// Sends one remote unsubscribe at `level`, on one route. Callers keep their
+// own route checks (hasRoute, route()) around it.
+void unsubscribeAt(const RemoteContext& node, DatagramEndpoint* e, const PeerAddress& peer, std::string_view path,
+                   Access level) {
+    Query unsub;
+    unsub.ceiling = level;
+    e->request(peer, Op::Unsubscribe, path, std::string_view(), ignoreUnsubscribe, unsub, node.timeoutMs(),
+               &node.node());
+}
+
 }  // namespace
 
 // ---- upstream specs ------------------------------------------------------------
@@ -313,12 +326,7 @@ void UpstreamCache::renew(RemoteContext node, uint32_t nowMs) {
         }
     }
     for (const auto& e : expired) {
-        if (node.node().hasRoute(e.oldE, e.oldP)) {
-            Query unsub;
-            unsub.ceiling = e.level;
-            e.oldE->request(e.oldP, Op::Unsubscribe, node.remotePathOf(e.rest), std::string_view(),
-                            [](Status, JsonVariantConst) {}, unsub, node.timeoutMs(), &node.node());
-        }
+        if (node.node().hasRoute(e.oldE, e.oldP)) unsubscribeAt(node, e.oldE, e.oldP, node.remotePathOf(e.rest), e.level);
     }
     for (auto& r : renew) {
         if (!send(node, r.rest, r.level, r.interval, true)) {
@@ -365,12 +373,7 @@ void UpstreamCache::refreshMirror(RemoteContext node, const RemoteRoute& cur, ui
             mirrorOldRoutes_ = std::move(kept);
         }
         for (const auto& h : expired) {
-            if (node.node().hasRoute(h.endpoint, h.peer)) {
-                Query unsub;
-                unsub.ceiling = mirrorLevel_;
-                h.endpoint->request(h.peer, Op::Unsubscribe, node.remotePath(), std::string_view(),
-                                    [](Status, JsonVariantConst) {}, unsub, node.timeoutMs(), &node.node());
-            }
+            if (node.node().hasRoute(h.endpoint, h.peer)) unsubscribeAt(node, h.endpoint, h.peer, node.remotePath(), mirrorLevel_);
         }
     }
     if (!mirror_ || subscribing_) return;
@@ -383,11 +386,7 @@ void UpstreamCache::refreshMirror(RemoteContext node, const RemoteRoute& cur, ui
     lastSubscribeMs_ = nowMs;
     subscribing_ = true;
     // Drop any previous subscription first, so renewals don't pile up.
-    Query unsub;
-    unsub.ceiling = mirrorLevel_;
-    cur.endpoint->request(
-        cur.peer, Op::Unsubscribe, node.remotePath(), std::string_view(), [](Status, JsonVariantConst) {}, unsub,
-        node.timeoutMs(), &node.node());
+    unsubscribeAt(node, cur.endpoint, cur.peer, node.remotePath(), mirrorLevel_);
     std::vector<HeldRoute> oldRoutes;
     Access mirrorLevel = mirrorLevel_;
     {
@@ -440,12 +439,7 @@ void UpstreamCache::refreshMirror(RemoteContext node, const RemoteRoute& cur, ui
                         }
                     }
                 }
-                for (const auto& h : drop) {
-                    Query oldUnsub;
-                    oldUnsub.ceiling = mirrorLevel;
-                    h.endpoint->request(h.peer, Op::Unsubscribe, node.remotePath(), std::string_view(),
-                                        [](Status, JsonVariantConst) {}, oldUnsub, node.timeoutMs(), &node.node());
-                }
+                for (const auto& h : drop) unsubscribeAt(node, h.endpoint, h.peer, node.remotePath(), mirrorLevel);
             }
         },
         [this](Status, JsonVariantConst) { subscribing_ = false; },  // retried in 2 s
@@ -724,13 +718,7 @@ bool UpstreamCache::send(RemoteContext node, const std::string& rest, Access lev
     RemoteRoute r;
     if (!node.route(r)) return false;
     std::string path = node.remotePathOf(rest);
-    if (renew) {
-        Query unsub;
-        unsub.ceiling = level;
-        r.endpoint->request(
-            r.peer, Op::Unsubscribe, path, std::string_view(), [](Status, JsonVariantConst) {}, unsub,
-            node.timeoutMs(), &node.node());
-    }
+    if (renew) unsubscribeAt(node, r.endpoint, r.peer, path, level);
     UpstreamSpec spec;
     uint32_t call = 0;
     {
@@ -795,13 +783,8 @@ void UpstreamCache::answered(RemoteContext node, const std::string& rest, Access
             // unsubscribe for a subscription the remote never took costs it
             // nothing.
             RemoteRoute r;
-            if ((s == Status::Ok || s == Status::Timeout) && node.route(r)) {
-                Query unsub;
-                unsub.ceiling = level;
-                r.endpoint->request(
-                    r.peer, Op::Unsubscribe, node.remotePathOf(rest), std::string_view(),
-                    [](Status, JsonVariantConst) {}, unsub, node.timeoutMs(), &node.node());
-            }
+            if ((s == Status::Ok || s == Status::Timeout) && node.route(r))
+                unsubscribeAt(node, r.endpoint, r.peer, node.remotePathOf(rest), level);
             return;
         }
         // One released while it was asked for, and subscribed to again since:
@@ -934,13 +917,8 @@ void UpstreamCache::answered(RemoteContext node, const std::string& rest, Access
             // no_answer timeouts). An unsubscribe for a subscription the
             // remote never took costs it nothing.
             RemoteRoute r;
-            if ((remoteTook || s == Status::Timeout) && node.route(r)) {
-                Query unsub;
-                unsub.ceiling = level;
-                r.endpoint->request(
-                    r.peer, Op::Unsubscribe, node.remotePathOf(rest), std::string_view(),
-                    [](Status, JsonVariantConst) {}, unsub, node.timeoutMs(), &node.node());
-            }
+            if ((remoteTook || s == Status::Timeout) && node.route(r))
+                unsubscribeAt(node, r.endpoint, r.peer, node.remotePathOf(rest), level);
             return;
         }
         // The subscribers' needs changed while it was in flight.
@@ -951,12 +929,7 @@ void UpstreamCache::answered(RemoteContext node, const std::string& rest, Access
         }
     }
     for (const auto& h : unsubOld) {
-        if (node.node().hasRoute(h.endpoint, h.peer)) {
-            Query unsub;
-            unsub.ceiling = level;
-            h.endpoint->request(h.peer, Op::Unsubscribe, node.remotePathOf(rest), std::string_view(),
-                                [](Status, JsonVariantConst) {}, unsub, node.timeoutMs(), &node.node());
-        }
+        if (node.node().hasRoute(h.endpoint, h.peer)) unsubscribeAt(node, h.endpoint, h.peer, node.remotePathOf(rest), level);
     }
     if (again && !send(node, rest, level, interval, true)) {
         MutexGuard guard(mutex_);
@@ -1022,17 +995,10 @@ void UpstreamCache::released(RemoteContext node, const std::string& rest, Access
     }
     RemoteRoute r;
     if (found && node.route(r)) {
-        Query unsub;
-        unsub.ceiling = level;
-        r.endpoint->request(
-            r.peer, Op::Unsubscribe, node.remotePathOf(rest), std::string_view(), [](Status, JsonVariantConst) {},
-            unsub, node.timeoutMs(), &node.node());
+        unsubscribeAt(node, r.endpoint, r.peer, node.remotePathOf(rest), level);
         for (const auto& h : oldRoutes) {
-            if ((h.endpoint != r.endpoint || !(h.peer == r.peer)) && node.node().hasRoute(h.endpoint, h.peer)) {
-                h.endpoint->request(
-                    h.peer, Op::Unsubscribe, node.remotePathOf(rest), std::string_view(), [](Status, JsonVariantConst) {},
-                    unsub, node.timeoutMs(), &node.node());
-            }
+            if ((h.endpoint != r.endpoint || !(h.peer == r.peer)) && node.node().hasRoute(h.endpoint, h.peer))
+                unsubscribeAt(node, h.endpoint, h.peer, node.remotePathOf(rest), level);
         }
     }
 }
