@@ -4,7 +4,7 @@
 
 #include "tesser/api.h"
 #include "tesser/call.h"
-#include "tesser/datagram.h"
+#include "tesser/json_scan.h"
 #include "tesser/file_session.h"
 
 namespace tesser {
