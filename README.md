@@ -12,9 +12,9 @@ struct Lamp { bool on = false; int brightness = 128; } lamp;
 
 void setup() {
     auto& l = api.object("lamp");
-    l.value("on", lamp.on);
+    auto& on = l.value("on", lamp.on);
     l.value("brightness", lamp.brightness).range(0, 255);
-    l.action("toggle", [] { lamp.on = !lamp.on; });
+    l.action("toggle", [&on] { lamp.on = !lamp.on; on.changed(); });
     l.value("temperature", [] { return readTemperature(); });   // read-only
 }
 ```
