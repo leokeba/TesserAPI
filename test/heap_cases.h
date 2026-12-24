@@ -118,6 +118,51 @@ TEST(heap_limit_counts_and_limits) {
 
 #endif  // !TESSER_HEAP_LIMIT_TSAN
 
+#if !defined(TESSER_HEAP_LIMIT_NO_MALLOC_COUNTING)
+TEST(heap_limit_counts_malloc) {
+    // Direct malloc()/calloc()/realloc() calls, counted beside
+    // heapAllocations(): a JsonDocument's pools use them, so this is
+    // the counter that sees a parse's churn. operator new must not
+    // move it (it goes to __libc_malloc directly), and free() must
+    // give the bytes back.
+    size_t before = tesser::testing::mallocAllocations();
+    size_t usedBefore = tesser::testing::mallocUsed();
+    tesser::testing::resetMallocPeak();
+    void* p = malloc(100);
+    CHECK(p != nullptr);
+    CHECK_EQ(tesser::testing::mallocAllocations(), before + 1);
+    CHECK_EQ(tesser::testing::mallocUsed(), usedBefore + 100);
+    CHECK_EQ(tesser::testing::mallocPeak(), usedBefore + 100);
+    void* q = calloc(4, 25);
+    CHECK(q != nullptr);
+    CHECK_EQ(tesser::testing::mallocAllocations(), before + 2);
+    CHECK_EQ(tesser::testing::mallocUsed(), usedBefore + 200);
+    p = realloc(p, 50);
+    CHECK(p != nullptr);
+    CHECK_EQ(tesser::testing::mallocAllocations(), before + 3);
+    CHECK_EQ(tesser::testing::mallocUsed(), usedBefore + 150);
+    size_t mallocs = tesser::testing::mallocAllocations();
+    {
+        std::string s(500, 'x');  // operator new, not malloc()
+        CHECK_EQ(tesser::testing::mallocAllocations(), mallocs);
+    }
+    free(p);
+    free(q);
+    CHECK_EQ(tesser::testing::mallocUsed(), usedBefore);
+    // A block made while exempt is freed without accounting, and an
+    // overflow-sized calloc fails without counting.
+    tesser::testing::HeapExempt exempt;
+    void* r = malloc(64);
+    CHECK(r != nullptr);
+    CHECK_EQ(tesser::testing::mallocAllocations(), before + 3);
+    free(r);
+    CHECK_EQ(tesser::testing::mallocUsed(), usedBefore);
+    size_t nmemb = SIZE_MAX / 2 + 1, elem = 2;
+    CHECK(calloc(nmemb, elem) == nullptr);
+    CHECK_EQ(tesser::testing::mallocAllocations(), before + 3);
+}
+#endif  // !TESSER_HEAP_LIMIT_NO_MALLOC_COUNTING
+
 // Scenario: the clang TSan recipe (clang, -fsanitize=thread, ASan off)
 // must link and run this suite. The replacement operator new/delete in
 // tesser/testing/heap_limit.h collide with clang's TSan runtime, so in a

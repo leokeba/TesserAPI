@@ -598,27 +598,37 @@ TEST(memory_refusal_parses_once) {
     ep.receive(datagram_cases::addr(1), req.data(), req.size(), true);  // refused: warm-up
     net.frames.clear();
     size_t before = tesser::testing::heapAllocations();
+    size_t mallocBefore = tesser::testing::mallocAllocations();
     ep.receive(datagram_cases::addr(1), req.data(), req.size(), true);  // refused, measured
     size_t refused = tesser::testing::heapAllocations() - before;
+    size_t mallocRefused = tesser::testing::mallocAllocations() - mallocBefore;
+    printf("memory_refusal_parses_once: %u operator-new and %u malloc allocations\n", (unsigned)refused,
+           (unsigned)mallocRefused);
     CHECK_EQ(ep.stats().dropped, 2u);
     CHECK_EQ(net.frames.size(), 1u);
     if (!net.frames.empty()) CHECK(net.frames[0].text.find("\"reason\":\"queue_full\"") != std::string::npos);
 #if !defined(ESP_PLATFORM)
     // On target heapAllocations() counts nothing (host only). The parses
-    // themselves are invisible here: ArduinoJson's pools allocate with
-    // malloc(), not operator new(), so this pins only the error reply's
-    // operator-new cost (4 settled; the first refusal costs one more,
-    // one-time, hence the warm-up above). The one-parse change saves a
-    // malloc/free pair and a parse per refusal; verified with a probe
-    // counting parseJson calls: 2 before, 1 after. libstdc++'s std::function
-    // small-object buffer is 8 bytes on 32-bit hosts (16 on 64-bit), so the
-    // two copies of the link's send closure allocate there too (6 settled). Upper bounds: libc++ settles
-    // at 3.
+    // themselves allocate with malloc(), not operator new(), so this
+    // pins only the error reply's operator-new cost (4 settled; the first
+    // refusal costs one more, one-time, hence the warm-up above).
+    // libstdc++'s std::function small-object buffer is 8 bytes on 32-bit
+    // hosts (16 on 64-bit), so the two copies of the link's send closure
+    // allocate there too (6 settled). Upper bounds: libc++ settles at 3.
 #if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 4
     CHECK(refused <= size_t(6));
 #else
     CHECK(refused <= size_t(4));
 #endif
+#endif
+#if !defined(ESP_PLATFORM) && !defined(TESSER_HEAP_LIMIT_NO_MALLOC_COUNTING)
+    // Where malloc() is counted, the parse itself is visible: one
+    // JsonDocument and its filter document (measured 4 malloc
+    // allocations, two pools each; the second parse, before the
+    // one-parse change, made it 8, with the operator-new count
+    // unchanged at 4 both times). A bound, not a pin. The reply above
+    // is built through operator new, so it adds nothing here.
+    CHECK(mallocRefused <= size_t(5));
 #endif
 }
 
