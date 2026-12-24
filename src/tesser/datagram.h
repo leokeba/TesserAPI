@@ -17,6 +17,7 @@
 #include "tesser/datagram_types.h"
 #include "tesser/deadline.h"
 #include "tesser/detail/datagram_parts.h"
+#include "tesser/json_scan.h"
 #include "tesser/platform.h"
 #include "tesser/request.h"
 
@@ -432,13 +433,6 @@ void watchDevices(std::vector<DatagramEndpoint*> endpoints, DatagramEndpoint::Pe
 
 // A peer as a ByteBudget key (per-peer limits).
 uintptr_t budgetKey(const PeerAddress& peer);
-
-// The text of member `key` of a JSON object (`json` must be valid JSON):
-// false if it has none.
-bool jsonMember(std::string_view json, std::string_view key, std::string_view& out);
-// Calls `each` with every top-level member's key of a JSON object, until it
-// returns false; false if the text isn't an object.
-bool jsonKeys(std::string_view json, const std::function<bool(std::string_view key)>& each);
 
 // Builds a request envelope; `id` 0 leaves the "id" out. `bodyJson` is
 // inserted verbatim when not empty.
