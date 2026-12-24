@@ -503,7 +503,11 @@ TEST(file_envelope_transfer_idle_ms_under_lock) {
                 f.api.config().transferIdleMs = high ? 60000 : 30000;
             }
             high = !high;
-            std::this_thread::sleep_for(std::chrono::microseconds(100));
+            // At least one scheduler tick (10 ms): below that ESP-IDF's
+            // usleep busy-waits (esp_rom_delay_us) and the writer never
+            // yields, starving the main task on the chip (it hung here
+            // before SERVING). The host is unaffected either way.
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
     });
     for (int i = 0; i < 200; i++) {
