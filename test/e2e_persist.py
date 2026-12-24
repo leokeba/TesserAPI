@@ -12,8 +12,6 @@ import sys
 import time
 import urllib.error
 
-import serial
-
 from conformance import ABSENT, Http
 
 
@@ -53,6 +51,10 @@ def main():
         summary()
     check('boots is read-only', read_only[0] == 'read_only')
     time.sleep(1.5)  # 500 ms debounce + poll period
+
+    # Imported here: the dead-endpoint check runs this script to its HTTP
+    # failures and must not need pyserial for that.
+    import serial
 
     s = serial.Serial(port, 115200)
     s.dtr = False

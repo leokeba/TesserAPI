@@ -32,12 +32,11 @@ CASES = [
 
 
 def run_case(script, args):
-    # e2e_persist.py imports pyserial at module level; system python3
-    # has no packages, so run it through uv as AGENTS.md prescribes.
-    # 'python3' bare, so uv runs its own venv's interpreter, not sys.executable.
-    cmd = ['uv', 'run', '--with', 'pyserial', 'python3'] if script == 'e2e_persist.py' else [sys.executable]
+    # e2e_persist.py imports pyserial only when it reaches the serial step,
+    # after the HTTP setup this check fails on, so plain python3 suffices
+    # (and works in the gcc:14 container, which has no uv or pyserial).
     proc = subprocess.run(
-        [*cmd, f'test/{script}', *args],
+        [sys.executable, f'test/{script}', *args],
         capture_output=True, text=True, timeout=120)
     out = proc.stdout + proc.stderr
     print(out, end='')
