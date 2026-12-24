@@ -186,6 +186,7 @@ if(TESSER_BUILD_TESTS)
                 test_e2e_routes_timeout.py
                 test_e2e_udp_timeout.py
                 test_e2e_udp_runtimeerror.py
+                test_e2e_udp_call_runtimeerror.py
                 test_e2e_nowtp_relay_runtimeerror.py
                 test_run_files_timeout.py
                 test_run_bssid_pin_backtoback.py)

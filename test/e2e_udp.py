@@ -56,7 +56,13 @@ def main():
         # unpack it; callers must not index the body unchecked.
         try:
             return board.call(op, path, query, body)
-        except (OSError, json.JSONDecodeError):
+        except (OSError, json.JSONDecodeError, RuntimeError):
+            # RuntimeError is defensive, for symmetry with e2e_nowtp.py:
+            # call() only ever wraps Http boards here (the UDP Transport
+            # goes through conformance.run/run_files, already guarded),
+            # and Http.call() raises none today. Catch it anyway, so a
+            # future transport or Http change fails this check instead
+            # of aborting the run before the summary.
             return 'error', None
 
     def raw(board, method, path, query=None, body=ABSENT, headers=None):
