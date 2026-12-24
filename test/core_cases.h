@@ -1149,6 +1149,103 @@ TEST(line_transport_queued_output) {
     CHECK_EQ(lines.out.size(), 2u);
 }
 
+// A port whose host stops reading for a while: `drops` output calls, from
+// the `from`-th on, are dropped, and the line told (outputDropped()).
+struct DroppingPort {
+    explicit DroppingPort(Api& api)
+        : line(api, [this](const char* data, size_t n) {
+              int call = calls++;
+              if (call >= from && call < from + drops) {
+                  line.outputDropped();
+              } else {
+                  out.append(data, n);
+              }
+          }) {}
+    void ask(const std::string& request) { line.feed(request.data(), request.size()); }
+    std::string out;
+    int calls = 0, from = 0, drops = 0;
+    tesser::LineTransport line;
+};
+
+TEST(line_transport_cut_reply_does_not_parse) {
+    // Whatever piece of a streamed reply a port nobody reads drops, what
+    // arrives must not parse as a whole reply (a long array only lacked some
+    // elements), and the next reply is whole, on its own line, even when the
+    // newline is what was dropped.
+    Api api;
+    std::vector<int> samples;
+    for (int i = 0; i < 1500; i++) samples.push_back(1000 + i);
+    api.array("samples", samples);
+    int x = 5;
+    api.value("x", x);
+    const std::string all = "{\"id\":1,\"op\":\"get\",\"path\":\"/samples\"}\n";
+    DroppingPort whole(api);
+    whole.ask(all);
+    CHECK(whole.calls > 5);
+    for (int drops = 1; drops <= 2; drops++) {
+        for (int from = 0; from < whole.calls; from++) {
+            DroppingPort port(api);
+            port.from = from;
+            port.drops = drops;
+            port.ask(all);
+            size_t end = port.out.find('\n');
+            JsonDocument doc;
+            CHECK(deserializeJson(doc, port.out.substr(0, end)) || from == whole.calls - 1);
+            port.drops = 0;
+            size_t before = port.out.size();
+            port.ask("{\"id\":2,\"op\":\"get\",\"path\":\"/x\"}\n");
+            std::string next = port.out.substr(before);
+            if (before && port.out[before - 1] != '\n') {
+                CHECK_EQ(next.substr(0, 1), "\n");
+                next.erase(0, 1);
+            }
+            if (!next.empty() && next[0] == '\n') next.erase(0, 1);  // nothing of the first arrived
+            CHECK_EQ(next, "{\"id\":2,\"status\":\"ok\",\"body\":5}\n");
+        }
+    }
+}
+
+TEST(line_transport_dropped_notification_is_told) {
+    // A change notification the port drops is one that didn't go: it is
+    // tried again, with "overflow", once the host reads.
+    Api api;
+    int x = 0;
+    auto& node = api.value("x", x);
+    DroppingPort port(api);
+    port.ask("{\"id\":1,\"op\":\"sub\",\"path\":\"/\"}\n");
+    uint32_t t = 1000;
+    x = 1;
+    node.changed();
+    api.poll(t += 1000);
+    CHECK(port.out.find("{\"op\":\"change\",\"path\":\"/\",\"body\":{\"x\":1}}\n") != std::string::npos);
+    port.out.clear();
+    port.from = 0;
+    port.drops = 1 << 20;
+    x = 2;
+    node.changed();
+    api.poll(t += 1000);
+    CHECK_EQ(port.out, "");
+    port.drops = 0;
+    for (int i = 0; i < 3; i++) api.poll(t += 1000);
+    CHECK_EQ(port.out, "\n{\"op\":\"change\",\"path\":\"/\",\"body\":{\"x\":2},\"overflow\":true}\n");
+}
+
+TEST(line_transport_dropped_log_ends_before_the_reply) {
+    // The end of a log line is dropped: the next reply still starts on its
+    // own line.
+    Device d;
+    std::string out;
+    tesser::LineTransport line(d.api, [&](const char* data, size_t n) { out.append(data, n); });
+    line.logOutput([&](const char* data, size_t n) {
+        out.append(data, n / 2);
+        line.outputDropped();
+    });
+    line.deferLog("I (1) hello\n", 12);
+    std::string req = "{\"id\":2,\"op\":\"get\",\"path\":\"/lamp/brightness\"}\n";
+    line.feed(req.data(), req.size());
+    CHECK_EQ(out, "I (1) \n{\"id\":2,\"status\":\"ok\",\"body\":128}\n");
+}
+
 TEST(line_transport_notification_handed_over) {
     // A line busy with a streamed reply takes a change notification into
     // pending_ (docs/DESIGN.md section 9): the API's flush hands the rendered

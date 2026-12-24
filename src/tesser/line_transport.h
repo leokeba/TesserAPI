@@ -74,6 +74,14 @@ public:
     // that feeds the line, between feed() calls, like flush().
     void tick(uint32_t nowMs);
 
+    // For an output that may drop bytes (a port nobody reads), called from
+    // inside the output function when it does: the rest of the message isn't
+    // written, only its newline, so what arrives can't parse as a whole one,
+    // and a notification is told as refused (its subscriber hears "overflow"
+    // with the next). From the log output too: the next message then starts
+    // on its own line.
+    void outputDropped() { dropped_ = true; }
+
     // The longest line taken: Config::maxRequestBody + 256.
     size_t maxLine() const;
     // Lines dropped for exceeding it.
@@ -114,7 +122,9 @@ public:
     // line, each held by its own streaming state (docs/DESIGN.md, "When
     // the UART is also the console"). Join/leave from the transport's
     // begin()/end() (the destructor leaves too); deferLogAll() from
-    // logging tasks. Lines that never join get no log output.
+    // logging tasks. Lines that never join get no log output. Leaving waits
+    // for the log lines on their way to this one, so it must not be called
+    // from a log output.
     // False when kMaxLogFanout lines have joined already.
     static constexpr size_t kMaxLogFanout = 4;
     bool joinLogFanout();
@@ -138,13 +148,21 @@ private:
     // The same, for a message the caller hands over (notifyOwned()): the same
     // checks, but the queued message is moved into pending_, not copied.
     bool send(std::string&& message, bool mayDrop);
+    template <class Message>
+    bool sendMessage(Message&& message, bool mayDrop);
     bool sendPiece(const char* data, size_t len, bool first, bool final);
     // Under outputMutex_: writes log output, and notes whether it stopped
     // mid-line.
     void writeLogLocked(const char* data, size_t len);
-    // Under outputMutex_: ends a log line stopped mid-line (logMidLine_)
-    // with a newline, so a reply starting now is on its own line.
-    void terminateLogLineLocked();
+    // One message's bytes, from the task the output belongs to meanwhile
+    // (streaming_, outputMutex_, or a queued line's flush()). It starts on
+    // its own line, whatever the last write left (midLine_); once the output
+    // drops something, nothing more of it is written but its newline.
+    void startMessage();
+    void write(const char* data, size_t len);
+    // `end` is what closes the message, its newline last. False if any of
+    // the message was dropped.
+    bool endMessage(const char* end = "\n", size_t len = 1);
     // A relayed reply's owned body, as the EnvelopeReply's parts path hands
     // it: `head` ({"id":...,"status":"ok","body":), the body taken from the
     // received buffer, and the closing "}". Written from the buffer when the
@@ -185,9 +203,11 @@ private:
     size_t deferredLogLen_ = 0;
     size_t droppedLogBytes_ = 0;
     Output logOutput_;  // empty: output_
-    // Log output stopped mid-line (a fragment without a trailing '\n'):
-    // the next reply begins with a newline, so it starts on its own line.
-    bool logMidLine_ = false;
+    // The last write stopped mid-line (a log fragment without a trailing
+    // '\n', or a newline the output dropped): the next message begins with a
+    // newline, so it starts on its own line.
+    bool midLine_ = false;
+    bool dropped_ = false;  // outputDropped(), during the message being written
     std::vector<Pending> pending_;  // ordered: plain messages and owned bodies
     std::function<void()> wake_;  // queueOutput()
     bool discarding_ = false;

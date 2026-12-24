@@ -242,6 +242,38 @@ TEST(usb_log_fanout_held_only_on_streaming_line) {
     CHECK_EQ(tesser::LineTransport::logFanoutCount(), size_t(0));
 }
 
+TEST(log_fanout_leave_waits_for_the_log_lines_under_way) {
+    // A transport's destructor leaves the fan-out while another task's log
+    // line is on its way to that line: the line lives until it is written.
+    // The place it leaves is free again afterwards.
+    Wide w;
+    std::atomic<bool> inside{false}, go{false}, gone{false};
+    auto line = std::make_unique<tesser::LineTransport>(w.api, [](const char*, size_t) {});
+    line->logOutput([&](const char*, size_t) {
+        inside = true;
+        while (!go) std::this_thread::yield();
+    });
+    CHECK(line->joinLogFanout());
+    std::thread logger([] { tesser::LineTransport::deferLogAll("hello\n", 6); });
+    while (!inside) std::this_thread::yield();
+    std::thread ender([&] {
+        line.reset();
+        gone = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(!gone.load());
+    CHECK_EQ(tesser::LineTransport::logFanoutCount(), size_t(0));  // no new log line reaches it
+    go = true;
+    ender.join();
+    logger.join();
+    CHECK(gone.load());
+    std::string out;
+    tesser::LineTransport next(w.api, [&](const char* d, size_t n) { out.append(d, n); });
+    CHECK(next.joinLogFanout());
+    tesser::LineTransport::deferLogAll("again\n", 6);
+    CHECK_EQ(out, "again\n");
+}
+
 TEST(uart_log_fragment_before_reply) {
     // Scenario: ESP_LOG reaches vprintf in fragments (header, then body),
     // so a log line can stop mid-line, without a '\n', just before a reply

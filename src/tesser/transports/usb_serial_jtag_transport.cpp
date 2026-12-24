@@ -111,6 +111,7 @@ void UsbSerialJtagTransport::writeBounded(const char* data, size_t len) {
         if (usb_serial_jtag_write_bytes(data, n, wait) <= 0) {
             stalled_ = true;
             droppedWrites_ = droppedWrites_ + 1;
+            line_.outputDropped();
             return;
         }
         stalled_ = false;

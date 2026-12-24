@@ -27,6 +27,8 @@ namespace {
 // heap that just ran short, where a vector's copy would abort.
 struct LogFanout {
     LineTransport* line[LineTransport::kMaxLogFanout] = {};
+    // Log lines on their way to each: leaveLogFanout() waits for them.
+    uint16_t calls[LineTransport::kMaxLogFanout] = {};
 };
 LogFanout& logFanoutLines() {
     static LogFanout lines;
@@ -36,38 +38,63 @@ Mutex& logFanoutMutex() {
     static Mutex mutex(kRankLeaf, "line log fan-out");
     return mutex;
 }
+
+// Calls `fn` on each joined line, without the registry lock: deferLog()
+// takes each line's own output lock, and a logging task must not hold the
+// registry while a streaming reply's end is waiting on that lock.
+template <class Fn>
+void eachLogLine(Fn fn) {
+    LogFanout& lines = logFanoutLines();
+    for (size_t i = 0; i < LineTransport::kMaxLogFanout; i++) {
+        LineTransport* l;
+        {
+            MutexGuard guard(logFanoutMutex());
+            l = lines.line[i];
+            if (!l) continue;
+            lines.calls[i]++;
+        }
+        fn(*l);
+        MutexGuard guard(logFanoutMutex());
+        lines.calls[i]--;
+    }
+}
 }  // namespace
 
 bool LineTransport::joinLogFanout() {
     MutexGuard guard(logFanoutMutex());
-    LineTransport** room = nullptr;
-    for (LineTransport*& l : logFanoutLines().line) {
-        if (l == this) return true;
-        if (!l && !room) room = &l;
+    LogFanout& lines = logFanoutLines();
+    size_t room = kMaxLogFanout;
+    for (size_t i = 0; i < kMaxLogFanout; i++) {
+        if (lines.line[i] == this) return true;
+        // Not a place a line is still leaving: its calls aren't this one's.
+        if (!lines.line[i] && !lines.calls[i] && room == kMaxLogFanout) room = i;
     }
-    if (!room) return false;
-    *room = this;
+    if (room == kMaxLogFanout) return false;
+    lines.line[room] = this;
     return true;
 }
 
 void LineTransport::leaveLogFanout() {
-    MutexGuard guard(logFanoutMutex());
-    for (LineTransport*& l : logFanoutLines().line)
-        if (l == this) l = nullptr;
+    LogFanout& lines = logFanoutLines();
+    for (size_t i = 0; i < kMaxLogFanout; i++) {
+        {
+            MutexGuard guard(logFanoutMutex());
+            if (lines.line[i] != this) continue;
+            lines.line[i] = nullptr;  // no new call starts
+        }
+        for (;;) {
+            {
+                MutexGuard guard(logFanoutMutex());
+                if (!lines.calls[i]) return;
+            }
+            sleepMs(1);
+        }
+    }
 }
 
 bool LineTransport::deferLogAll(const char* data, size_t len) {
-    // Snapshot under the registry lock, then defer without it: deferLog()
-    // takes each line's own output lock, and a logging task must not hold
-    // the registry while a streaming reply's end is waiting on that lock.
-    LogFanout lines;
-    {
-        MutexGuard guard(logFanoutMutex());
-        lines = logFanoutLines();
-    }
     bool held = false;
-    for (LineTransport* l : lines.line)
-        if (l) held = l->deferLog(data, len) || held;
+    eachLogLine([&](LineTransport& l) { held = l.deferLog(data, len) || held; });
     return held;
 }
 
@@ -80,13 +107,7 @@ size_t LineTransport::logFanoutCount() {
 }
 
 void LineTransport::countDroppedLogBytesAll(size_t bytes) {
-    LogFanout lines;
-    {
-        MutexGuard guard(logFanoutMutex());
-        lines = logFanoutLines();
-    }
-    for (LineTransport* l : lines.line)
-        if (l) l->countDroppedLogBytes(bytes);
+    eachLogLine([bytes](LineTransport& l) { l.countDroppedLogBytes(bytes); });
 }
 
 size_t LineTransport::maxLine() const { return api_.config().maxRequestBody + 256; }
@@ -264,13 +285,13 @@ void LineTransport::reset() {
 bool LineTransport::sendPiece(const char* data, size_t len, bool first, bool final) {
     if (first) {
         MutexGuard guard(outputMutex_);
-        terminateLogLineLocked();
+        startMessage();
         streaming_ = true;
     }
-    if (output_ && len) output_(data, len);
+    write(data, len);
     if (final) {
         MutexGuard guard(outputMutex_);
-        if (output_) output_("\n", 1);
+        endMessage();
         streaming_ = false;
         // What came meanwhile, in order.
         for (const Pending& p : pending_) writePending(p);
@@ -285,18 +306,42 @@ bool LineTransport::sendPiece(const char* data, size_t len, bool first, bool fin
     return true;
 }
 
+void LineTransport::startMessage() {
+    dropped_ = false;
+    if (midLine_ && output_) {
+        midLine_ = false;
+        output_("\n", 1);
+        if (dropped_) midLine_ = true;  // and the message goes with it
+    }
+}
+
+void LineTransport::write(const char* data, size_t len) {
+    if (output_ && len && !dropped_) output_(data, len);
+}
+
+bool LineTransport::endMessage(const char* end, size_t len) {
+    if (!output_) return true;
+    bool whole = !dropped_;
+    // Cut, the line keeps its newline but not its end, so it can't parse.
+    if (!whole && len > 1) {
+        end += len - 1;
+        len = 1;
+    }
+    dropped_ = false;
+    output_(end, len);
+    if (dropped_) midLine_ = true;  // the next message ends the line first
+    return whole && !dropped_;
+}
+
 void LineTransport::writeLogLocked(const char* data, size_t len) {
     const Output& out = logOutput_ ? logOutput_ : output_;
     if (!len || !out) return;
+    dropped_ = false;
     out(data, len);
     // From what was written, not what was logged: held output cut at the
     // bound stops mid-line whatever the log line ended with.
-    logMidLine_ = data[len - 1] != '\n';
-}
-
-void LineTransport::terminateLogLineLocked() {
-    if (logMidLine_ && output_) output_("\n", 1);
-    logMidLine_ = false;
+    midLine_ = dropped_ || data[len - 1] != '\n';
+    dropped_ = false;
 }
 
 // Log output on the same stream (see the header): held while a reply
@@ -330,14 +375,14 @@ bool LineTransport::deferLog(const char* data, size_t len) {
 }
 
 void LineTransport::writePending(const Pending& p) {
-    if (!output_) return;
+    startMessage();
     if (p.owned) {
-        output_(p.head.data(), p.head.size());
-        output_(p.body.body().data(), p.body.body().size());
-        output_("}\n", 2);
+        write(p.head.data(), p.head.size());
+        write(p.body.body().data(), p.body.body().size());
+        endMessage("}\n", 2);
     } else {
-        output_(p.text.data(), p.text.size());
-        output_("\n", 1);
+        write(p.text.data(), p.text.size());
+        endMessage();
     }
 }
 
@@ -366,10 +411,10 @@ bool LineTransport::sendParts(std::string_view head, OwnedBody& body) {
             // copy (docs/DESIGN.md section 15). A queued line (queueOutput(),
             // Bluetooth) is written by its own task only, so the buffer waits
             // for its flush() as below, as send() does.
-            terminateLogLineLocked();
-            output_(head.data(), head.size());
-            output_(body.body().data(), body.body().size());
-            output_("}\n", 2);
+            startMessage();
+            write(head.data(), head.size());
+            write(body.body().data(), body.body().size());
+            endMessage("}\n", 2);
             return true;
         }
         // The line is busy or queued: the buffer waits as it is -- moved, not copied --
@@ -399,16 +444,20 @@ bool LineTransport::sendParts(std::string_view head, OwnedBody& body) {
     return true;
 }
 
-bool LineTransport::send(const std::string& message, bool mayDrop) {
+// A message handed over (notifyOwned()) is moved into the queue, another is
+// copied; the rest is the same.
+template <class Message>
+bool LineTransport::sendMessage(Message&& message, bool mayDrop) {
     if (!output_) return true;
     bool wake = false;
     {
         MutexGuard guard(outputMutex_);
         if (!streaming_ && pending_.empty() && !wake_) {
-            terminateLogLineLocked();
-            output_(message.data(), message.size());
-            output_("\n", 1);
-            return true;
+            startMessage();
+            write(message.data(), message.size());
+            // A notification the output dropped is told as one that didn't
+            // fit: its subscriber hears "overflow" with the next.
+            return endMessage() || !mayDrop;
         }
         // A notification that would take more than 2 KB waiting is dropped
         // (its subscriber is told "overflow" next), unless it would wait
@@ -418,7 +467,7 @@ bool LineTransport::send(const std::string& message, bool mayDrop) {
         if (mayDrop && !pending_.empty() && pendingBytes() + message.size() > 2048)
             return false;
         if (roomFor(message.size() + 1)) {
-            pending_.push_back(Pending{message, std::string(), OwnedBody(), false});
+            pending_.push_back(Pending{std::forward<Message>(message), std::string(), OwnedBody(), false});
         } else if (mayDrop) {
             return false;
         } else {
@@ -444,53 +493,15 @@ bool LineTransport::send(const std::string& message, bool mayDrop) {
     return true;
 }
 
-// The same as the const& form, for a message the caller hands over
-// (notifyOwned()): the same checks -- the 2 KB rule, the room before
-// queueing -- but the queued message is moved into pending_, not copied
-// (docs/DESIGN.md section 15).
-bool LineTransport::send(std::string&& message, bool mayDrop) {
-    if (!output_) return true;
-    bool wake = false;
-    {
-        MutexGuard guard(outputMutex_);
-        if (!streaming_ && pending_.empty() && !wake_) {
-            terminateLogLineLocked();
-            output_(message.data(), message.size());
-            output_("\n", 1);
-            return true;
-        }
-        if (mayDrop && !pending_.empty() && pendingBytes() + message.size() > 2048)
-            return false;
-        if (roomFor(message.size() + 1)) {
-            pending_.push_back(Pending{std::move(message), std::string(), OwnedBody(), false});
-        } else if (mayDrop) {
-            return false;
-        } else {
-            // The heap can't hold the deferred reply: as the const& form's,
-            // built under this lock so the refusal's end appends to pending_
-            // itself; if even the refusal won't fit, it is dropped and
-            // counted with the line's other drops.
-            EnvelopeReply refusal(rawEnvelopeId(message), 0, [this](const std::string& m) {
-                if (roomFor(m.size() + 1)) {
-                    pending_.push_back(Pending{m, std::string(), OwnedBody(), false});
-                } else {
-                    overflows_++;
-                }
-            });
-            writeError(refusal, Status::Busy, Reason::LowMemory, std::string_view(), "not enough memory for the reply");
-        }
-        wake = !streaming_;  // else the reply's end writes it
-    }
-    if (wake && wake_) wake_();
-    return true;
-}
+bool LineTransport::send(const std::string& message, bool mayDrop) { return sendMessage(message, mayDrop); }
+
+bool LineTransport::send(std::string&& message, bool mayDrop) { return sendMessage(std::move(message), mayDrop); }
 
 void LineTransport::flush() {
     std::vector<Pending> out;
     {
         MutexGuard guard(outputMutex_);
         if (streaming_ || pending_.empty()) return;
-        terminateLogLineLocked();
         out.swap(pending_);
     }
     // Without the lock: only this task writes meanwhile (a reply it streams
