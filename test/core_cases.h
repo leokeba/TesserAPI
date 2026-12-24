@@ -1197,6 +1197,49 @@ TEST(line_transport_notification_handed_over) {
     }
 }
 
+TEST(line_transport_deferred_reply_takes_message) {
+    // A deferred (detached) reply on a queued line: end() hands its buffer
+    // to the line's Send, which may take it. In queueOutput() mode the
+    // message waits in pending_; the rvalue send() moves it there, the
+    // const& form copies it. Across replyWith() (begin/write/end) the
+    // settled count is the buffer's own growth plus pending_'s blocks;
+    // the copy into pending_ was one more, before the Send took the
+    // message. The first round also grows pending_ for the first time.
+    Api api;
+    tesser::Pending saved;
+    api.action("slow", [&](tesser::Call& call) { saved = call.defer(); });
+    Lines lines;
+    tesser::LineTransport t(api, [&](const char* data, size_t n) { lines.add(data, n); });
+    t.queueOutput([] {});
+    const std::string bulk(400, 'x');
+    std::vector<size_t> allocs;
+    for (int i = 0; i < 4; i++) {
+        std::string req = "{\"id\":" + std::to_string(i + 1) + ",\"op\":\"set\",\"path\":\"/slow\"}\n";
+        t.feed(req.data(), req.size());
+        CHECK(static_cast<bool>(saved));
+        size_t before = tesser::testing::heapAllocations();
+        saved.replyWith([&](tesser::JsonWriter& w) { w.string(bulk); });
+        allocs.push_back(tesser::testing::heapAllocations() - before);
+        CHECK_EQ(lines.out.size(), 0u);  // queued: nothing until flush()
+        t.flush();
+        CHECK_EQ(lines.out.size(), 1u);
+        if (!lines.out.empty()) {
+            CHECK_EQ(lines.out[0],
+                     std::string("{\"id\":") + std::to_string(i + 1) + ",\"status\":\"ok\",\"body\":\"" + bulk + "\"}");
+            lines.out.clear();
+        }
+    }
+#if !defined(ESP_PLATFORM)
+    // On target heapAllocations() counts nothing (host only).
+    CHECK_EQ(allocs.size(), 4u);
+    if (allocs.size() == 4) {
+        CHECK_EQ(allocs[1], size_t(5));
+        CHECK_EQ(allocs[2], size_t(5));
+        CHECK_EQ(allocs[3], size_t(5));
+    }
+#endif
+}
+
 TEST(line_transport_framing) {
     Device d;
     Lines lines;

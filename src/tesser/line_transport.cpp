@@ -152,7 +152,7 @@ void LineTransport::feed(char c) {
             // still parse, wrongly. Answered under its id, to be sent again.
             damaged_ = discarding_ = starved_ = false;
             overruns_++;
-            EnvelopeReply reply(keptId(), 0, [this](const std::string& m) { send(m, false); });
+            EnvelopeReply reply(keptId(), 0, [this](std::string& m) { send(std::move(m), false); });
             writeError(reply, Status::Busy, Reason::LineOverrun, std::string_view(),
                        "bytes of the line were lost: send it again");
         } else if (discarding_) {
@@ -160,7 +160,7 @@ void LineTransport::feed(char c) {
             overflows_++;
             // The line's start was kept: its id, so the client hears which
             // request failed rather than waiting it out.
-            EnvelopeReply reply(keptId(), 0, [this](const std::string& m) { send(m, false); });
+            EnvelopeReply reply(keptId(), 0, [this](std::string& m) { send(std::move(m), false); });
             if (starved_)
                 writeError(reply, Status::Busy, Reason::LowMemory, std::string_view(), "not enough memory for the line");
             else
@@ -220,7 +220,7 @@ void LineTransport::handleLine() {
     JsonDocument doc;
     EnvelopeCall call;
     parseEnvelope(text, doc, api_.config().maxDepth, kTakesAuth | kTakesFiles, call);
-    EnvelopeReply reply(call.id, api_.config().maxResponse, [this](const std::string& m) { send(m, false); });
+    EnvelopeReply reply(call.id, api_.config().maxResponse, [this](std::string& m) { send(std::move(m), false); });
     // A short window: a serial line drains slowly, and what waits for it
     // is heap the next request may need.
     reply.stream([this](const char* data, size_t len, bool first, bool final) { return sendPiece(data, len, first, final); },
