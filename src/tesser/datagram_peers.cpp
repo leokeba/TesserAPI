@@ -463,7 +463,7 @@ void DatagramEndpoint::forgetPeer(const PeerAddress& peer, PeerLoss reason) {
         MutexGuard guard(mutex_);
         lostPeers_.emplace_back(peer, reason);
     }
-    if (onQueued_) onQueued_();
+    wake();
 }
 
 void DatagramEndpoint::forgetAll(PeerLoss reason) {
@@ -487,7 +487,7 @@ void DatagramEndpoint::forgetAll(PeerLoss reason) {
         MutexGuard guard(mutex_);
         for (const PeerAddress& p : peers) lostPeers_.emplace_back(p, reason);
     }
-    if (onQueued_) onQueued_();
+    wake();
 }
 
 void DatagramEndpoint::linkLost(const PeerAddress& peer) {
@@ -495,7 +495,7 @@ void DatagramEndpoint::linkLost(const PeerAddress& peer) {
         MutexGuard guard(mutex_);
         unheardPeers_.push_back(peer);
     }
-    if (onQueued_) onQueued_();
+    wake();
 }
 
 bool DatagramEndpoint::lossPending(const PeerAddress& peer) const {

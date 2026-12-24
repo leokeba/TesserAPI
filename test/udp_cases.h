@@ -231,6 +231,36 @@ TEST(udp_onqueued_cleared_after_stop) {
     CHECK_EQ(wakes, 2);
 }
 
+TEST(udp_onqueued_clear_waits_for_a_wake) {
+    // A route lost on another endpoint, or a request from another task, may
+    // be in the hook when end() clears it: clearing returns only once that
+    // call is over, since the hook notifies a worker that goes next, and
+    // destroying it during the call is undefined.
+    Pair p;
+    std::atomic<bool> inside{false}, go{false}, cleared{false};
+    std::atomic<int> wakes{0};
+    bool own = true;
+    p.server.onQueued([&] {
+        wakes++;
+        inside = true;
+        while (!go) std::this_thread::yield();
+    });
+    std::thread waker([&] { p.server.endpoint().wake(); });
+    while (!inside) std::this_thread::yield();
+    std::thread ender([&] {
+        p.server.clearOwnedOnQueued(own);
+        cleared = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(!cleared.load());
+    go = true;
+    ender.join();
+    waker.join();
+    CHECK(cleared.load());
+    p.server.endpoint().wake();
+    CHECK_EQ(wakes.load(), 1);
+}
+
 TEST(udp_onqueued_app_hook_survives_failed_begin) {
     // Scenario: a failed begin() — the receive task would not start, after
     // the worker's hook was installed (udp_transport.cpp, failed-begin

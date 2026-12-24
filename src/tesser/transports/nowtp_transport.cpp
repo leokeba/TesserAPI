@@ -270,15 +270,15 @@ void NowTpTransport::end() {
     // transfers are dropped, remote nodes show offline and go by another
     // route), in the worker's last process(), or the application's next.
     endpoint_.forgetAll(PeerLoss::Stopped);
+    // Only our worker's hook, before the worker can go (as UdpTransport's
+    // end()): without a task, the application's stays.
+    endpoint_.clearOwnedOnQueued(ownHook_);
     running_ = false;
     // From a request the worker handles, it finishes on its own.
     if (task_ && task_ != xTaskGetCurrentTaskHandle()) {
         xTaskNotifyGive(task_);
         while (task_) vTaskDelay(pdMS_TO_TICKS(5));
     }
-    // Only our worker's hook: without a task, the application's stays.
-    if (ownHook_) endpoint_.onQueued(nullptr);
-    ownHook_ = false;
 }
 
 uint32_t NowTpTransport::pollDelayMs() {

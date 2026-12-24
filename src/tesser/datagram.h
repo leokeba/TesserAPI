@@ -91,21 +91,27 @@ public:
 
     // Called whenever something is queued, or wake() is, so an adapter can
     // wake its worker: from receive()'s context, or any task's, possibly
-    // under the API lock or this endpoint's. It should do no more than that.
-    void onQueued(std::function<void()> fn) { onQueued_ = std::move(fn); }
+    // under the API lock or this endpoint's, or another endpoint's. It
+    // should do no more than that: it runs under the hook's own lock, so
+    // that once this returns the previous hook isn't running and won't.
+    void onQueued(std::function<void()> fn) {
+        MutexGuard guard(hookMutex_);
+        onQueued_.swap(fn);
+    }
     // Clears the hook only when `own` says an adapter installed it (its
     // worker, whose handle the hook captures), and then sets `own` false:
     // an application's own hook (no worker, `own` false) is left alone.
-    // An adapter calls this when its worker goes away, so a later wake()
-    // can't notify a dead task.
+    // An adapter calls this before its worker goes away, so no wake() can
+    // notify a dead task: none is under way in the hook once it returns.
     void clearOwnedOnQueued(bool& own) {
         if (own) {
-            onQueued_ = nullptr;
+            onQueued(nullptr);
             own = false;
         }
     }
     // A worker sleeping until nextTick() must look again.
     void wake() {
+        MutexGuard guard(hookMutex_);
         if (onQueued_) onQueued_();
     }
 
@@ -395,7 +401,10 @@ private:
     size_t ownedSlack_ = 0;
     ClockFn clock_;
     Options options_;
-    std::function<void()> onQueued_;
+    // Not mutex_: a route lost on one endpoint wakes the others under its
+    // own, so two endpoints would wait for each other.
+    Mutex hookMutex_{kRankLeaf, "endpoint hook"};
+    std::function<void()> onQueued_;  // under hookMutex_
     NotificationHandler onNotification_;
     PeerLossHandler onPeerLost_;
     InterfaceFn interfaceOf_;

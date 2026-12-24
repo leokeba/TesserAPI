@@ -650,7 +650,7 @@ void DatagramEndpoint::sendFailed(const PeerAddress& peer, uint32_t callId, Send
         }
         failures_.push_back(Failure{peer, callId, failure});
     }
-    if (onQueued_) onQueued_();
+    wake();
 }
 
 uint32_t DatagramEndpoint::callIdOf(std::string_view m) {

@@ -156,7 +156,7 @@ bool DatagramEndpoint::queue(Incoming&& msg) {
         }
     }
     if (queued) {
-        if (onQueued_) onQueued_();
+        wake();
         return true;
     }
     if (refusable(msg.reliable, msg.broadcast)) return false;  // the link refuses it: sent again
