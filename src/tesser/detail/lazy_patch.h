@@ -62,6 +62,7 @@ struct RenderOptions {
     bool remotes = true;            // mirrored remote nodes' copies
     Access access = Access::Admin;  // children needing more to be read are left out
     bool secrets = false;           // secret values as themselves (persistence), else null
+    bool backupOnly = false;        // nodes marked backup(false) left out, subtrees too
 };
 
 // Value view of any node, without filters (defined in api.cpp).

@@ -42,9 +42,13 @@ void newestPersisted(const Node& n, bool inherited, uint32_t since, uint32_t now
     }
 }
 
-void writeLeaf(const Node& n, JsonWriter& w) {
+// `backupOnly`: render as a backup, leaving backup(false) nodes out —
+// inside a list rendered whole, the filter must reach its elements, not
+// just the children writePersisted walks.
+void writeLeaf(const Node& n, JsonWriter& w, bool backupOnly = false) {
     detail::RenderOptions options;
     options.secrets = true;
+    options.backupOnly = backupOnly;
     detail::writeLeaf(w, n, options);
 }
 
@@ -69,7 +73,7 @@ void writePersisted(const Object& o, bool inherited, bool backup, detail::LazyPa
             lp.leave();
         } else if (p && isLeaf(*c) && !skip(*c)) {
             lp.key(c->name());
-            writeLeaf(*c, w);
+            writeLeaf(*c, w, backup);
         }
     }
 }

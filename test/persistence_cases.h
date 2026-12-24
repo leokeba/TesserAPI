@@ -532,6 +532,35 @@ TEST(persist_not_in_backups) {
     CHECK(sys.backup(true).backedUp());
 }
 
+// backup(false) on a field inside a list element: lists render whole, so the
+// filter must reach inside the elements, not just the list's children.
+// The storage record keeps the password; a backup does not.
+TEST(persist_list_element_not_in_backups) {
+    struct NodeEntry {
+        std::string id;
+        std::string user;
+        std::string password;
+    };
+    MemoryStorage storage;
+    Api api;
+    std::vector<NodeEntry> nodes;
+    auto& sys = api.object("sys").persist();
+    sys.list("nodes", nodes, [](tesser::Object& o, NodeEntry& n) {
+        o.value("id", n.id);
+        o.value("user", n.user);
+        o.value("password", n.password).secret().backup(false);
+    }).key("id");
+    api.persistence(storage);
+    CHECK_EQ(cases::set(api, "/sys/nodes", "[{\"id\":\"10521c75f37c\",\"user\":\"show\",\"password\":\"device-pw\"}]").status,
+             Status::Ok);
+    CHECK(api.save());
+    CHECK(storage.records["sys"].find("\"device-pw\"") != std::string::npos);
+    std::string backup = api.persistedState();
+    CHECK(backup.find("\"device-pw\"") == std::string::npos);
+    CHECK(backup.find("\"10521c75f37c\"") != std::string::npos);
+    CHECK(backup.find("\"show\"") != std::string::npos);
+}
+
 // Stored state from before a version goes through the migration first:
 // TesserKIT drops values its devices froze at old defaults.
 TEST(persist_migration) {

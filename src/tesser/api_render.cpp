@@ -20,6 +20,7 @@ void renderValue(JsonWriter& w, const Node& n, int depth, const RenderOptions& o
                 for (const Node* c = static_cast<const Object&>(n).first(); c; c = c->next()) {
                     if (!detail::hasValue(*c)) continue;
                     if (!options.remotes && c->type() == NodeType::Remote) continue;
+                    if (options.backupOnly && !c->backedUp()) continue;
                     if (c->readAccess() > options.access) continue;
                     w.key(c->name());
                     renderValue(w, *c, depth - 1, options);
@@ -32,7 +33,10 @@ void renderValue(JsonWriter& w, const Node& n, int depth, const RenderOptions& o
             const auto& l = static_cast<const ListNode&>(n);
             int d = depth > kWholeDepth ? depth : kWholeDepth;
             w.beginArray();
-            for (size_t i = 0; i < l.size(); i++) renderValue(w, *l.element(i), d, options);
+            for (size_t i = 0; i < l.size(); i++) {
+                if (options.backupOnly && !l.element(i)->backedUp()) continue;
+                renderValue(w, *l.element(i), d, options);
+            }
             w.endArray();
             break;
         }
