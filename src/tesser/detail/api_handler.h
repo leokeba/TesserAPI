@@ -14,31 +14,12 @@
 #include <vector>
 
 #include "tesser/api.h"
+#include "tesser/detail/comma_list.h"
 #include "tesser/detail/fan_out.h"
 #include "tesser/detail/lazy_patch.h"
 
 namespace tesser {
 namespace detail {
-
-// Calls f(item) for each non-empty, space-trimmed item of a comma-separated list.
-template <class F>
-bool forEachItem(std::string_view list, F f) {
-    size_t pos = 0;
-    while (pos <= list.size()) {
-        size_t comma = list.find(',', pos);
-        if (comma == std::string_view::npos) comma = list.size();
-        std::string_view item = list.substr(pos, comma - pos);
-        while (!item.empty() && item.front() == ' ') item.remove_prefix(1);
-        while (!item.empty() && item.back() == ' ') item.remove_suffix(1);
-        if (!item.empty() && !f(item)) return false;
-        pos = comma + 1;
-    }
-    return true;
-}
-
-inline bool listContains(std::string_view list, std::string_view name) {
-    return !forEachItem(list, [&](std::string_view item) { return item != name; });
-}
 
 bool parseIndex(std::string_view s, size_t& out);
 
