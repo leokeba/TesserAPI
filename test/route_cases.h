@@ -704,6 +704,41 @@ TEST(route_watch_devices_restart_while_offline) {
     CHECK(r.devUdp.endpoint().deviceOnline(r.masterMac));
 }
 
+TEST(route_watch_devices_lost_on_both_endpoints_at_once) {
+    // A device lost on two endpoints at the same moment (DESIGN section
+    // 14.4): the master is online over both UDP and NowTP, watchDevices
+    // watches both endpoints, and both endpoints forget the master with
+    // PeerLoss::Silent before either is pumped. The scenario:
+    // - a write over NowTP: the device hears the master on both links;
+    // - watchDevices captures every report as "<masterMac hex> <reason>";
+    // - forgetPeer(ip(1), PeerLoss::Silent) on the UDP endpoint and
+    //   forgetPeer(masterMac, PeerLoss::Silent) on the NowTP endpoint,
+    //   queued before one pump of either endpoint. The first endpoint
+    //   pumped still sees the device online on the other (its queued
+    //   loss is not dropped yet), so watchDevices suppresses that
+    //   report; the second sees the device gone from both and reports
+    //   it once, as silent.
+    Defaults d;
+    Rig r;
+    std::vector<std::string> lost;
+    tesser::watchDevices({&r.devUdp.endpoint(), &r.devNow},
+                         [&](const PeerAddress&, const PeerAddress& device, tesser::PeerLoss reason) {
+                             lost.push_back(hex(device.bytes, 6) + " " + tesser::toString(reason));
+                         });
+    RemoteNode::setDefaultRouteOrder({TransportKind::NowTP});
+    CHECK_EQ(r.node().stream("/out", "{\"level\":7}"), Status::Ok);
+    r.run();
+    CHECK(r.devUdp.endpoint().deviceOnline(r.masterMac));
+    CHECK(r.devNow.deviceOnline(r.masterMac));
+    r.devUdp.endpoint().forgetPeer(ip(1), tesser::PeerLoss::Silent);
+    r.devNow.forgetPeer(r.masterMac, tesser::PeerLoss::Silent);
+    r.devNow.process();
+    r.devUdp.endpoint().process();
+    CHECK((lost == std::vector<std::string>{"10521c75f301 silent"}));
+    CHECK(!r.devUdp.endpoint().deviceOnline(r.masterMac));
+    CHECK(!r.devNow.deviceOnline(r.masterMac));
+}
+
 TEST(route_node_survives_udp_restart) {
     // The device's UDP transport goes off and back on, as B's does in
     // test/e2e_routes.py (set /net/udp/enabled false, then true): the
