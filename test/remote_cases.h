@@ -1480,6 +1480,58 @@ TEST(remote_self_loopback_by_device_id) {
     CHECK_EQ(peerApi.subscriptionCount(), 0u);
 }
 
+TEST(remote_self_loopback_schema_change_reasks_id) {
+    // The cached id is keyed to the schema hash the peer advertised when
+    // it was learned (RemoteNode::knownDeviceId). Re-announce the peer
+    // with a different hash and the cached id must be treated as stale:
+    // the next read asks the peer for the id again, instead of serving
+    // from the gateway's own tree on a stale id.
+    Rig r;
+    tesser::Api peerApi;
+    tesser::DatagramEndpoint peerEnd(&peerApi, tesser::TransportKind::NowTP, r.net.sender(addr(3)), r.net.clockFn());
+    r.net.nodes.push_back({addr(3), &peerEnd});
+    int led = 3;
+    r.gateway.value("led", led);
+    r.gateway.setDeviceId(addr(1).bytes);
+    r.gatewayEnd.mountPeers(r.gateway.object("peers"));
+    r.gatewayEnd.peerSeen(addr(3), "peerx", 0x1234);
+    peerEnd.mountPeers(peerApi.object("peers"));
+    peerEnd.peerSeen(addr(1), "gw", 0x5678);
+    r.net.run();
+    r.gatewayEnd.process();
+    peerEnd.process();
+    r.net.run();
+
+    std::string env = "{\"id\":1,\"op\":\"get\",\"path\":\"/peers/peerx/peers/gw/led\"}\n";
+    r.line.feed(env.data(), env.size());
+    for (const datagram_cases::Net::Frame& f : r.net.frames)
+        CHECK(f.text.find("gw/led") == std::string::npos);
+    r.net.run();
+    CHECK_EQ(r.lines.out.size(), 1u);
+    if (!r.lines.out.empty()) {
+        CHECK(r.lines.out[0].find("\"status\":\"ok\"") != std::string::npos);
+        CHECK(r.lines.out[0].find("\"body\":3") != std::string::npos);
+    }
+    // And the peer took nothing for it: no subscription on it (the sub case
+    // pins the relay-cap half of the same behaviour).
+    CHECK_EQ(peerApi.subscriptionCount(), 0u);
+
+    // The peer advertises a changed schema: the id learned under 0x1234
+    // no longer matches, so the next read must ask again -- a frame is
+    // on the wire before the net runs (the cached-id path puts none).
+    r.gatewayEnd.peerSeen(addr(3), "peerx", 0x9999);
+    r.gatewayEnd.process();
+    r.lines.out.clear();
+    r.line.feed(env.data(), env.size());
+    CHECK(!r.net.frames.empty());
+    r.net.run();
+    CHECK_EQ(r.lines.out.size(), 1u);
+    if (!r.lines.out.empty()) {
+        CHECK(r.lines.out[0].find("\"status\":\"ok\"") != std::string::npos);
+        CHECK(r.lines.out[0].find("\"body\":3") != std::string::npos);
+    }
+}
+
 TEST(remote_self_loopback_by_device_id_sub) {
     // The same loop as remote_self_loopback_by_device_id, but the client
     // subscribes the nested read instead of reading it once: the subscription
