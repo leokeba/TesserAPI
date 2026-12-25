@@ -5,7 +5,9 @@
 
 #if defined(ESP_PLATFORM)
 #include "lwip/sockets.h"
-#else
+#elif !defined(__XTENSA__)
+// Host (POSIX) sockets. The Xtensa syntax check compiles portable sources
+// without ESP_PLATFORM and without POSIX headers; it does not link.
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
@@ -183,10 +185,12 @@ std::string webSocketOffWarning(const char* uri) {
 
 bool webSocketAdvertised(const char* uri, bool compiledIn) { return uri != nullptr && compiledIn; }
 
+#if defined(ESP_PLATFORM) || !defined(__XTENSA__)
 bool setNoDelay(int fd) {
     int on = 1;
     return fd >= 0 && setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on)) == 0;
 }
+#endif
 
 bool AsyncHandoff::replyEnded() {
     // Set the reply bit; answer only if the handler's bit was already set.
