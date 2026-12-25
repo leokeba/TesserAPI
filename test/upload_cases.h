@@ -621,4 +621,26 @@ TEST(upload_posts_next_step_when_queue_full) {
     CHECK_EQ(l.image.data, img);
 }
 
+TEST(background_refuses_ninth_job_from_another_task) {
+    // Block the background task on a first job, then fill the queue with
+    // 8 more: a ninth posted from this thread must be refused. The
+    // own-task exemption in background() is for the background task
+    // itself, not for other posters.
+    std::atomic<bool> started{false};
+    std::atomic<bool> release{false};
+    std::atomic<int> ran{0};
+    CHECK(tesser::background([&] {
+        started.store(true);
+        while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }));
+    for (int i = 0; i < 10000 && !started.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    CHECK(started.load());
+    // The first job is running, so the queue is empty: fill all 8 slots.
+    for (int i = 0; i < 8; i++) CHECK(tesser::background([&] { ran++; }));
+    CHECK(!tesser::background([&] { ran += 100; }));
+    release.store(true);
+    background_cases::drainBackground();
+    CHECK_EQ(ran.load(), 8);
+}
+
 }  // namespace upload_cases
