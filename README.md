@@ -1,8 +1,12 @@
 # TesserAPI
 
-Describe your ESP32 firmware's state and operations **once**, as a tree of values and actions. Serve it as JSON over HTTP, over ESP-NOW (with [NowTP](https://github.com/leokeba/NowTP)), over UDP on a LAN, or over serial, from Arduino or ESP-IDF.
+Describe your ESP32 firmware's state and operations **once**, as a tree of values and actions.
+Serve it as JSON over HTTP, over ESP-NOW (with [NowTP](https://github.com/leokeba/NowTP)), over UDP on a LAN, or over serial, from Arduino or ESP-IDF.
 
-> **Status: early development.** The design is in [docs/DESIGN.md](docs/DESIGN.md). Everything in the design works and is tested on hardware: the core (tree, get/set/patch, shapes, schema, lists), subscriptions and events, persistence, access control, the serial, HTTP, WebSocket, NowTP, UDP and Bluetooth LE transports, and gateways that mount other nodes. The API will change before 1.0.
+> **Status: early development.**
+> The design is in [docs/DESIGN.md](docs/DESIGN.md).
+> Everything in the design works and is tested on hardware: the core (tree, get/set/patch, shapes, schema, lists), subscriptions and events, persistence, access control, the serial, HTTP, WebSocket, NowTP, UDP and Bluetooth LE transports, and gateways that mount other nodes.
+> The API will change before 1.0.
 
 ```cpp
 #include <TesserAPI.h>
@@ -19,11 +23,13 @@ void setup() {
 }
 ```
 
-Every field declared this way is readable, writable (when bound to a variable or given a setter), validated, and described in the schema. No routing code, no JSON handling, no per-field type checks.
+Every field declared this way is readable, writable (when bound to a variable or given a setter), validated, and described in the schema.
+No routing code, no JSON handling, no per-field type checks.
 
 ## Querying the tree
 
-Every subtree is addressable. These examples use HTTP; the same requests work over the [message envelope](docs/DESIGN.md#101-message-envelope-nowtp-udp-serial-websocket) on NowTP, UDP and serial.
+Every subtree is addressable.
+These examples use HTTP; the same requests work over the [message envelope](docs/DESIGN.md#101-message-envelope-nowtp-udp-serial-websocket) on NowTP, UDP and serial.
 
 | Request | Result |
 |---|---|
@@ -39,7 +45,8 @@ Every subtree is addressable. These examples use HTTP; the same requests work ov
 
 ## Live updates
 
-Message transports (serial, WebSocket, NowTP, UDP, Bluetooth) can subscribe to any subtree, and get sparse change notifications and events. Plain HTTP can too, with a long `GET /api/<path>?sub` that streams one notification per line:
+Message transports (serial, WebSocket, NowTP, UDP, Bluetooth) can subscribe to any subtree, and get sparse change notifications and events.
+Plain HTTP can too, with a long `GET /api/<path>?sub` that streams one notification per line:
 
 Writes through the API are noticed automatically, but a bound variable the application itself changes is not: call `changed()` on its node (or `api.changed("/path")`) after changing it, or use `.watch()` for a value that is only shown.
 
@@ -77,7 +84,9 @@ api.file("firmware").maxSize(0x1E0000).accept(".bin").upload([](tesser::FileRequ
 api.file("backup").text([] { return api.persistedState(); }, restoreBackup);   // GET downloads, PUT uploads
 ```
 
-Over HTTP, a file node streams raw bytes both ways, outside the request body limit. Over serial, Bluetooth, WebSocket, NowTP and UDP, the client moves it in base64 chunks with `upload` and `download` envelopes, each giving its offset, so a chunk can be sent again after a lost reply. File nodes work in list elements too, so a directory can be a keyed list with a `content` file per entry, and transfers carry the client's file name both ways (`?filename=` or `"filename"`), so one file node can serve any file by name.
+Over HTTP, a file node streams raw bytes both ways, outside the request body limit.
+Over serial, Bluetooth, WebSocket, NowTP and UDP, the client moves it in base64 chunks with `upload` and `download` envelopes, each giving its offset, so a chunk can be sent again after a lost reply.
+File nodes work in list elements too, so a directory can be a keyed list with a `content` file per entry, and transfers carry the client's file name both ways (`?filename=` or `"filename"`), so one file node can serve any file by name.
 
 ## Gateway
 
@@ -87,7 +96,9 @@ A node can graft another node's tree into its own, reached over ESP-NOW:
 nowApi.remote(api, "kitchen", kitchenMac).mirror();   // GET /api/kitchen/lamp is forwarded over ESP-NOW
 ```
 
-With a mirror, the remote's state also appears in local reads and subscriptions, events included. File transfers are relayed too: `PUT /api/kitchen/sys/firmware` updates the remote node's firmware through the gateway, in the remote's chunks. A node can also be the client itself: `tesser::Upload` sends a local source (its running image, say) to a file node of a peer, through the same relay.
+With a mirror, the remote's state also appears in local reads and subscriptions, events included.
+File transfers are relayed too: `PUT /api/kitchen/sys/firmware` updates the remote node's firmware through the gateway, in the remote's chunks.
+A node can also be the client itself: `tesser::Upload` sends a local source (its running image, say) to a file node of a peer, through the same relay.
 
 ## Persistence and access control
 
@@ -141,11 +152,16 @@ api.mount("right", rightMotor);
 ## Testing
 
 - **Host:** 114 test cases under ASan and UBSan (`cmake -S . -B build && cmake --build build && ./build/tesser_tests`).
-- **Fuzzing:** libFuzzer harnesses for what a client controls (JSON, request envelopes, file transfers, HTTP text), with clang: `cmake -S . -B build-fuzz -DTESSER_FUZZ=ON -DTESSER_BUILD_TESTS=OFF -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_FLAGS=-O1 && cmake --build build-fuzz -j`, then `build-fuzz/test/fuzz/fuzz_request corpus/`. See [test/fuzz/README.md](test/fuzz/README.md).
+- **Fuzzing:** libFuzzer harnesses for what a client controls (JSON, request envelopes, file transfers, HTTP text), with clang: `cmake -S . -B build-fuzz -DTESSER_FUZZ=ON -DTESSER_BUILD_TESTS=OFF -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_FLAGS=-O1 && cmake --build build-fuzz -j`, then `build-fuzz/test/fuzz/fuzz_request corpus/`.
+  See [test/fuzz/README.md](test/fuzz/README.md).
 - **On the chip:** the same cases run on target (`test/hardware`).
-- **End to end:** scripts drive two boards over serial, HTTP, WebSocket and ESP-NOW. The same conformance vectors must give the same results on every transport and through a gateway. Persistence is checked across a real reboot. See [docs/DESIGN.md §17](docs/DESIGN.md#17-testing).
+- **End to end:** scripts drive two boards over serial, HTTP, WebSocket and ESP-NOW.
+  The same conformance vectors must give the same results on every transport and through a gateway.
+  Persistence is checked across a real reboot.
+  See [docs/DESIGN.md §17](docs/DESIGN.md#17-testing).
 - **Boards by hand:** TesserKIT's `tk` (flashing with a MAC check, the serial console without resetting the board, reads and writes over HTTP or serial, backups, host tests and lint for every sibling) is described in [TesserKIT's docs/DEVELOPING.md](https://github.com/leokeba/TesserKIT/blob/main/docs/DEVELOPING.md).
-- **CI** builds ESP-IDF 5.1 to latest and Arduino-ESP32 3.x for the ESP32 and the ESP32-C3. Hardware testing so far used classic ESP32 boards and an ESP32-S3; the C3 is built but not yet run.
+- **CI** builds ESP-IDF 5.1 to latest and Arduino-ESP32 3.x for the ESP32 and the ESP32-C3.
+  Hardware testing so far used classic ESP32 boards and an ESP32-S3; the C3 is built but not yet run.
 
 ## Requirements
 
