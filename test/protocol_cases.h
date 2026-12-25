@@ -501,7 +501,7 @@ TEST(ws_nodelay) {
     int got = 0;
     socklen_t gotLen = sizeof(got);
     CHECK_EQ(getsockopt(server, IPPROTO_TCP, TCP_NODELAY, &got, &gotLen), 0);
-    CHECK_EQ(got, 1);
+    CHECK(got != 0);  // 1 on Linux, the flag itself (4) on macOS
     CHECK(!tesser::http::setNoDelay(-1));
     close(server);
     close(client);
