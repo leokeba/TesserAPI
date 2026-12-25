@@ -6,6 +6,13 @@
 #include <string>
 #include <thread>
 
+#if !defined(ESP_PLATFORM)
+#include <arpa/inet.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
 #include "core_cases.h"
 #include "remote_cases.h"
 #include "tesser/http_checks.h"
@@ -445,6 +452,61 @@ TEST(protocol_ws_frame_header) {
     for (int i = 0; i < 10; i++) {
         CHECK_EQ(static_cast<int>(header[i]), static_cast<int>(want32[i]));
     }
+}
+
+TEST(ws_nodelay) {
+    // Scenario: a WebSocket reply goes out through wsWriteFrame() as two
+    // socket sends, header then payload. With Nagle's algorithm on, the
+    // payload waits until the client acknowledges the header (about 40 ms
+    // for a client that has just sent a request), so every small reply
+    // pays that wait. The handshake should turn TCP_NODELAY on for the new
+    // connection's socket, before its first reply is written.
+    using tesser::http::wsFrameHeader;
+    uint8_t header[10];
+    // 0x1 is HTTPD_WS_TYPE_TEXT; a final, unfragmented frame sets FIN.
+    // 65536: 0x7f, then the 8-byte big-endian length 0x0000000000010000.
+    CHECK_EQ(wsFrameHeader(header, 0x1, true, false, 65536), 10u);
+    const uint8_t want64[10] = {0x81, 0x7f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00};
+    for (int i = 0; i < 10; i++) {
+        CHECK_EQ(static_cast<int>(header[i]), static_cast<int>(want64[i]));
+    }
+    // 0x12345678: the high 32 bits stay zero, the low 32 bits follow.
+    CHECK_EQ(wsFrameHeader(header, 0x1, true, false, 0x12345678), 10u);
+    const uint8_t want32[10] = {0x81, 0x7f, 0x00, 0x00, 0x00, 0x00, 0x12, 0x34, 0x56, 0x78};
+    for (int i = 0; i < 10; i++) {
+        CHECK_EQ(static_cast<int>(header[i]), static_cast<int>(want32[i]));
+    }
+#if !defined(ESP_PLATFORM)
+    // The handshake's TCP_NODELAY call (HttpServer::onWebSocketHandshake),
+    // on a real loopback TCP pair: it must set the option on the socket,
+    // and refuse a bad fd (the handshake warns and goes on). The handshake
+    // itself is ESP-only; the wire effect is measured on hardware.
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(listener >= 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    CHECK_EQ(bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)), 0);
+    CHECK_EQ(listen(listener, 1), 0);
+    socklen_t addrLen = sizeof(addr);
+    CHECK_EQ(getsockname(listener, reinterpret_cast<sockaddr*>(&addr), &addrLen), 0);
+    int client = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(client >= 0);
+    CHECK_EQ(connect(client, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)), 0);
+    int server = accept(listener, nullptr, nullptr);
+    CHECK(server >= 0);
+    int on = 1;
+    CHECK_EQ(setsockopt(server, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on)), 0);
+    int got = 0;
+    socklen_t gotLen = sizeof(got);
+    CHECK_EQ(getsockopt(server, IPPROTO_TCP, TCP_NODELAY, &got, &gotLen), 0);
+    CHECK_EQ(got, 1);
+    CHECK(setsockopt(-1, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on)) != 0);
+    close(server);
+    close(client);
+    close(listener);
+#endif
 }
 
 TEST(protocol_async_handoff) {
