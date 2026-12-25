@@ -1028,6 +1028,54 @@ TEST(udp_every_restart_is_told) {
     }
 }
 
+// A restart is told after a Failed loss too: a delivery not acknowledged
+// within sendTimeoutMs puts the peer offline through unreachable() ->
+// dropPeer(Failed), leaving it known, so a later restart must still go
+// through dropPeer's fixed branch (src/tesser/datagram_peers.cpp:378).
+TEST(udp_restarted_told_after_a_failed_loss) {
+    // The Pair rig, as udp_restarted_peer above: a server with a device, a
+    // client without one.
+    Pair p;
+    std::vector<tesser::PeerLoss> lost;
+    p.client.endpoint().onPeerLost(
+        [&](const PeerAddress&, const PeerAddress&, tesser::PeerLoss why) { lost.push_back(why); });
+    // The scenario:
+    // - the server advertises and the net runs, so the client's endpoint
+    //   learns the server's peer (a bare query is no data; peerSeen needs
+    //   name + schema);
+    // - net.lose drops datagrams from ip(2) (the server's acks and reply):
+    //   the client's Get /lamp/on request lands, the reply is lost, the link
+    //   retransmits until sendTimeoutMs, and net.advance(3200) lets the
+    //   client's endpoint tell the server peer as Failed;
+    // - net.lose is cleared, the server stops and starts with a new nonce
+    //   (0x5555): its kBye is not told (the peer is already offline;
+    //   Goodbye is no exception), then its query advert carries the new
+    //   nonce, the client's link sees the restart (peerFor,
+    //   src/tesser/udp_link.cpp:472) and queues PeerLoss::Restarted, which
+    //   dropPeer must tell through the fixed branch.
+    p.server.advertise();
+    p.net.run();
+    p.net.lose = [](const Net::Datagram& d) { return d.from == ip(2); };
+    // The request lands; the reply (and its ack) never arrive. The Result
+    // stays in this scope: Pair::call's is local, and its handler fires
+    // only when the advance below expires the delivery.
+    Result r;
+    p.client.endpoint().request(ip(2), tesser::Op::Get, "/lamp/on", "", capture(r));
+    p.net.run();
+    p.net.advance(3200);
+    CHECK_EQ(lost.size(), 1u);
+    if (lost.size() == 1) CHECK(lost[0] == tesser::PeerLoss::Failed);
+    p.net.lose = nullptr;
+    p.server.stop();
+    p.server.start(0x5555);
+    p.net.run();
+    CHECK_EQ(lost.size(), 2u);
+    if (lost.size() == 2) {
+        CHECK(lost[0] == tesser::PeerLoss::Failed);
+        CHECK(lost[1] == tesser::PeerLoss::Restarted);
+    }
+}
+
 TEST(udp_side_channel) {
     // Datagrams of another protocol on the link's socket (a network clock's
     // exchanges), with when each left and arrived (docs/DESIGN.md section
