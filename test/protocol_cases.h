@@ -477,10 +477,11 @@ TEST(ws_nodelay) {
         CHECK_EQ(static_cast<int>(header[i]), static_cast<int>(want32[i]));
     }
 #if !defined(ESP_PLATFORM)
-    // The handshake's TCP_NODELAY call (HttpServer::onWebSocketHandshake),
-    // on a real loopback TCP pair: it must set the option on the socket,
-    // and refuse a bad fd (the handshake warns and goes on). The handshake
-    // itself is ESP-only; the wire effect is measured on hardware.
+    // HttpServer::onWebSocketHandshake sets TCP_NODELAY through
+    // http::setNoDelay(); exercise it on a real loopback TCP pair: it must
+    // set the option on the socket, and refuse a bad fd (the handshake
+    // warns and goes on). The handshake wiring itself is ESP-only; the wire
+    // effect is measured on hardware.
     int listener = socket(AF_INET, SOCK_STREAM, 0);
     CHECK(listener >= 0);
     sockaddr_in addr{};
@@ -496,13 +497,12 @@ TEST(ws_nodelay) {
     CHECK_EQ(connect(client, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)), 0);
     int server = accept(listener, nullptr, nullptr);
     CHECK(server >= 0);
-    int on = 1;
-    CHECK_EQ(setsockopt(server, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on)), 0);
+    CHECK(tesser::http::setNoDelay(server));
     int got = 0;
     socklen_t gotLen = sizeof(got);
     CHECK_EQ(getsockopt(server, IPPROTO_TCP, TCP_NODELAY, &got, &gotLen), 0);
     CHECK_EQ(got, 1);
-    CHECK(setsockopt(-1, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on)) != 0);
+    CHECK(!tesser::http::setNoDelay(-1));
     close(server);
     close(client);
     close(listener);

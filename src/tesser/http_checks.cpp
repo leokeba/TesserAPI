@@ -3,6 +3,14 @@
 #include <ctype.h>
 #include <string.h>
 
+#if defined(ESP_PLATFORM)
+#include "lwip/sockets.h"
+#else
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#endif
+
 namespace tesser {
 namespace http {
 
@@ -174,6 +182,11 @@ std::string webSocketOffWarning(const char* uri) {
 }
 
 bool webSocketAdvertised(const char* uri, bool compiledIn) { return uri != nullptr && compiledIn; }
+
+bool setNoDelay(int fd) {
+    int on = 1;
+    return fd >= 0 && setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on)) == 0;
+}
 
 bool AsyncHandoff::replyEnded() {
     // Set the reply bit; answer only if the handler's bit was already set.

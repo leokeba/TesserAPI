@@ -84,6 +84,11 @@ std::string webSocketOffWarning(const char* uri);
 // CONFIG_HTTPD_WS_SUPPORT is compiled in, so a discovered route is one
 // that actually answers.
 bool webSocketAdvertised(const char* uri, bool compiledIn);
+// Turn Nagle's algorithm off on a connected TCP socket. HttpServer's
+// WebSocket handshake calls it so a frame's payload is not held back waiting
+// for the client's acknowledgement of its header; false when the socket
+// refuses the option (or the descriptor is invalid).
+bool setNoDelay(int fd);
 
 }  // namespace http
 }  // namespace tesser
