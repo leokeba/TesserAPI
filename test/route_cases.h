@@ -772,6 +772,53 @@ TEST(route_watch_devices_lost_on_both_endpoints_udp_first) {
     CHECK(!r.devNow.deviceOnline(r.masterMac));
 }
 
+TEST(route_watch_devices_lost_again_after_being_heard) {
+    // A device reported once until it is heard again: after the
+    // same-moment silent loss on both endpoints, the master is heard
+    // again on both links and then lost on both again. The scenario:
+    // - a write over NowTP: the device hears the master on both links;
+    // - watchDevices captures every report as "<masterMac hex> <reason>";
+    // - forgetPeer(..., PeerLoss::Silent) on both endpoints before a
+    //   pump: one silent report, the device gone from both;
+    // - another write over NowTP: heard on both links again;
+    // - forgetPeer(..., PeerLoss::Silent) on both endpoints before a
+    //   pump: a second silent report.
+    Defaults d;
+    Rig r;
+    std::vector<std::string> lost;
+    tesser::watchDevices({&r.devUdp.endpoint(), &r.devNow},
+                         [&](const PeerAddress&, const PeerAddress& device, tesser::PeerLoss reason) {
+                             lost.push_back(hex(device.bytes, 6) + " " + tesser::toString(reason));
+                         });
+    RemoteNode::setDefaultRouteOrder({TransportKind::NowTP});
+    CHECK_EQ(r.node().stream("/out", "{\"level\":7}"), Status::Ok);
+    r.run();
+    CHECK(r.devUdp.endpoint().deviceOnline(r.masterMac));
+    CHECK(r.devNow.deviceOnline(r.masterMac));
+    r.devUdp.endpoint().forgetPeer(ip(1), tesser::PeerLoss::Silent);
+    r.devNow.forgetPeer(r.masterMac, tesser::PeerLoss::Silent);
+    r.devNow.process();
+    r.devUdp.endpoint().process();
+    CHECK((lost == std::vector<std::string>{"10521c75f301 silent"}));
+    // Heard again on both links: the second loss must be told again.
+    // UDP hears the master from its advertisement; NowTP from a write.
+    r.gwUdp.advertise();
+    r.run();
+    CHECK(r.devUdp.endpoint().deviceOnline(r.masterMac));
+    CHECK_EQ(r.node().stream("/out", "{\"level\":9}"), Status::Ok);
+    r.run();
+    CHECK(r.devUdp.endpoint().deviceOnline(r.masterMac));
+    CHECK(r.devNow.deviceOnline(r.masterMac));
+    CHECK_EQ(lost.size(), 1u);
+    r.devUdp.endpoint().forgetPeer(ip(1), tesser::PeerLoss::Silent);
+    r.devNow.forgetPeer(r.masterMac, tesser::PeerLoss::Silent);
+    r.devNow.process();
+    r.devUdp.endpoint().process();
+    CHECK((lost == std::vector<std::string>{"10521c75f301 silent", "10521c75f301 silent"}));
+    CHECK(!r.devUdp.endpoint().deviceOnline(r.masterMac));
+    CHECK(!r.devNow.deviceOnline(r.masterMac));
+}
+
 TEST(route_node_survives_udp_restart) {
     // The device's UDP transport goes off and back on, as B's does in
     // test/e2e_routes.py (set /net/udp/enabled false, then true): the
