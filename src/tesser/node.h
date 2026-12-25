@@ -548,7 +548,7 @@ public:
     // Allowed string values (enums), or null.
     virtual const EnumNames* options() const { return nullptr; }
     virtual void write(JsonWriter& w) const = 0;
-    // Type and range check. Doesn't consider writability.
+    // Type and range check; a read-only node refuses any value.
     virtual Check check(JsonVariantConst v) const = 0;
     // Applies a value that passed check().
     virtual Check apply(JsonVariantConst v) = 0;
@@ -593,15 +593,20 @@ public:
     size_t maxLength() const override { return Traits::maxLength; }
     void write(JsonWriter& w) const override { Traits::write(w, ref_); }
     Check check(JsonVariantConst v) const override {
-        Check c = Traits::check(v);
-        if (!c.isOk()) return c;
-        if constexpr (isNumericKind<U>()) {
-            U tmp{};
-            Traits::read(v, tmp);
-            c = checkRange(Traits::toDouble(tmp));
+        if constexpr (std::is_const<T>::value) {
+            (void)v;
+            return Check::fail(Status::ReadOnly, "read-only");
+        } else {
+            Check c = Traits::check(v);
             if (!c.isOk()) return c;
+            if constexpr (isNumericKind<U>()) {
+                U tmp{};
+                Traits::read(v, tmp);
+                c = checkRange(Traits::toDouble(tmp));
+                if (!c.isOk()) return c;
+            }
+            return validated(v);
         }
-        return validated(v);
     }
     Check apply(JsonVariantConst v) override {
         if constexpr (std::is_const<T>::value) {
@@ -626,7 +631,7 @@ public:
     ConstStringValue(const char* name, const char* value) : ValueNode(name), value_(value) {}
     ValueKind kind() const override { return ValueKind::String; }
     void write(JsonWriter& w) const override { ValueTraits<const char*>::write(w, value_); }
-    Check check(JsonVariantConst v) const override { return ValueTraits<const char*>::check(v); }
+    Check check(JsonVariantConst) const override { return Check::fail(Status::ReadOnly, "read-only"); }
     Check apply(JsonVariantConst) override { return Check::fail(Status::ReadOnly, "read-only"); }
 
 protected:
@@ -747,7 +752,7 @@ public:
     ValueKind kind() const override { return ValueTraits<R>::kind; }
     size_t maxLength() const override { return ValueTraits<R>::maxLength; }
     void write(JsonWriter& w) const override { ValueTraits<R>::write(w, get_()); }
-    Check check(JsonVariantConst v) const override { return ValueTraits<R>::check(v); }
+    Check check(JsonVariantConst) const override { return Check::fail(Status::ReadOnly, "read-only"); }
     Check apply(JsonVariantConst) override { return Check::fail(Status::ReadOnly, "read-only"); }
 
 protected:
