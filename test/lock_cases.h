@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <string>
 #include <thread>
@@ -20,6 +21,36 @@ using tesser::Status;
 
 inline std::atomic<int> g_violations{0};
 inline void countViolation(const char*, const char*) { g_violations++; }
+
+// A bounded condition-wait: polls `ready` with a 1 ms delay until it holds
+// or the deadline passes, and reports which. Callers act on the result (or
+// fail the case) instead of hanging on a fixed sleep that assumes the
+// other thread has run by then. The delay is a sleep, not a yield: a
+// yielding thread above the test task's priority would starve it on target.
+inline bool waitUntil(const std::function<bool()>& ready, std::chrono::milliseconds budget) {
+    auto deadline = std::chrono::steady_clock::now() + budget;
+    while (!ready()) {
+        if (std::chrono::steady_clock::now() >= deadline) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+}
+
+TEST(lock_waitUntil_deadline) {
+    // waitUntil reports whether the condition held, and a deadline that
+    // runs out returns false instead of waiting for ever.
+    CHECK(waitUntil([] { return true; }, std::chrono::milliseconds(10)));
+    auto start = std::chrono::steady_clock::now();
+    CHECK(!waitUntil([] { return false; }, std::chrono::milliseconds(50)));
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(1));
+    std::atomic<bool> flag{false};
+    std::thread setter([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        flag = true;
+    });
+    CHECK(waitUntil([&] { return flag.load(); }, std::chrono::seconds(2)));
+    setter.join();
+}
 
 TEST(lock_ranks_checked) {
 #if defined(TESSER_LOCK_CHECK)
@@ -251,19 +282,24 @@ TEST(log_fanout_leave_waits_for_the_log_lines_under_way) {
     auto line = std::make_unique<tesser::LineTransport>(w.api, [](const char*, size_t) {});
     line->logOutput([&](const char*, size_t) {
         inside = true;
-        // Poll with a real delay, not a yield spin: on ESP-IDF a yield spin
-        // here starves the main task before it can set go (as in
-        // udp_onqueued_clear_waits_for_a_wake).
-        while (!go) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        // Bounded: on ESP-IDF a yield spin here starves the main task
+        // before it can set go (as in udp_onqueued_clear_waits_for_a_wake),
+        // so waitUntil polls with a real delay. Returning on a deadline
+        // lets the case fail cleanly instead of hanging the logger.
+        waitUntil([&] { return go.load(); }, std::chrono::seconds(2));
     });
     CHECK(line->joinLogFanout());
     std::thread logger([] { tesser::LineTransport::deferLogAll("hello\n", 6); });
-    while (!inside) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(waitUntil([&] { return inside.load(); }, std::chrono::seconds(2)));
     std::thread ender([&] {
         line.reset();
         gone = true;
     });
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    // The ender has reached leave() (and is blocked on the log line
+    // under way) once the line is out of the fan-out — wait for that,
+    // not for a fixed interval to elapse.
+    CHECK(waitUntil([] { return tesser::LineTransport::logFanoutCount() == size_t(0); },
+                    std::chrono::seconds(2)));
     CHECK(!gone.load());
     CHECK_EQ(tesser::LineTransport::logFanoutCount(), size_t(0));  // no new log line reaches it
     go = true;
@@ -393,10 +429,10 @@ TEST(lock_events_of_two_apis) {
     auto run = [&ready](Api& api, tesser::EventNode& ev) {
         tesser::Lock lock(api);
         ready++;
-        // Sleeps, not yields: a yielding thread above the test task's
-        // priority would starve it on target before it starts the other.
-        while (ready < 2) std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        ev.emit(1);
+        // Both threads must be holding their own lock before either emits.
+        // Bounded: a deadline that runs out fails the case rather than
+        // hanging the other thread's emit.
+        if (waitUntil([&] { return ready.load() >= 2; }, std::chrono::seconds(2))) ev.emit(1);
     };
     std::thread ta(run, std::ref(a), std::ref(ea));
     std::thread tb(run, std::ref(b), std::ref(eb));
@@ -424,8 +460,9 @@ TEST(lock_background_work) {
         tesser::Pending p = call.defer();
         CHECK(tesser::background([&api, &release, &lockFree, p]() mutable {
             lockFree = !api.mutex().heldByMe();
-            while (!release) std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            p.reply(42);
+            // Bounded: if release never comes, no reply goes out and the
+            // case's bounded poll below fails it, rather than hanging here.
+            if (waitUntil([&] { return release.load(); }, std::chrono::seconds(2))) p.reply(42);
         }));
     });
     tesser::LocalClient c(api);
