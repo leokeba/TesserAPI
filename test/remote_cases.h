@@ -1655,6 +1655,62 @@ TEST(remote_self_loopback_other_device_at_name_relays) {
     CHECK_EQ(peerApi.subscriptionCount(), 0u);
 }
 
+TEST(remote_relay_with_offline_peer_answers_peer_offline) {
+    // The peer holds another device under "gw", so answerParked relays
+    // the parked read through relayWith -- the only relayWith caller
+    // that can reach its !online() check (forward() refuses an offline
+    // peer first, and a real answer re-onlines the peer as it arrives).
+    // Let the ask expire unanswered while the peer is offline: the
+    // relay must fail at once with timeout / peer_offline and send no
+    // relay frame, rather than holding a pending slot until the
+    // timeout.
+    Rig r;
+    tesser::Api peerApi;
+    tesser::DatagramEndpoint peerEnd(&peerApi, tesser::TransportKind::NowTP, r.net.sender(addr(3)), r.net.clockFn());
+    r.net.nodes.push_back({addr(3), &peerEnd});
+    tesser::Api otherApi;
+    int otherLed = 7;
+    otherApi.value("led", otherLed);
+    tesser::DatagramEndpoint otherEnd(&otherApi, tesser::TransportKind::NowTP, r.net.sender(addr(4)), r.net.clockFn());
+    r.net.nodes.push_back({addr(4), &otherEnd});
+    int led = 3;
+    r.gateway.value("led", led);
+    r.gateway.setDeviceId(addr(1).bytes);
+    r.gatewayEnd.mountPeers(r.gateway.object("peers"));
+    r.gatewayEnd.peerSeen(addr(3), "peerx", 0x1234);
+    peerEnd.mountPeers(peerApi.object("peers"));
+    peerEnd.peerSeen(addr(4), "gw", 0x9999);  // the other device takes the name first
+    peerEnd.peerSeen(addr(1), "gw", 0x5678);  // the gateway lands as gw-75f301
+    r.net.run();
+    r.gatewayEnd.process();
+    peerEnd.process();
+    r.net.run();
+    tesser::RemoteNode* peerNode = tesser::RemoteNode::byDevice(r.gateway.object("peers"), addr(3));
+    CHECK(peerNode);
+    if (!peerNode) return;
+    // Park the read on the ask, with the ask itself dropped on the
+    // wire: nothing is queued, and no answer can re-online the peer.
+    peerNode->timeout(500);
+    r.net.dropAll = true;
+    r.lines.out.clear();
+    std::string env = "{\"id\":1,\"op\":\"get\",\"path\":\"/peers/peerx/peers/gw/led\"}\n";
+    r.line.feed(env.data(), env.size());
+    CHECK_EQ(r.net.frames.size(), 0u);
+    // The peer goes offline, the link comes back, and the clock passes
+    // the ask's deadline: expiry drives answerParked into relayWith.
+    r.net.dropAll = false;
+    peerNode->setOnline(false);
+    r.net.clock.store(2000);
+    r.net.run();
+    CHECK_EQ(r.net.frames.size(), 0u);  // the relay sent nothing
+    CHECK_EQ(r.lines.out.size(), 1u);
+    if (!r.lines.out.empty()) {
+        CHECK(r.lines.out[0].find("\"status\":\"timeout\"") != std::string::npos);
+        CHECK(r.lines.out[0].find("\"reason\":\"peer_offline\"") != std::string::npos);
+    }
+    CHECK_EQ(r.gateway.pending(), 0);
+}
+
 TEST(remote_self_loopback_unauthorized_is_refused) {
     // The recognition sits AFTER the access check (docs/DESIGN.md section
     // 14.1): a client the gateway doesn't take is refused before the gateway
