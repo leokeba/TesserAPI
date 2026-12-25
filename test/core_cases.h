@@ -392,30 +392,62 @@ TEST(schema_metadata_any_order) {
     v.unit("mm").range(-4, 1e12).doc("Where it is").step(0.25).watch().ui("precision", 3).label("Position");
     const tesser::NodeMeta* m = v.meta();
     CHECK(m != nullptr);
+#if !defined(TESSER_NO_UI)
     CHECK_EQ(std::string(m->label()), "Position");
     CHECK_EQ(std::string(m->unit()), "mm");
-    CHECK_EQ(std::string(m->doc()), "Where it is");
     CHECK_EQ(m->step(), 0.25f);
+#else
+    // Compiled out with TESSER_NO_UI: the setters do nothing.
+    CHECK(m->label() == nullptr);
+    CHECK(m->unit() == nullptr);
+    CHECK_EQ(m->step(), 0.0f);
+#endif
+#if !defined(TESSER_NO_DESCRIPTIONS)
+    CHECK_EQ(std::string(m->doc()), "Where it is");
+#else
+    CHECK(m->doc() == nullptr);
+#endif
     CHECK(m->hasRange());
     CHECK_EQ(m->min(), -4.0);
     CHECK_EQ(m->max(), 1e12);
+#if !defined(TESSER_NO_UI)
     CHECK_EQ(m->hintCount(), size_t(3));
     CHECK(!m->hint("missing"));
     CHECK(m->hint("precision").kind == tesser::UiHint::Kind::Number);
     CHECK_EQ(m->hint("precision").num, 3.0f);
     CHECK_EQ(std::string(m->hint(2).str), "knob");
+#else
+    CHECK_EQ(m->hintCount(), size_t(0));
+#endif
+#if !defined(TESSER_NO_UI) && !defined(TESSER_NO_DESCRIPTIONS)
     CHECK_EQ(get(api, "/x", schema()).body,
              "{\"type\":\"integer\",\"writable\":true,\"min\":-4,\"max\":1000000000000,"
              "\"description\":\"Where it is\",\"label\":\"Position\",\"unit\":\"mm\",\"step\":0.25,"
              "\"ui\":{\"advanced\":true,\"precision\":3,\"widget\":\"knob\"}}");
+#elif !defined(TESSER_NO_DESCRIPTIONS)
+    CHECK_EQ(get(api, "/x", schema()).body,
+             "{\"type\":\"integer\",\"writable\":true,\"min\":-4,\"max\":1000000000000,"
+             "\"description\":\"Where it is\"}");
+#elif !defined(TESSER_NO_UI)
+    CHECK_EQ(get(api, "/x", schema()).body,
+             "{\"type\":\"integer\",\"writable\":true,\"min\":-4,\"max\":1000000000000,"
+             "\"label\":\"Position\",\"unit\":\"mm\",\"step\":0.25,"
+             "\"ui\":{\"advanced\":true,\"precision\":3,\"widget\":\"knob\"}}");
+#else
+    CHECK_EQ(get(api, "/x", schema()).body,
+             "{\"type\":\"integer\",\"writable\":true,\"min\":-4,\"max\":1000000000000}");
+#endif
     // The validator and the range still apply.
     CHECK_EQ(set(api, "/x", "3").status, Status::InvalidValue);
     CHECK_EQ(set(api, "/x", "-6").status, Status::InvalidValue);
     CHECK_EQ(set(api, "/x", "8").status, Status::Ok);
-    // At most 16 hints: the 17th is a declaration error.
+    auto& w = api.value("w", x).writeAccess(tesser::Access::Admin);
+#if !defined(TESSER_NO_UI)
+    // At most 16 hints: the 17th is a declaration error. Guarded with the
+    // hints: under TESSER_NO_UI addHint() is a no-op, so no hint is ever
+    // stored and no error is raised.
     char keys[17][4];
     int errors = tesser::declarationErrors();
-    auto& w = api.value("w", x).writeAccess(tesser::Access::Admin);
     for (int i = 0; i < 17; i++) {
         snprintf(keys[i], sizeof(keys[i]), "k%d", i);
         w.ui(keys[i], i);
@@ -423,6 +455,7 @@ TEST(schema_metadata_any_order) {
     CHECK_EQ(tesser::declarationErrors(), errors + 1);
     CHECK_EQ(w.meta()->hintCount(), size_t(16));
     CHECK_EQ(w.meta()->hint("k15").num, 15.0f);
+#endif
     CHECK(w.writeAccess() == tesser::Access::Admin);  // the level lives in the node itself
 }
 
