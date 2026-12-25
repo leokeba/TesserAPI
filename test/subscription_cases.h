@@ -370,6 +370,35 @@ TEST(sub_watch_and_changed) {
     CHECK_EQ(s.last(), "{\"op\":\"change\",\"path\":\"/\",\"body\":{\"counter\":5,\"untracked\":5,\"explicit\":9}}");
 }
 
+// The example toggles (SerialApi, HttpAndNowTP, http_api): an action that
+// flips a value bound to a variable directly must call changed() on the
+// kept node, or subscribers are never told and persisted state is not
+// saved.
+TEST(sub_action_toggle_changed_notifies) {
+    Api api;
+    bool lampOn = false;
+    auto& l = api.object("lamp");
+    auto& on = l.value("on", lampOn);
+    l.action("toggle", [&on, &lampOn] {
+        lampOn = !lampOn;
+        on.changed();
+    });
+    FakeSubscriber s;
+    subscribe(api, &s, "/lamp");
+    api.poll(1000);  // first sample: no change
+    CHECK_EQ(s.messages.size(), 0u);
+
+    CHECK_EQ(request(api, &s, Op::Set, "/lamp/toggle").status, Status::Ok);
+    CHECK_EQ(lampOn, true);
+    api.poll(1100);
+    CHECK_EQ(s.last(), "{\"op\":\"change\",\"path\":\"/lamp\",\"body\":{\"on\":true}}");
+
+    CHECK_EQ(request(api, &s, Op::Set, "/lamp/toggle").status, Status::Ok);
+    CHECK_EQ(lampOn, false);
+    api.poll(1200);
+    CHECK_EQ(s.last(), "{\"op\":\"change\",\"path\":\"/lamp\",\"body\":{\"on\":false}}");
+}
+
 // The subscription's snapshot is the watch baseline: a change before the
 // first sample is still notified.
 TEST(sub_watch_baseline_at_subscribe) {
