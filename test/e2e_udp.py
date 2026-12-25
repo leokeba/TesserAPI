@@ -34,6 +34,7 @@ def main():
     def check(name, cond, detail=''):
         results.append(bool(cond))
         print(('PASS ' if cond else 'FAIL ') + name + ('' if cond else ': ' + str(detail)), flush=True)
+        return bool(cond)
 
     def summary():
         passed = sum(results)
@@ -80,21 +81,50 @@ def main():
     def udp_disable_then_wake():
         # Scenario: switch B's UDP off (UdpTransport::end() runs, its worker
         # task goes away, and the endpoint's onQueued hook must be cleared),
-        # then fire the endpoint's wake() directly through the /net/udp wake
-        # action. On a build where end() leaves the hook installed, wake()
-        # notifies a dead task (crash/hang); on the fixed branch it is a
-        # no-op and B still answers.
-        setup('udp_disable_then_wake: B /net/udp/enabled off',
-              lambda: b.call('set', '/net/udp/enabled', {}, False))
-        time.sleep(0.3)
-        # The wake() itself is the trigger: on the reverted build the stale
-        # hook notifies the dead worker, which only bites once its freed
-        # TCB is reused, so fire it repeatedly. On the fixed branch every
-        # wake() is a no-op and all of them answer.
-        wakes = [call(b, 'set', '/net/udp/wake', {}, {}) for _ in range(10)]
-        check('udp_disable_then_wake: wake() answers on a stopped endpoint',
-              all(status == 'ok' and woken is True for status, woken in wakes), wakes)
-        check('udp_disable_then_wake: board still answers after wake()',
+        # churn the heap so the freed worker TCB is reused, then fire the
+        # endpoint's wake() directly through the /net/udp wake action. On a
+        # build where end() leaves the hook installed, wake() calls
+        # xTaskNotifyGive on the freed TCB; that is harmless while the chunk
+        # sits free, but once another allocation reuses it the notify write
+        # lands in live memory (crash/hang, or a corrupted allocation). On
+        # the fixed branch wake() is a no-op and B still answers.
+        #
+        # Churn: each enable/disable cycle creates and deletes the worker
+        # and receive tasks, freeing their TCB chunks. The blob below is
+        # kept in RAM, so it still holds a reused chunk when wake() fires.
+        # A 96-byte blob fits the freed TCB chunk (its notify value sits
+        # at offset 92, the notify state just past the blob at 96, still
+        # taskNOTIFICATION_RECEIVED from end()'s notify): when the blob
+        # reuses the worker's TCB, each wake() increments byte 92 instead
+        # of waking a task, and re-reading the blob catches the write.
+        # Which free block the blob reuses varies with heap history, so
+        # repeat the disable -> blob -> wake cycle: on the reverted build
+        # one of them lands on the dead worker's TCB. On the fixed branch
+        # every wake() is a no-op and every blob comes back untouched.
+        blob = b'\x01' * 96
+        for cycle in range(10):
+            setup(f'udp_disable_then_wake: churn cycle {cycle} on',
+                  lambda: b.call('set', '/net/udp/enabled', {}, True))
+            time.sleep(0.3)
+            setup(f'udp_disable_then_wake: churn cycle {cycle} off',
+                  lambda: b.call('set', '/net/udp/enabled', {}, False))
+            time.sleep(0.5)
+            code, data, _, _ = raw(b, 'PUT', '/files/blob', None, blob,
+                                   {'Content-Type': 'application/octet-stream'})
+            if not check('udp_disable_then_wake: churn blob stored',
+                         code == 200 and json.loads(data) == {'bytes': len(blob)}, (code, data[:80])):
+                break
+            # The wake() itself is the trigger: on the reverted build the
+            # stale hook notifies the dead worker through the reused TCB.
+            wakes = [call(b, 'set', '/net/udp/wake', {}, {}) for _ in range(3)]
+            if not check('udp_disable_then_wake: wake() answers on a stopped endpoint',
+                         all(status == 'ok' and woken is True for status, woken in wakes), wakes):
+                break
+            code, data, _, _ = raw(b, 'GET', '/files/blob')
+            if not check('udp_disable_then_wake: churn blob untouched by wake()',
+                         code == 200 and data == blob, (code, len(data) if data else data)):
+                break
+        check('udp_disable_then_wake: still off after the churn cycles',
               get(b, '/net/udp/enabled') is False)
         setup('udp_disable_then_wake: B /net/udp/enabled on',
               lambda: b.call('set', '/net/udp/enabled', {}, True))
