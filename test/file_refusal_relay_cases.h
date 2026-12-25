@@ -4,6 +4,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -32,7 +33,10 @@ struct Pumped {
         pump = std::thread([this] {
             while (!stop.load(std::memory_order_relaxed)) {
                 rig->net.run();
-                std::this_thread::sleep_for(std::chrono::microseconds(200));
+                // Wake on the next frame, not after a fixed interval; the
+                // cap only bounds how long an idle pass waits.
+                rig->net.waitForWork([this] { return stop.load(std::memory_order_relaxed); },
+                                     std::chrono::milliseconds(1));
             }
         });
     }
@@ -116,7 +120,10 @@ struct ShortRig {
                     for (auto& n : rig->net.nodes) any = n.second->process() || any;
                     if (!any) break;
                 }
-                std::this_thread::sleep_for(std::chrono::microseconds(200));
+                // Wake on the next frame, not after a fixed interval; the
+                // cap only bounds how long an idle pass waits.
+                rig->net.waitForWork([this] { return stop.load(std::memory_order_relaxed); },
+                                     std::chrono::milliseconds(1));
             }
         });
     }

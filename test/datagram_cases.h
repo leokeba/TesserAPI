@@ -3,7 +3,10 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -31,6 +34,10 @@ struct Net {
     };
     std::deque<Frame> frames;
     std::mutex mutex;  // the link: sender() and run() may run on different threads
+    // Woken by sender() when a frame lands, so a pump thread waits on a
+    // condition (waitForWork) instead of sleeping a fixed interval between
+    // passes. Guarded by mutex, like frames.
+    std::condition_variable framesCv;
     std::vector<std::pair<PeerAddress, DatagramEndpoint*>> nodes;
     // The link's clock: a case's worker thread may advance it while the
     // endpoint reads it (its clock function), as on target the worker task
@@ -64,10 +71,22 @@ struct Net {
             tesser::testing::HeapExempt link;  // the link's buffers (heap_cases.h)
             if (!dropAll) {
                 std::lock_guard<std::mutex> lock(mutex);
-                if (!linkDown(self, to)) frames.push_back(Frame{self, to, m, d});
+                if (!linkDown(self, to)) {
+                    frames.push_back(Frame{self, to, m, d});
+                    framesCv.notify_all();
+                }
             }
             return true;
         };
+    }
+    // Waits until a frame is waiting, `stopped()` is true, or `maxWait`
+    // passes — whichever comes first. A deadline, not a fixed sleep: a
+    // sender wakes the wait at once, and the cap only bounds how long a
+    // pump waits before re-checking deadlines (a clock it advances, a
+    // call expiring) while the link is idle.
+    void waitForWork(const std::function<bool()>& stopped, std::chrono::milliseconds maxWait) {
+        std::unique_lock<std::mutex> lock(mutex);
+        framesCv.wait_for(lock, maxWait, [&] { return stopped() || !frames.empty(); });
     }
     DatagramEndpoint::ClockFn clockFn() {
         return [this] { return clock.load(); };
