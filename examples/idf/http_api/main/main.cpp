@@ -61,7 +61,7 @@ void applyLed() { setLedDuty(led.on ? led.brightness : 0); }
 static void startApi() {
     // Setters, so that every write reaches the pin.
     auto& l = api.object("led");
-    l.value("on", [] { return led.on; }, [](bool on) {
+    auto& on = l.value("on", [] { return led.on; }, [](bool on) {
         led.on = on;
         applyLed();
     });
@@ -69,9 +69,10 @@ static void startApi() {
         led.brightness = brightness;
         applyLed();
     }).range(0, 255).doc("PWM duty");
-    l.action("toggle", [] {
+    l.action("toggle", [&on] {
         led.on = !led.on;
         applyLed();
+        on.changed();
     });
 
     auto& sys = api.object("system");

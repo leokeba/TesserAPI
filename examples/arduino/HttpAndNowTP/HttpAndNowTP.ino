@@ -34,9 +34,9 @@ void setup() {
     Serial.begin(115200);
 
     auto& l = api.object("lamp");
-    l.value("on", lamp.on);
+    auto& on = l.value("on", lamp.on);
     l.value("brightness", lamp.brightness).range(0, 255);
-    l.action("toggle", [] { lamp.on = !lamp.on; });
+    l.action("toggle", [&on] { lamp.on = !lamp.on; on.changed(); });
     api.value("uptimeMs", [] { return millis(); });
     api.object("peers").doc("other boards, mounted as they are discovered");
 
