@@ -835,6 +835,48 @@ TEST(remote_mirror_mid_failback_once) {
                  "\"numbers\":{\"big\":-9007199254740993,\"huge\":18446744073709551615}},\"button\":{}}}}");
 }
 
+TEST(remote_mirror_held_route_expires_unanswered) {
+    // The mirror's held old route is bounded as the forwarded subscriptions'
+    // are (docs/DESIGN.md section 14.3, "Subscriptions follow"): the mirror
+    // renewal on the new route never answers (the FakeNet link stays down),
+    // so after one renewal retry (2000 ms, shorter than the 3000 ms call
+    // timeout) the gateway drops the old route's mirror subscription anyway
+    // and the device's subscriptionCount() returns to 1.
+    TwoRoutes r;
+    r.kitchen.mirror(0, 30000);
+    r.net.run();
+    CHECK(r.kitchen.hasCopy());
+    CHECK_EQ(r.device.api.subscriptionCount(), 1u);
+    // Fail over to NowTP: the UDP route goes down, nothing flows it, and the
+    // device's mirror subscription on it is still there.
+    r.kitchen.setRouteOnline(&r.gatewayUdp, addr(4), false, r.net.clock);
+    r.net.setLinkDown(addr(3), addr(4), true);
+    r.net.run();
+    CHECK(r.kitchen.endpoint() == &r.gatewayEnd);
+    CHECK_EQ(r.device.api.subscriptionCount(), 2u);
+    // Fail back: the preferred route is back in use. The link stays down
+    // during this window, so the mirror renewal on UDP never reaches the
+    // device; setRouteOnline + process() switches the route in use and
+    // renews on UDP without any frame flowing the link.
+    r.kitchen.setRouteOnline(&r.gatewayUdp, addr(4), true, r.net.clock);
+    r.gatewayUdp.process();
+    CHECK(r.kitchen.endpoint() == &r.gatewayUdp);
+    CHECK_EQ(r.device.api.subscriptionCount(), 2u);
+    // Within the bound the hold is still live: the renewal is still in
+    // flight (its call times out at 3000 ms), and the device still holds
+    // both subscriptions.
+    r.net.clock += 1000;
+    r.net.run();
+    CHECK_EQ(r.device.api.subscriptionCount(), 2u);
+    // Past the bound (2500 ms since the failback, before the renewal's own
+    // 3000 ms call timeout) the renewal still hasn't answered, so the old
+    // NowTP mirror subscription is dropped anyway.
+    r.net.clock += 1500;
+    r.net.run();
+    r.net.run();  // the expiry was queued by the tick; deliver it
+    CHECK_EQ(r.device.api.subscriptionCount(), 1u);
+}
+
 TEST(remote_event_mid_failback_delivered_once) {
     // An event fired mid-failback is delivered once: the same window as
     // remote_change_mid_failback_relayed_once, on the "event" branch of
