@@ -664,6 +664,46 @@ TEST(route_peer_lost_on_the_device) {
     CHECK_EQ(lost.size(), 1u);
 }
 
+TEST(route_watch_devices_restart_while_offline) {
+    // watchDevices must tell a restart that finds the device offline over
+    // one endpoint (docs/DESIGN.md section 14.4): the master is lost over
+    // UDP (a goodbye, or forgetPeer with PeerLoss::Silent) while still
+    // online over NowTP, so watchDevices suppresses the non-restart loss
+    // via deviceOnline on the other endpoint; the master then restarts
+    // over UDP with a new nonce, while the UDP endpoint still has it
+    // offline, and watchDevices must tell "<masterMac hex> restarted"
+    // though the device is back at once.
+    Defaults d;
+    Rig r;
+    std::vector<std::string> lost;
+    tesser::watchDevices({&r.devUdp.endpoint(), &r.devNow},
+                         [&](const PeerAddress&, const PeerAddress& device, tesser::PeerLoss reason) {
+                             lost.push_back(hex(device.bytes, 6) + " " + tesser::toString(reason));
+                         });
+    // A write over NowTP: the device hears the master on both links.
+    RemoteNode::setDefaultRouteOrder({TransportKind::NowTP});
+    CHECK_EQ(r.node().stream("/out", "{\"level\":7}"), Status::Ok);
+    r.run();
+    CHECK(r.devUdp.endpoint().deviceOnline(r.masterMac));
+    CHECK(r.devNow.deviceOnline(r.masterMac));
+
+    // Lost over UDP only (a goodbye): still online over NowTP, so
+    // watchDevices suppresses the non-restart loss.
+    r.gwUdp.stop();
+    r.run();
+    CHECK(lost.empty());
+    CHECK(!r.devUdp.endpoint().deviceOnline(r.masterMac));
+    CHECK(r.devNow.deviceOnline(r.masterMac));
+
+    // The master restarts over UDP with a new nonce while the UDP
+    // endpoint still has it offline: told as restarted, though the
+    // device is back at once.
+    r.gwUdp.start(0x7777);
+    r.run();
+    CHECK((lost == std::vector<std::string>{"10521c75f301 restarted"}));
+    CHECK(r.devUdp.endpoint().deviceOnline(r.masterMac));
+}
+
 TEST(route_node_survives_udp_restart) {
     // The device's UDP transport goes off and back on, as B's does in
     // test/e2e_routes.py (set /net/udp/enabled false, then true): the
