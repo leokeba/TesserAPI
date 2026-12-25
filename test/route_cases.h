@@ -739,6 +739,39 @@ TEST(route_watch_devices_lost_on_both_endpoints_at_once) {
     CHECK(!r.devNow.deviceOnline(r.masterMac));
 }
 
+TEST(route_watch_devices_lost_on_both_endpoints_udp_first) {
+    // The same-moment loss as route_watch_devices_lost_on_both_endpoints_at_once,
+    // with the endpoints pumped in the other order: the UDP endpoint is
+    // pumped before the NowTP endpoint. The scenario:
+    // - a write over NowTP: the device hears the master on both links;
+    // - watchDevices captures every report as "<masterMac hex> <reason>";
+    // - forgetPeer(ip(1), PeerLoss::Silent) on the UDP endpoint and
+    //   forgetPeer(masterMac, PeerLoss::Silent) on the NowTP endpoint,
+    //   queued before either is pumped. Pumping UDP first suppresses its
+    //   report (the device is still online over NowTP); the NowTP pump
+    //   then sees it gone from both and reports it once, as silent --
+    //   the same single report as with the order reversed.
+    Defaults d;
+    Rig r;
+    std::vector<std::string> lost;
+    tesser::watchDevices({&r.devUdp.endpoint(), &r.devNow},
+                         [&](const PeerAddress&, const PeerAddress& device, tesser::PeerLoss reason) {
+                             lost.push_back(hex(device.bytes, 6) + " " + tesser::toString(reason));
+                         });
+    RemoteNode::setDefaultRouteOrder({TransportKind::NowTP});
+    CHECK_EQ(r.node().stream("/out", "{\"level\":7}"), Status::Ok);
+    r.run();
+    CHECK(r.devUdp.endpoint().deviceOnline(r.masterMac));
+    CHECK(r.devNow.deviceOnline(r.masterMac));
+    r.devUdp.endpoint().forgetPeer(ip(1), tesser::PeerLoss::Silent);
+    r.devNow.forgetPeer(r.masterMac, tesser::PeerLoss::Silent);
+    r.devUdp.endpoint().process();
+    r.devNow.process();
+    CHECK((lost == std::vector<std::string>{"10521c75f301 silent"}));
+    CHECK(!r.devUdp.endpoint().deviceOnline(r.masterMac));
+    CHECK(!r.devNow.deviceOnline(r.masterMac));
+}
+
 TEST(route_node_survives_udp_restart) {
     // The device's UDP transport goes off and back on, as B's does in
     // test/e2e_routes.py (set /net/udp/enabled false, then true): the
