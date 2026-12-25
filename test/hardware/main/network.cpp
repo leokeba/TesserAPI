@@ -398,6 +398,13 @@ void describeUdp(tesser::Object& net) {
             300);
         if (!sent) pending.fail(tesser::Status::Busy, "not sent");
     });
+    // Fires the endpoint's wake() directly, as any other task may: after
+    // end() the worker is gone, so this only matters if end() forgot to
+    // clear the worker's onQueued hook (test/e2e_udp.py, udp_disable_then_wake).
+    udp.action("wake", [](tesser::Call& call) {
+        g_udp->endpoint().wake();
+        call.reply(true);
+    });
 }
 
 }  // namespace

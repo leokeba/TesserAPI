@@ -237,20 +237,28 @@ TEST(udp_onqueued_clear_waits_for_a_wake) {
     // call is over, since the hook notifies a worker that goes next, and
     // destroying it during the call is undefined.
     Pair p;
-    std::atomic<bool> inside{false}, go{false}, cleared{false};
+    std::atomic<bool> inside{false}, start{false}, go{false}, cleared{false};
     std::atomic<int> wakes{0};
     bool own = true;
     p.server.onQueued([&] {
         wakes++;
         inside = true;
-        while (!go) std::this_thread::yield();
+        // Poll with a real delay, not a yield spin or a sub-tick sleep:
+        // on ESP-IDF (100 Hz tick) a 1 ms sleep is a busy esp_rom_delay_us
+        // loop, and the three spinning tasks starve each other until the
+        // main task never gets to set go.
+        while (!go) std::this_thread::sleep_for(std::chrono::milliseconds(20));
     });
-    std::thread waker([&] { p.server.endpoint().wake(); });
-    while (!inside) std::this_thread::yield();
+    // The ender waits for `start` before clearing, so the clear only ever
+    // runs while a wake() is in flight.
     std::thread ender([&] {
+        while (!start) std::this_thread::sleep_for(std::chrono::milliseconds(20));
         p.server.clearOwnedOnQueued(own);
         cleared = true;
     });
+    std::thread waker([&] { p.server.endpoint().wake(); });
+    while (!inside) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    start = true;
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     CHECK(!cleared.load());
     go = true;

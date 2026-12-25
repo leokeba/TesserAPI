@@ -76,6 +76,30 @@ def main():
     def get(board, path):
         status, body = call(board, 'get', path, {}, ABSENT)
         return body if status == 'ok' else None
+
+    def udp_disable_then_wake():
+        # Scenario: switch B's UDP off (UdpTransport::end() runs, its worker
+        # task goes away, and the endpoint's onQueued hook must be cleared),
+        # then fire the endpoint's wake() directly through the /net/udp wake
+        # action. On a build where end() leaves the hook installed, wake()
+        # notifies a dead task (crash/hang); on the fixed branch it is a
+        # no-op and B still answers.
+        setup('udp_disable_then_wake: B /net/udp/enabled off',
+              lambda: b.call('set', '/net/udp/enabled', {}, False))
+        time.sleep(0.3)
+        # The wake() itself is the trigger: on the reverted build this call
+        # never returns (the stale hook notifies the dead worker), so the
+        # checks below only run on the fixed branch.
+        status, woken = call(b, 'set', '/net/udp/wake', {}, {})
+        check('udp_disable_then_wake: wake() answers on a stopped endpoint',
+              status == 'ok' and woken is True, (status, woken))
+        check('udp_disable_then_wake: board still answers after wake()',
+              get(b, '/net/udp/enabled') is False)
+        setup('udp_disable_then_wake: B /net/udp/enabled on',
+              lambda: b.call('set', '/net/udp/enabled', {}, True))
+        time.sleep(0.3)
+        check('udp_disable_then_wake: UDP back on and answering',
+              get(b, '/net/udp/enabled') is True)
     for board in (a, b):
         if setup(f'{board.base}: /net/udp/enabled',
                  lambda board=board: board.call('set', '/net/udp/enabled', {}, True)) is None:
@@ -83,6 +107,9 @@ def main():
         if setup(f'{board.base}: /net/udp/peerAccess',
                  lambda board=board: board.call('set', '/net/udp/peerAccess', {}, 'public')) is None:
             summary()
+    if os.environ.get('E2E_UDP_ONLY') == 'wake':
+        udp_disable_then_wake()
+        summary()
     client = UdpClient()
 
     # ---- discovery ------------------------------------------------------
@@ -223,6 +250,7 @@ def main():
     setup('teardown: B /net/udp/enabled on again', lambda: b.call('set', '/net/udp/enabled', {}, True))
     r = client.request(B, 'get', '/lamp/on')
     check('back on: answers over UDP', r and r['status'] == 'ok', r)
+    udp_disable_then_wake()
     stats_a, stats_b = get(a, '/net/udp/stats'), get(b, '/net/udp/stats')
     print(f'     A {stats_a}\n     B {stats_b}')
     client.close()
