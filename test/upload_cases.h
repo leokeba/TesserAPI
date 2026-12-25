@@ -557,4 +557,68 @@ TEST(upload_on_the_background_task) {
     CHECK(!r.gateway.transferring());
 }
 
+TEST(upload_posts_next_step_when_queue_full) {
+    // The default executor: tesser::background(). A local file node, so
+    // each chunk's step posts its successor from the background task
+    // itself. The source's first call queues 8 jobs, filling the queue
+    // before that step posts its successor: the successor must still be
+    // taken (the posting job is ending), all 8 jobs must run before the
+    // upload ends, and the stack address seen in `source` must not move
+    // from chunk to chunk (a refused successor would run nested, one
+    // frame deeper per chunk).
+    Local l;
+    std::string img = pattern(3000);
+    std::vector<const void*> addrs;
+    std::atomic<int> calls{0};
+    std::atomic<int> status{-1};
+    std::atomic<int> jobsRan{0};
+    std::atomic<int> posted{0};
+    std::atomic<int> jobsRanAtDone{-1};
+    std::atomic<bool> queued{false};
+    auto source = [&](uint64_t offset, uint8_t* buf, size_t cap) -> int {
+        char marker;
+        addrs.push_back(&marker);
+        if (!queued.exchange(true)) {
+            for (int i = 0; i < 8; i++) {
+                if (tesser::background([&] { jobsRan++; })) posted++;
+            }
+        }
+        if (offset >= img.size()) return 0;
+        size_t n = img.size() - offset < cap ? img.size() - static_cast<size_t>(offset) : cap;
+        memcpy(buf, img.data() + offset, n);
+        return static_cast<int>(n);
+    };
+    {
+        Upload up(l.f.api);
+        tesser::UploadOptions options;
+        options.retryMs = 1;
+        CHECK(up.start("/image/", img.size(), source,
+                       [&](Status s, JsonVariantConst) {
+                           jobsRanAtDone = jobsRan.load();
+                           status = static_cast<int>(s);
+                           calls++;
+                       },
+                       options));
+        for (int i = 0; i < 10000 && !calls; i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK_EQ(calls.load(), 1);
+        CHECK_EQ(status.load(), static_cast<int>(Status::Ok));
+        CHECK_EQ(up.acknowledged(), img.size());
+        // Wait until the terminal end() step has started (ended is set
+        // before done() fires), then drain: a sentinel posted while a
+        // step is still running can land ahead of the successor that
+        // step posts, so one sentinel after done() alone is not enough.
+        for (int i = 0; i < 10000 && up.active(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK(!up.active());
+        background_cases::drainBackground();
+    }
+    // The destructor above posted its stop() step; drain again, behind it.
+    background_cases::drainBackground();
+    CHECK_EQ(posted.load(), 8);
+    CHECK_EQ(jobsRanAtDone.load(), 8);
+    CHECK_EQ(jobsRan.load(), 8);
+    CHECK(!addrs.empty());
+    for (const void* a : addrs) CHECK(a == addrs.front());
+    CHECK_EQ(l.image.data, img);
+}
+
 }  // namespace upload_cases

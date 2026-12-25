@@ -244,9 +244,14 @@ struct Background {
     std::condition_variable cv;
     std::vector<std::function<void()>> jobs;
     bool started = false;
+    std::thread::id thread;  // the background thread, once started
 };
 
 void backgroundLoop(Background* b) {
+    {
+        std::lock_guard<std::mutex> lock(b->mutex);
+        b->thread = std::this_thread::get_id();
+    }
     for (;;) {
         std::function<void()> job;
         {
@@ -271,11 +276,13 @@ void setBackgroundStack(uint32_t bytes) { g_backgroundStack = bytes; }
 bool background(std::function<void()> work) {
     if (!work) return false;
     Background& b = backgroundState();
+    // A job on the background task itself may post one more: it is ending,
+    // so the queue grows by one at most.
 #if defined(ESP_PLATFORM)
     TaskHandle_t task;
     {
         MutexGuard guard(b.mutex);
-        if (b.jobs.size() >= kBackgroundJobs) return false;
+        if (b.jobs.size() >= kBackgroundJobs && xTaskGetCurrentTaskHandle() != b.task) return false;
         if (!b.task && xTaskCreate(&backgroundLoop, "tesser_bg", g_backgroundStack.load(), &b, 4, &b.task) != pdPASS) {
             b.task = nullptr;
             return false;
@@ -287,7 +294,7 @@ bool background(std::function<void()> work) {
 #else
     {
         std::lock_guard<std::mutex> lock(b.mutex);
-        if (b.jobs.size() >= kBackgroundJobs) return false;
+        if (b.jobs.size() >= kBackgroundJobs && std::this_thread::get_id() != b.thread) return false;
         if (!b.started) {
             std::thread(&backgroundLoop, &b).detach();
             b.started = true;
