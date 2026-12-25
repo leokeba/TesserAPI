@@ -2094,8 +2094,12 @@ TEST(remote_worker_renews_and_peer_goes_offline_while_the_api_is_used) {
     tesser::StringReply openError;
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
     CHECK_EQ(stream.open(sub, openError), Status::Ok);
-    // The open's snapshot answered the forwarded subscription's call:
-    // nothing left pending, so the polls below wait for their own call.
+    // The snapshot arrives before the worker's thread has finished the
+    // open's forwarded subscription call, so pending() may still be 1:
+    // wait for it to drop to 0, so the polls below wait for their own call.
+    while (r.gateway.pending() > 0 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::yield();
+    }
     CHECK_EQ(r.gateway.pending(), 0);
     const uint32_t openedAt = r.net.clock.load();
     // A forwarded get of a stable leaf: the answer lands on the worker's
