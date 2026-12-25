@@ -142,4 +142,20 @@ TEST(validate_kind_mismatch) {
     CHECK_EQ(cases::set(api, "/s", "\"ab\"").status, Status::Ok);
 }
 
+TEST(validate_readonly_restore) {
+    // A const-bound node is read-only: a stored value is skipped whether
+    // or not its type fits, and a write is refused. The skip reason is
+    // "read-only", not a type error, for both.
+    Api api;
+    const int fixed = 7;
+    api.value("fixed", fixed).persist();
+    std::vector<std::string> skipped;
+    CHECK_EQ(api.restore("{\"fixed\":\"x\"}", &skipped), Status::Ok);
+    CHECK_EQ(skipped.size(), 1u);
+    skipped.clear();
+    CHECK_EQ(api.restore("{\"fixed\":8}", &skipped), Status::Ok);
+    CHECK_EQ(skipped.size(), 1u);
+    CHECK_EQ(cases::set(api, "/fixed", "\"x\"").status, Status::ReadOnly);
+}
+
 }  // namespace validate_cases
