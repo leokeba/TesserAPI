@@ -877,6 +877,53 @@ TEST(remote_mirror_held_route_expires_unanswered) {
     CHECK_EQ(r.device.api.subscriptionCount(), 1u);
 }
 
+TEST(remote_mirror_repeated_switch_during_renewal) {
+    // A second switch while the first mirror renewal is in flight must not
+    // forget the first old route (docs/DESIGN.md section 14.3, "Subscriptions
+    // follow"): fail over, fail back (renewal in flight on UDP, link down),
+    // then switch back to NowTP before that renewal answers; the NowTP
+    // renewal answers, and the device must be left with one subscription,
+    // carrying the next change into the copy.
+    TwoRoutes r;
+    r.kitchen.mirror(0, 30000);
+    r.net.run();
+    CHECK(r.kitchen.hasCopy());
+    CHECK_EQ(r.device.api.subscriptionCount(), 1u);
+    // Fail over to NowTP: the UDP route goes down, nothing flows it, and the
+    // device's mirror subscription on it is still there.
+    r.kitchen.setRouteOnline(&r.gatewayUdp, addr(4), false, r.net.clock);
+    r.net.setLinkDown(addr(3), addr(4), true);
+    r.net.run();
+    CHECK(r.kitchen.endpoint() == &r.gatewayEnd);
+    CHECK_EQ(r.device.api.subscriptionCount(), 2u);
+    // Fail back: the preferred route is back in use, the old NowTP mirror
+    // subscription is held, and the renewal on UDP is in flight (the link
+    // stays down, so it never answers).
+    r.kitchen.setRouteOnline(&r.gatewayUdp, addr(4), true, r.net.clock);
+    r.gatewayUdp.process();
+    CHECK(r.kitchen.endpoint() == &r.gatewayUdp);
+    CHECK_EQ(r.device.api.subscriptionCount(), 2u);
+    // Second switch while the first renewal is in flight: back to NowTP.
+    // The renewal on NowTP can only go once the first renewal's call times
+    // out (a renewal in flight blocks the next). The first old route (UDP,
+    // held from the failback) must still be dropped when the link returns
+    // and the retry goes, leaving one subscription.
+    r.kitchen.setRouteOnline(&r.gatewayUdp, addr(4), false, r.net.clock);
+    r.gatewayEnd.process();
+    CHECK(r.kitchen.endpoint() == &r.gatewayEnd);
+    CHECK_EQ(r.device.api.subscriptionCount(), 2u);
+    r.net.setLinkDown(addr(3), addr(4), false);
+    r.net.clock += 3100;
+    r.net.run();
+    r.net.run();  // the retry was queued by the timeout's tick; deliver it
+    CHECK_EQ(r.device.api.subscriptionCount(), 1u);
+    // A change now updates the copy, through NowTP.
+    cases::set(r.device.api, "/lamp/brightness", "42");
+    r.device.api.poll(1000);
+    r.net.run();
+    CHECK(r.ask("{\"id\":1,\"op\":\"get\",\"path\":\"/\",\"keys\":\"kitchen\"}").find("\"brightness\":42") != std::string::npos);
+}
+
 TEST(remote_event_mid_failback_delivered_once) {
     // An event fired mid-failback is delivered once: the same window as
     // remote_change_mid_failback_relayed_once, on the "event" branch of
