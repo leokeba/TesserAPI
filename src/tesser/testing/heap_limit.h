@@ -321,9 +321,11 @@ inline void* countCalloc(size_t nmemb, size_t size) {
 
 inline void* countRealloc(void* p, size_t n) {
     if (p == nullptr) return countMalloc(n);
-    if (g_exempt || g_mallocInHook) return __libc_realloc(p, n);
+    if (g_mallocInHook) return __libc_realloc(p, n);
     char* block = static_cast<char*>(p) - kHeader;
     size_t* header = reinterpret_cast<size_t*>(block);
+    // A counted block stays counted even while exempt; an unheadered one
+    // (allocated exempt, or by another allocator) goes straight to libc.
     if (header[1] != kMallocMagic) return __libc_realloc(p, n);
     if (n == 0) {  // as glibc: frees the block, returns null
         countFree(p);
