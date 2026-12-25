@@ -3,6 +3,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -974,6 +975,7 @@ struct Threaded {
             return [this, self](const tesser::PeerAddress& to, const std::string& m, tesser::Delivery d) {
                 std::lock_guard<std::mutex> lock(rig->net.mutex);  // the deque's own mutex
                 rig->net.frames.push_back(datagram_cases::Net::Frame{self, to, m, d});
+                rig->net.framesCv.notify_all();
                 return true;
             };
         };
@@ -989,7 +991,10 @@ struct Threaded {
                     rig->net.run();
                 }
                 clock += 10;  // simulated time, so timeouts come quickly
-                std::this_thread::sleep_for(std::chrono::microseconds(200));
+                // Wake on the next frame, not after a fixed interval; the
+                // cap only bounds how long an idle pass waits before the
+                // clock advances again.
+                rig->net.waitForWork([this] { return stop.load(); }, std::chrono::milliseconds(1));
             }
         });
     }
