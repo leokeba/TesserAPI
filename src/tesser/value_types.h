@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <string.h>
 
+#include <limits>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -58,6 +59,10 @@ struct ValueTraits<bool> {
     static double toDouble(bool v) { return v ? 1 : 0; }
 };
 
+// An integer from `min` to `max`, whatever type holds it: one function for
+// every width.
+Check checkInteger(JsonVariantConst j, int64_t min, uint64_t max);
+
 template <class T>
 struct ValueTraits<T, std::enable_if_t<std::is_integral<T>::value && !std::is_same<T, bool>::value>> {
     static constexpr bool supported = true;
@@ -71,11 +76,8 @@ struct ValueTraits<T, std::enable_if_t<std::is_integral<T>::value && !std::is_sa
         }
     }
     static Check check(JsonVariantConst j) {
-        if (j.is<T>()) return Check::ok();
-        if (j.is<long long>() || j.is<unsigned long long>()) {
-            return Check::fail(Status::InvalidValue, "integer out of range for type");
-        }
-        return Check::fail(Status::InvalidValue, "expected integer");
+        return checkInteger(j, static_cast<int64_t>(std::numeric_limits<T>::min()),
+                            static_cast<uint64_t>(std::numeric_limits<T>::max()));
     }
     static void read(JsonVariantConst j, T& out) { out = j.as<T>(); }
     static double toDouble(T v) { return static_cast<double>(v); }

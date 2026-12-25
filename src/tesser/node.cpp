@@ -404,6 +404,19 @@ ValueNode& ValueNode::watch() {
     return *this;
 }
 
+Check checkInteger(JsonVariantConst j, int64_t min, uint64_t max) {
+    bool fits;
+    if (j.is<long long>()) {
+        long long v = j.as<long long>();
+        fits = v < 0 ? v >= min : static_cast<uint64_t>(v) <= max;
+    } else if (j.is<unsigned long long>()) {
+        fits = j.as<unsigned long long>() <= max;
+    } else {
+        return Check::fail(Status::InvalidValue, "expected integer");
+    }
+    return fits ? Check::ok() : Check::fail(Status::InvalidValue, "integer out of range for type");
+}
+
 Check Node::checkRange(double v) const {
     if (meta_ && meta_->hasRange() && (v < meta_->min() || v > meta_->max())) {
         return Check::fail(Status::InvalidValue, "out of range");
