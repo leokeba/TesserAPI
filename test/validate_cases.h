@@ -158,4 +158,35 @@ TEST(validate_readonly_restore) {
     CHECK_EQ(cases::set(api, "/fixed", "\"x\"").status, Status::ReadOnly);
 }
 
+// The limits of each integer width are accepted, one past either end is
+// "integer out of range for type", and a non-integer is "expected integer".
+template <class T>
+void integerEdges(const char* min, const char* max, const char* under, const char* over) {
+    Api api;
+    T v = 1;
+    api.value("v", v);
+    CHECK_EQ(cases::set(api, "/v", min).body, min);
+    CHECK_EQ(cases::set(api, "/v", max).body, max);
+    for (const char* bad : {under, over}) {
+        cases::Resp r = cases::set(api, "/v", bad);
+        CHECK_EQ(r.status, Status::InvalidValue);
+        CHECK(r.body.find("integer out of range for type") != std::string::npos);
+    }
+    for (const char* bad : {"1.5", "\"1\"", "true"}) {
+        cases::Resp r = cases::set(api, "/v", bad);
+        CHECK_EQ(r.status, Status::InvalidValue);
+        CHECK(r.body.find("expected integer") != std::string::npos);
+    }
+}
+
+TEST(validate_integer_edges) {
+    integerEdges<int8_t>("-128", "127", "-129", "128");
+    integerEdges<uint8_t>("0", "255", "-1", "256");
+    integerEdges<int32_t>("-2147483648", "2147483647", "-2147483649", "2147483648");
+    integerEdges<uint32_t>("0", "4294967295", "-1", "4294967296");
+    integerEdges<int64_t>("-9223372036854775808", "9223372036854775807", "9223372036854775808",
+                          "18446744073709551615");
+    integerEdges<uint64_t>("0", "18446744073709551615", "-1", "-9223372036854775808");
+}
+
 }  // namespace validate_cases
