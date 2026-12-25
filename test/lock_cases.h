@@ -251,11 +251,14 @@ TEST(log_fanout_leave_waits_for_the_log_lines_under_way) {
     auto line = std::make_unique<tesser::LineTransport>(w.api, [](const char*, size_t) {});
     line->logOutput([&](const char*, size_t) {
         inside = true;
-        while (!go) std::this_thread::yield();
+        // Poll with a real delay, not a yield spin: on ESP-IDF a yield spin
+        // here starves the main task before it can set go (as in
+        // udp_onqueued_clear_waits_for_a_wake).
+        while (!go) std::this_thread::sleep_for(std::chrono::milliseconds(20));
     });
     CHECK(line->joinLogFanout());
     std::thread logger([] { tesser::LineTransport::deferLogAll("hello\n", 6); });
-    while (!inside) std::this_thread::yield();
+    while (!inside) std::this_thread::sleep_for(std::chrono::milliseconds(20));
     std::thread ender([&] {
         line.reset();
         gone = true;

@@ -87,12 +87,13 @@ def main():
         setup('udp_disable_then_wake: B /net/udp/enabled off',
               lambda: b.call('set', '/net/udp/enabled', {}, False))
         time.sleep(0.3)
-        # The wake() itself is the trigger: on the reverted build this call
-        # never returns (the stale hook notifies the dead worker), so the
-        # checks below only run on the fixed branch.
-        status, woken = call(b, 'set', '/net/udp/wake', {}, {})
+        # The wake() itself is the trigger: on the reverted build the stale
+        # hook notifies the dead worker, which only bites once its freed
+        # TCB is reused, so fire it repeatedly. On the fixed branch every
+        # wake() is a no-op and all of them answer.
+        wakes = [call(b, 'set', '/net/udp/wake', {}, {}) for _ in range(10)]
         check('udp_disable_then_wake: wake() answers on a stopped endpoint',
-              status == 'ok' and woken is True, (status, woken))
+              all(status == 'ok' and woken is True for status, woken in wakes), wakes)
         check('udp_disable_then_wake: board still answers after wake()',
               get(b, '/net/udp/enabled') is False)
         setup('udp_disable_then_wake: B /net/udp/enabled on',
