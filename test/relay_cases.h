@@ -571,6 +571,53 @@ TEST(relay_upload_survives_a_send_failed_resend) {
     CHECK_EQ(r.gateway.pending(), 0);
 }
 
+TEST(relay_upload_fails_when_peer_stays_gone_after_send_failed) {
+    // A relayed upload chunk's resend fails with send_failed and the peer
+    // is really gone -- never heard again. The step waits its bounded time
+    // for a usable route, then the upload still ends with an error
+    // (timeout, send_failed) instead of hanging. Modelled on
+    // relay_upload_survives_a_send_failed_resend.
+    Rig r;
+    CHECK_EQ(r.ask("{\"id\":1,\"op\":\"upload\",\"path\":\"/dev/big\",\"size\":3000}\""),
+             "{\"id\":1,\"status\":\"ok\",\"body\":{\"received\":0,\"chunk\":576}}");
+    r.lines.out.clear();
+    std::string env = "{\"id\":2,\"op\":\"upload\",\"path\":\"/dev/big\",\"offset\":0,\"data\":\"" +
+                      b64(r.big.substr(0, 576)) + "\"}\n";
+    r.line.feed(env.data(), env.size());
+    CHECK_EQ(r.net.frames.size(), 1u);  // the part, queued for the peer
+    // Nothing comes back: the call expires and the part goes again,
+    // behind the undelivered original.
+    r.net.clock += 3001;
+    r.gatewayEnd.process();
+    CHECK_EQ(r.net.frames.size(), 2u);
+    r.net.frames.pop_front();  // the original, undelivered
+    // The resend's delivery fails: the call fails at once with send_failed
+    // and the route goes offline. The step is parked, not ended: the
+    // client gets no answer yet.
+    r.gatewayEnd.sendFailed(addr(2), 0, tesser::SendFailure::Undelivered);
+    r.gatewayEnd.process();
+    CHECK(r.lines.out.empty());
+    // The peer is really gone: nothing is heard from it again. The parked
+    // step waits its bounded time (kLossGraceMs from the failure) and no
+    // resend goes out while it waits.
+    r.net.frames.clear();  // the failed resend, undelivered
+    r.net.clock += 4999;
+    r.gatewayEnd.process();
+    CHECK(r.lines.out.empty());
+    CHECK(r.net.frames.empty());
+    // Past the wait, the upload ends with an error in bounded time: the
+    // transfer is over and the relay free, with nothing taken.
+    r.net.clock += 2;
+    r.gatewayEnd.process();
+    CHECK_EQ(r.lines.out.size(), 1u);
+    if (!r.lines.out.empty())
+        CHECK_EQ(r.lines.out[0],
+                 "{\"id\":2,\"status\":\"timeout\",\"body\":{\"error\":\"timeout\",\"reason\":\"send_failed\","
+                 "\"path\":\"/dev\",\"message\":\"the link couldn't deliver to the remote node\"}}");
+    CHECK(r.got.empty());
+    CHECK_EQ(r.gateway.pending(), 0);
+}
+
 TEST(relay_line_without_room_is_refused) {
     // A serial line the heap can't hold is read to its end and refused
     // (busy, low_memory), under its id; the next line is read as usual.
