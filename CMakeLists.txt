@@ -203,6 +203,7 @@ if(TESSER_BUILD_TESTS)
         # (no driver needed). The slowest take ~11 s on this box, hence
         # a 60 s timeout; `ctest -j` runs them in parallel.
         foreach(script
+                test_arduino_staging_cache.py
                 test_e2e_gateway_timeout.py
                 test_e2e_nowtp_timeout.py
                 test_e2e_routes_timeout.py

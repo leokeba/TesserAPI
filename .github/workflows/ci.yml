@@ -160,6 +160,16 @@ jobs:
         fqbn: ["esp32:esp32:esp32:PartitionScheme=min_spiffs", "esp32:esp32:esp32c3:PartitionScheme=min_spiffs"]
     steps:
       - uses: actions/checkout@v5
+      # The core's archives (toolchains, gdb, openocd: about 1 GB), which
+      # arduino-cli skips downloading when they are already in staging.
+      # GitHub's release-asset host sometimes refuses a download ("server
+      # returned 618", an expired link, 2026-11-30 and 2026-12-01) even
+      # seconds after the redirect, failing the job; with the cache a run
+      # downloads nothing. Keyed by the core's version below.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.arduino15/staging
+          key: arduino-staging-esp32-${{ matrix.core }}
       - uses: arduino/compile-sketches@v1
         with:
           fqbn: ${{ matrix.fqbn }}
