@@ -11,6 +11,7 @@
 #include <memory>
 
 #include "esp_idf_version.h"
+#include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
