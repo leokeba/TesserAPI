@@ -1122,6 +1122,7 @@ tesser::NowTpTransport now(api, transport, /*port*/ 84);
     Its calls fail at once with `timeout` and reason `send_failed`, its routes go offline (a remote node takes its next route, §14.3), and `onPeerLost()` reports `PeerLoss::Failed` if it was online.
     When the message was a reply or a notification, the next change of each of its subscriptions says `"overflow": true` (§11).
     What it holds here as a client (its subscriptions, its file transfer, its token) stays: one message lost on a busy link isn't the peer gone, and a lost reply to a relayed chunk used to end the gateway's transfer on the remote mid-upload ("no upload in progress", measured on DEVKIT-R1, 172 KB into a relayed firmware image).
+    A relayed upload or download chunk whose call fails this way, with attempts left, waits instead: the step waits a bounded time (`DatagramEndpoint::kLossGraceMs`) for a usable route -- the peer heard again -- and is then sent again, up to the same attempt count as a timeout (§14); a peer not heard again within the wait ends the transfer with `timeout` and reason `send_failed`. Every other relayed call still fails at once.
     A peer really gone ends them when NowTP reports it lost, or when they idle out (§4.6, §8).
   - `AuthFailed` (the peer holds another pairing key, or none): the same, with `PeerLoss::AuthFailed` and reason `auth_failed`, so an application can say "wrong pairing key" rather than "offline".
     `onPeerLost()` reports it even for a peer never heard (its frames don't authenticate either), once, until the peer is heard again.

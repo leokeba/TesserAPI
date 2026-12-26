@@ -1,5 +1,6 @@
 #include "tesser/remote.h"
 
+#include <algorithm>
 #include <stdio.h>
 
 #include "tesser/api.h"
@@ -8,6 +9,7 @@
 #include "tesser/detail/forwarded.h"
 #include "tesser/detail/remote_json.h"
 #include "tesser/envelope.h"
+#include "tesser/file.h"
 
 namespace tesser {
 
@@ -495,6 +497,19 @@ void RemoteNode::tick(const DatagramEndpoint& by, uint32_t nowMs) {
     // Streamed sets that couldn't be sent (no call slot, a busy peer).
     pump();
     if (u) u->refreshMirror(*this, cur, nowMs);
+    // Relayed file transfers: a chunk step parked while its route went
+    // offline is resent once the route is usable again, or failed once
+    // its wait runs out. Locked only to take the list: tick() sends.
+    std::vector<std::shared_ptr<FileRelay>> live;
+    {
+        MutexGuard guard(leaf_);
+        for (auto& weak : relayTransfers_)
+            if (auto relay = weak.lock()) live.push_back(std::move(relay));
+        relayTransfers_.erase(std::remove_if(relayTransfers_.begin(), relayTransfers_.end(),
+                                             [](const std::weak_ptr<FileRelay>& weak) { return weak.expired(); }),
+                              relayTransfers_.end());
+    }
+    for (auto& relay : live) relay->tick(by, nowMs);
 }
 
 void RemoteNode::nextTick(const DatagramEndpoint& by, Deadline& d) const {
@@ -509,6 +524,11 @@ void RemoteNode::nextTick(const DatagramEndpoint& by, Deadline& d) const {
     if (detail::UpstreamCache* u = upstreamIf()) u->nextTick(d, online());
     detail::SetStream* stream = setsIf();
     if (stream && stream->waiting()) d.in(DatagramEndpoint::kRetryMs);
+    {
+        MutexGuard guard(leaf_);
+        for (auto& weak : relayTransfers_)
+            if (auto relay = weak.lock()) relay->nextTick(by, d);
+    }
 }
 
 bool RemoteNode::localPath(std::string& out) {

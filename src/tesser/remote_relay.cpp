@@ -376,13 +376,65 @@ private:
 
     // Any reply but a raw one.
     void replied(const std::shared_ptr<Step>& step, Status s, JsonVariantConst body) {
-        if (s == Status::Timeout && step->attempt + 1 < kAttempts && open() && routeUsable()) {
-            step->attempt++;
-            call(step);
-            return;
+        if (s == Status::Timeout && step->attempt + 1 < kAttempts && open()) {
+            if (routeUsable()) {
+                step->attempt++;
+                call(step);
+                return;
+            }
+            // The route went offline (a send_failed takes it down, §10.3):
+            // a chunk step waits a bounded time for a usable route -- the
+            // peer heard again -- before going again, instead of ending
+            // the transfer at once. Every other stage fails at once.
+            if (step->stage == Stage::Part || step->stage == Stage::Download) {
+                MutexGuard guard(mutex_);
+                waiting_ = step;
+                waitingUntil_ = (endpoint_ ? endpoint_->now() : millis32()) + DatagramEndpoint::kLossGraceMs;
+                return;  // still in flight: busy() holds, so a waiter waits
+            }
         }
         landed();
         advance(step, s, body, dataOf(body));
+    }
+
+    // A chunk step parked by replied(): resent once its route is usable
+    // again, failed once its wait runs out (docs/DESIGN.md section 10.3).
+    void tick(const DatagramEndpoint& by, uint32_t nowMs) override {
+        if (&by != endpoint_ || !endpoint_) return;
+        std::shared_ptr<Step> step;
+        bool fail = false;
+        {
+            MutexGuard guard(mutex_);
+            if (!waiting_) return;
+            step = waiting_;
+            if (!open()) {
+                fail = true;
+            } else if (routeUsable()) {
+                step->attempt++;
+            } else if (static_cast<int32_t>(nowMs - waitingUntil_) >= 0) {
+                fail = true;
+            } else {
+                return;  // still waiting for the peer to be heard again
+            }
+            waiting_.reset();
+        }
+        if (fail) {
+            landed();
+            JsonDocument error;
+            error["error"] = "timeout";
+            error["reason"] = "send_failed";
+            error["path"] = remoteBase_.empty() ? std::string("/") : remoteBase_;
+            error["message"] = "the link couldn't deliver to the remote node";
+            advance(step, Status::Timeout, error.as<JsonVariantConst>(), dataOf(error.as<JsonVariantConst>()));
+            return;
+        }
+        call(step);
+    }
+
+    void nextTick(const DatagramEndpoint& by, Deadline& d) const override {
+        if (&by != endpoint_ || !endpoint_) return;
+        MutexGuard guard(mutex_);
+        if (waiting_) d.at(waitingUntil_);
     }
 
     // An "ok" reply to a Download: its body as the peer wrote it, the data
@@ -613,6 +665,8 @@ private:
     uint64_t size_ = 0;
     uint64_t received_ = 0;
     std::vector<uint8_t> pending_;  // upload bytes from received_ on
+    std::shared_ptr<Step> waiting_;  // a chunk step parked while its route is offline, or null
+    uint32_t waitingUntil_ = 0;      // endpoint-clock deadline for waiting_
     std::string downloadName_;      // the client's, for the download's opening chunk
     std::atomic<bool> noRoom_{false};  // the last envelope had no room (build())
 };
@@ -624,8 +678,13 @@ std::shared_ptr<FileRelay> RemoteNode::relayFile(Api& api, std::string_view rest
     if (!endpoint()) return nullptr;
     std::string remoteBase = remotePath_ == "/" ? std::string() : remotePath_;
     std::string localBase(base.substr(0, base.size() - rest.size()));
-    return std::make_shared<RemoteFile>(api, *this, remotePathOf(rest), std::move(localBase), std::move(remoteBase),
-                                        std::string(base), level);
+    auto relay = std::make_shared<RemoteFile>(api, *this, remotePathOf(rest), std::move(localBase),
+                                              std::move(remoteBase), std::string(base), level);
+    {
+        MutexGuard guard(leaf_);
+        relayTransfers_.push_back(relay);
+    }
+    return relay;
 }
 
 }  // namespace tesser

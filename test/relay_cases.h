@@ -522,6 +522,55 @@ TEST(relay_an_upload_survives_a_stalled_chunk) {
     CHECK_EQ(r.gateway.pending(), 0);
 }
 
+TEST(relay_upload_survives_a_send_failed_resend) {
+    // A relayed upload chunk times out and is resent, but the resend's
+    // delivery fails (send_failed), taking the route offline. Within
+    // kAttempts the chunk step waits for a usable route -- the peer heard
+    // again -- before going again, instead of ending the transfer at once
+    // (docs/DESIGN.md section 10.3). Modelled on
+    // relay_an_upload_survives_a_stalled_chunk.
+    Rig r;
+    CHECK_EQ(r.ask("{\"id\":1,\"op\":\"upload\",\"path\":\"/dev/big\",\"size\":3000}\""),
+             "{\"id\":1,\"status\":\"ok\",\"body\":{\"received\":0,\"chunk\":576}}");
+    r.lines.out.clear();
+    std::string env = "{\"id\":2,\"op\":\"upload\",\"path\":\"/dev/big\",\"offset\":0,\"data\":\"" +
+                      b64(r.big.substr(0, 576)) + "\"}\n";
+    r.line.feed(env.data(), env.size());
+    CHECK_EQ(r.net.frames.size(), 1u);  // the part, queued for the peer
+    // Nothing comes back: the call expires and the part goes again,
+    // behind the undelivered original.
+    r.net.clock += 3001;
+    r.gatewayEnd.process();
+    CHECK_EQ(r.net.frames.size(), 2u);
+    r.net.frames.pop_front();  // the original, undelivered
+    // The resend's delivery fails: the call fails at once with send_failed
+    // and the route goes offline. The step is parked, not ended: the
+    // client gets no answer yet.
+    r.gatewayEnd.sendFailed(addr(2), 0, tesser::SendFailure::Undelivered);
+    r.gatewayEnd.process();
+    CHECK(r.lines.out.empty());
+    // The peer is heard again: the failed resend reaches the device, which
+    // takes the part and acknowledges it. The route is usable again, so
+    // the parked step goes once more and the part lands.
+    r.deviceEnd.receive(r.net.frames.front().from, r.net.frames.front().text.data(),
+                        r.net.frames.front().text.size(), true);
+    r.net.frames.clear();
+    r.net.run();
+    CHECK_EQ(r.lines.out.size(), 1u);
+    if (!r.lines.out.empty())
+        CHECK_EQ(r.lines.out[0], "{\"id\":2,\"status\":\"ok\",\"body\":{\"received\":576}}");
+    // The rest of the 3000 B upload completes.
+    for (size_t at = 576; at < r.big.size(); at += 576) {
+        std::string reply =
+            r.ask("{\"op\":\"upload\",\"path\":\"/dev/big\",\"offset\":" + std::to_string(at) +
+                  ",\"data\":\"" + b64(r.big.substr(at, 576)) + "\"}");
+        CHECK(reply.find("\"status\":\"ok\"") != std::string::npos);
+        if (reply.find("\"status\":\"ok\"") == std::string::npos) break;
+    }
+    CHECK_EQ(r.got, r.big);
+    CHECK_EQ(r.gateway.pending(), 0);
+}
+
 TEST(relay_line_without_room_is_refused) {
     // A serial line the heap can't hold is read to its end and refused
     // (busy, low_memory), under its id; the next line is read as usual.

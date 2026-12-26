@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "tesser/deadline.h"
 #include "tesser/file_session.h"
 #include "tesser/node.h"
 #include "tesser/platform.h"
@@ -17,6 +18,7 @@
 namespace tesser {
 
 class Api;
+class DatagramEndpoint;
 
 // Holds a path in the API's transfers: one transfer per path
 // (Api::claimTransfer()).
@@ -104,6 +106,12 @@ public:
     // How long a waiting caller should give one call: the node's timeout,
     // times the attempts.
     virtual uint32_t patienceMs() const = 0;
+    // Called by the route's endpoint, from its process() (RemoteNode::tick):
+    // a chunk step parked while its route is offline is resent once the
+    // route is usable again, or failed once its wait runs out.
+    virtual void tick(const DatagramEndpoint& by, uint32_t nowMs) { (void)by; (void)nowMs; }
+    // When tick() next has something to do for `by`, into `d`.
+    virtual void nextTick(const DatagramEndpoint& by, Deadline& d) const { (void)by; (void)d; }
 };
 
 // One file transfer (docs/DESIGN.md section 4.6), driven by a transport:
