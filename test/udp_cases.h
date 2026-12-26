@@ -25,6 +25,30 @@ using tesser::UdpLink;
 
 inline PeerAddress ip(uint8_t last, uint16_t port = 8484) { return tesser::udpAddress(192, 168, 1, last, port); }
 
+// A bounded condition-wait, as in lock_cases.h: polls `ready` with a 1 ms
+// delay until it holds or the deadline passes, and reports which. Callers
+// fail the case on a deadline instead of hanging on a fixed sleep that
+// assumes the other thread has run by then. The delay is a sleep, not a
+// yield: a yielding thread above the test task's priority would starve it
+// on target.
+inline bool waitUntil(const std::function<bool()>& ready, std::chrono::milliseconds budget) {
+    auto deadline = std::chrono::steady_clock::now() + budget;
+    while (!ready()) {
+        if (std::chrono::steady_clock::now() >= deadline) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+}
+
+TEST(udp_waitUntil_deadline) {
+    // waitUntil reports whether the condition held, and a deadline that
+    // runs out returns false instead of waiting for ever.
+    CHECK(waitUntil([] { return true; }, std::chrono::milliseconds(10)));
+    auto start = std::chrono::steady_clock::now();
+    CHECK(!waitUntil([] { return false; }, std::chrono::milliseconds(50)));
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(1));
+}
+
 // Datagrams in flight. An empty destination reaches every node, the sender
 // included, as a real stack may loop a broadcast back; x.x.x.255 reaches
 // every node on that port.
@@ -237,29 +261,39 @@ TEST(udp_onqueued_clear_waits_for_a_wake) {
     // call is over, since the hook notifies a worker that goes next, and
     // destroying it during the call is undefined.
     Pair p;
-    std::atomic<bool> inside{false}, start{false}, go{false}, cleared{false};
+    std::atomic<bool> inside{false}, start{false}, go{false}, cleared{false}, clearing{false};
     std::atomic<int> wakes{0};
     bool own = true;
     p.server.onQueued([&] {
         wakes++;
         inside = true;
-        // Poll with a real delay, not a yield spin or a sub-tick sleep:
-        // on ESP-IDF (100 Hz tick) a 1 ms sleep is a busy esp_rom_delay_us
-        // loop, and the three spinning tasks starve each other until the
-        // main task never gets to set go.
-        while (!go) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        // Bounded: on ESP-IDF (100 Hz tick) a 1 ms sleep is a busy
+        // esp_rom_delay_us loop, so waitUntil's delay is a sleep, not a
+        // yield spin (three spinning tasks would starve each other until
+        // the main task never gets to set go). Returning on a deadline
+        // lets the case fail cleanly instead of hanging the waker.
+        waitUntil([&] { return go.load(); }, std::chrono::seconds(2));
     });
     // The ender waits for `start` before clearing, so the clear only ever
-    // runs while a wake() is in flight.
+    // runs while a wake() is in flight. `clearing` is set immediately
+    // before the call: the hook's mutex (held by wake() for the whole
+    // hook) is not observable from here, and `own`/`cleared` only change
+    // once clearOwnedOnQueued returns, so this flag is the observable
+    // that the ender has reached the call while the wake is in flight.
     std::thread ender([&] {
-        while (!start) std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        p.server.clearOwnedOnQueued(own);
-        cleared = true;
+        if (waitUntil([&] { return start.load(); }, std::chrono::seconds(2))) {
+            clearing = true;
+            p.server.clearOwnedOnQueued(own);
+            cleared = true;
+        }
     });
     std::thread waker([&] { p.server.endpoint().wake(); });
-    while (!inside) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(waitUntil([&] { return inside.load(); }, std::chrono::seconds(2)));
     start = true;
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    // The ender is at clearOwnedOnQueued, blocked on the hook's mutex
+    // held by the wake() still in flight — wait for that, not for a
+    // fixed interval to elapse.
+    CHECK(waitUntil([&] { return clearing.load(); }, std::chrono::seconds(2)));
     CHECK(!cleared.load());
     go = true;
     ender.join();
