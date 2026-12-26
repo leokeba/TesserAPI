@@ -170,6 +170,23 @@ jobs:
         with:
           path: ~/.arduino15/staging
           key: arduino-staging-esp32-${{ matrix.core }}
+      - uses: arduino/setup-arduino-cli@v2
+      # compile-sketches installs the core once and exits on failure, with
+      # no retry input. Install it first (same ~/.arduino15 data dir), so
+      # the compile steps below find it already installed, retrying the
+      # update-index and install up to 3 times against a transient
+      # download failure.
+      - name: Install the esp32 core (retry up to 3 times)
+        run: |
+          for attempt in 1 2 3; do
+            if arduino-cli core update-index --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json && \
+               arduino-cli core install esp32:esp32@${{ matrix.core }} --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json; then
+              exit 0
+            fi
+            echo "::warning::Core install attempt $attempt failed; retrying..."
+            if [ "$attempt" -lt 3 ]; then sleep $((attempt * 30)); fi
+          done
+          exit 1
       - uses: arduino/compile-sketches@v1
         with:
           fqbn: ${{ matrix.fqbn }}

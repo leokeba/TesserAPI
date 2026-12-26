@@ -44,6 +44,15 @@ def main():
           and 'key: arduino-staging-esp32-${{ matrix.core }}' in job,
           job[:400])
 
+    setup = job.find('uses: arduino/setup-arduino-cli@v2')
+    retry = job.find('for attempt in 1 2 3')
+    check('arduino job retries core install before compile-sketches',
+          cache < setup < retry < compile
+          and 'arduino-cli core update-index --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json' in job
+          and 'arduino-cli core install esp32:esp32@${{ matrix.core }} --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json' in job
+          and 'exit 0' in job and 'sleep $((attempt * 30))' in job and 'exit 1' in job,
+          job[:400])
+
     return 0 if all(results) else 1
 
 
