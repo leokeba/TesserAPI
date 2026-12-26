@@ -380,6 +380,18 @@ TEST(remote_mirror_renewal_refused_retries_soon) {
 // check passes holding nothing and cannot fail there; run it with
 // -DTESSER_SANITIZE=OFF to see it.
 TEST(remote_copy_shrinks) {
+    // Warm the arena first, with a throwaway subscription that is destroyed
+    // before the baseline: on a cold arena (the case run alone at -O2) the
+    // first subscription also pays first-time overhead, measuring 4160 B
+    // over the 4096 B threshold, while the shrunk copy itself holds 3600 B
+    // (as above). With the baseline taken after the warmup, the delta
+    // measures the shrunk copy only.
+    {
+        Rig warm;
+        subscription_cases::FakeSubscriber warmSub;
+        CHECK_EQ(subscribeWaiting(warm, &warmSub, "/kitchen/lamp"),
+                 "{\"on\":false,\"brightness\":128,\"label\":\"desk\"}");
+    }
     Rig r;
     subscription_cases::FakeSubscriber sub;
 #if defined(__GLIBC__)
