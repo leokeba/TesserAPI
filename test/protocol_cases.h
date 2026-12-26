@@ -509,6 +509,49 @@ TEST(ws_nodelay) {
 #endif
 }
 
+TEST(http_open_nodelay) {
+    // Scenario: every HTTP connection, not just WebSocket, goes through
+    // httpd_resp_send() as separate header and body sends. With Nagle's
+    // algorithm on, the body waits for the client's acknowledgement of the
+    // header, so kept-alive replies pay a round trip. HttpServer::begin()
+    // installs a default open_fn (when the caller gave none) whose body is
+    // http::noDelayOnOpen(): it must turn TCP_NODELAY on for the new
+    // connection's socket and refuse a bad fd, leaving the decision to
+    // accept the connection with the caller. The open_fn wiring itself is
+    // ESP-only; the wire effect is measured on hardware.
+#if !defined(ESP_PLATFORM)
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(listener >= 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    CHECK_EQ(bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)), 0);
+    CHECK_EQ(listen(listener, 1), 0);
+    socklen_t addrLen = sizeof(addr);
+    CHECK_EQ(getsockname(listener, reinterpret_cast<sockaddr*>(&addr), &addrLen), 0);
+    int client = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(client >= 0);
+    CHECK_EQ(connect(client, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)), 0);
+    int server = accept(listener, nullptr, nullptr);
+    CHECK(server >= 0);
+    auto nodelay = [](int fd) {
+        int got = 0;
+        socklen_t len = sizeof(got);
+        CHECK_EQ(getsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &got, &len), 0);
+        return got != 0;
+    };
+    CHECK(!nodelay(server));  // Nagle on until the open_fn body runs.
+    CHECK(tesser::http::noDelayOnOpen(server));
+    CHECK(nodelay(server));
+    CHECK(!nodelay(client));  // only the accepted socket is touched.
+    CHECK(!tesser::http::noDelayOnOpen(-1));
+    close(server);
+    close(client);
+    close(listener);
+#endif
+}
+
 TEST(protocol_async_handoff) {
     // Scenario: a deferred HTTP reply that ends as the handler turns async.
     // DeferredHttpReply::end() reads asyncReady then gives `done`, while

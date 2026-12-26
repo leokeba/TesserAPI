@@ -1013,6 +1013,7 @@ http.attach(handle, "/api");     // registers a wildcard URI on an existing http
 - `begin()` starts a dedicated server with wildcard URI matching and an 8 KB stack.
   `attach()` uses 4 handler slots (5 with CORS, 6 with WebSocket) on an existing server, which must use `httpd_uri_match_wildcard` and should have at least 8 KB of stack.
   Measured peak use is about 4.9 KB: recursive rendering, newlib's float formatting and lwIP all run on it.
+- **No Nagle delay:** `begin()` installs a default `open_fn` (when the caller gave none) that sets `TCP_NODELAY` on every new connection, so `httpd_resp_send()`'s separate header and body sends are not held back waiting for the client's acknowledgement of the header; a failed `setsockopt` only logs a warning and the connection still opens. `attach()` servers are covered by the WebSocket handshake's own `setsockopt` (§10.5).
 - `enableCors(origin)` adds `Access-Control-Allow-*` headers and answers `OPTIONS` preflights with 204.
 - **Strict mode** (`http.strict(options)`, off by default; `http.strict(nullptr)` turns it off): defences against pages in the browsers of the same network, which can otherwise reach the device.
   It can be switched on and off at any time (TesserKIT does with its secure mode); each request uses the options it started with.

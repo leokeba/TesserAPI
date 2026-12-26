@@ -153,6 +153,19 @@ esp_err_t HttpServer::begin(httpd_config_t config, const char* basePath) {
         config.global_user_ctx_free_fn = [](void*) {};
         config.close_fn = &HttpServer::onClose;
     }
+    if (!config.open_fn) {
+        // Every connection, not just WebSocket: httpd_resp_send() sends the
+        // header and body separately, and with Nagle on the body waits for
+        // the client's acknowledgement of the header. Turn it off on the
+        // new socket; a failure only warns, the connection still opens.
+        // A caller's own open_fn is left alone.
+        config.open_fn = [](httpd_handle_t, int sockfd) -> esp_err_t {
+            if (!noDelayOnOpen(sockfd)) {
+                ESP_LOGW("tesser", "HTTP: TCP_NODELAY failed for fd %d", sockfd);
+            }
+            return ESP_OK;
+        };
+    }
     httpd_handle_t handle = nullptr;
     esp_err_t err = httpd_start(&handle, &config);
     if (err != ESP_OK) return err;

@@ -89,6 +89,12 @@ bool webSocketAdvertised(const char* uri, bool compiledIn);
 // for the client's acknowledgement of its header; false when the socket
 // refuses the option (or the descriptor is invalid).
 bool setNoDelay(int fd);
+// The body of the default open_fn HttpServer::begin() installs when the
+// caller gave none: turn Nagle's algorithm off on a newly accepted socket,
+// so httpd_resp_send()'s separate header and body sends are not held back
+// waiting for the client's acknowledgement of the header. Same contract as
+// setNoDelay(); the caller warns on false and accepts the connection anyway.
+bool noDelayOnOpen(int sockfd);
 
 }  // namespace http
 }  // namespace tesser

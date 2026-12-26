@@ -190,6 +190,8 @@ bool setNoDelay(int fd) {
     int on = 1;
     return fd >= 0 && setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on)) == 0;
 }
+
+bool noDelayOnOpen(int sockfd) { return setNoDelay(sockfd); }
 #endif
 
 bool AsyncHandoff::replyEnded() {
