@@ -772,6 +772,46 @@ TEST(route_watch_devices_lost_on_both_endpoints_udp_first) {
     CHECK(!r.devNow.deviceOnline(r.masterMac));
 }
 
+TEST(route_watch_devices_restarted_on_both_endpoints_at_once) {
+    // A restart on both endpoints (DESIGN section 14.4): the master
+    // is online over both UDP and NowTP, watchDevices
+    // watches both endpoints, and the master restarts on both links.
+    // The scenario:
+    // - a write over NowTP: the device hears the master on both links;
+    // - watchDevices captures every report as "<masterMac hex> <reason>";
+    // - the master restarts over UDP with a new nonce
+    //   (r.gwUdp.start(new nonce)): one "restarted" report, though the
+    //   device is still online over NowTP;
+    // - then it restarts over NowTP, the rig having no nonce for that
+    //   link: forgetPeer(masterMac, PeerLoss::Restarted) on r.devNow
+    //   and a pump. Unlike a Silent loss, watchDevices exempts
+    //   PeerLoss::Restarted from the deviceOnline suppression, so each
+    //   restart is told even while the device is still online on the
+    //   other endpoint -- one "restarted" report per endpoint heard.
+    Defaults d;
+    Rig r;
+    std::vector<std::string> lost;
+    tesser::watchDevices({&r.devUdp.endpoint(), &r.devNow},
+                         [&](const PeerAddress&, const PeerAddress& device, tesser::PeerLoss reason) {
+                             lost.push_back(hex(device.bytes, 6) + " " + tesser::toString(reason));
+                         });
+    RemoteNode::setDefaultRouteOrder({TransportKind::NowTP});
+    CHECK_EQ(r.node().stream("/out", "{\"level\":7}"), Status::Ok);
+    r.run();
+    CHECK(r.devUdp.endpoint().deviceOnline(r.masterMac));
+    CHECK(r.devNow.deviceOnline(r.masterMac));
+    r.gwUdp.start(0x7777);
+    r.run();
+    CHECK((lost == std::vector<std::string>{"10521c75f301 restarted"}));
+    CHECK(r.devUdp.endpoint().deviceOnline(r.masterMac));
+    CHECK(r.devNow.deviceOnline(r.masterMac));
+    r.devNow.forgetPeer(r.masterMac, tesser::PeerLoss::Restarted);
+    r.devNow.process();
+    CHECK((lost == std::vector<std::string>{"10521c75f301 restarted", "10521c75f301 restarted"}));
+    CHECK(r.devUdp.endpoint().deviceOnline(r.masterMac));
+    CHECK(!r.devNow.deviceOnline(r.masterMac));
+}
+
 TEST(route_watch_devices_lost_again_after_being_heard) {
     // A device reported once until it is heard again: after the
     // same-moment silent loss on both endpoints, the master is heard
