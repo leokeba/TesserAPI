@@ -105,6 +105,12 @@ RemoteNode::RemoteNode(std::string name, DatagramEndpoint& endpoint, const PeerA
     flags_ &= static_cast<uint8_t>(~kTemporary);  // named after all
 }
 
+void RemoteNode::rename(std::string name) {
+    ownedName_ = std::move(name);
+    name_ = ownedName_.c_str();
+    touch();
+}
+
 RemoteNode::~RemoteNode() {
     for (DatagramEndpoint* e : routes_.endpoints()) {
         e->removeRemote(this);

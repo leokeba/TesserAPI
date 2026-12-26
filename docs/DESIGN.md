@@ -1835,7 +1835,7 @@ nowApi.advertise();                       // on every node, once its tree is com
   Characters a name can't hold become `-`.
   If the name is empty or taken, the last three bytes of the device's MAC (or, without one, of its address) are appended (`tesser-lamp-75f303`).
   `mountPeers(parent, intervalMs)` also mirrors them; each call adds a parent, so one endpoint can mount its peers in several places (calling it again for a parent only changes the interval).
-  A peer already mounted under the parent isn't mounted again.
+  A peer already mounted under the parent isn't mounted again; if it re-advertises under a new name, its auto-mounted node is renamed instead of leaving the old name mounted (a new name taken by another node keeps the old one; declared nodes are not renamed).
   Remote nodes of the peer elsewhere in the tree (declared ones) don't prevent it, but they share its online state and schema hash, including remote nodes declared after the announcement.
 - **Discovery groups:** to mount only a project's own nodes, not every TesserAPI node on the network, give an endpoint groups (`endpoint.setGroup("ballet")`, or several: `"ballet,fluante"`; names of 1 to 15 letters, digits, `-`, `_` or `.`, 32 characters in all; anything else is refused, and the group stays as it was; `tesser::validGroups(text)` checks a list beforehand, and `groupsMeet(a, b)` says whether two share a group).
   The node advertises them on that link (`"group"` in UDP's advertisement and in NowTP's metadata), and its `mountPeers()` mounts only peers that advertise one of them.

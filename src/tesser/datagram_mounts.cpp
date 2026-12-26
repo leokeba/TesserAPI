@@ -214,10 +214,25 @@ void Mounter::mount(Object& parentRef, uint32_t mirrorMs, const SeenPeer& seen, 
     Object* parent = &parentRef;
     // A parent mounts each device once: the first transport to announce it
     // mounts it, and the others add their routes to that node.
+    // A peer re-advertising under a new name (a reflash, say) renames its
+    // auto-mounted node instead of leaving the old name mounted beside
+    // nothing; a name taken by another node keeps the old one.
+    auto renameIfNeeded = [&](RemoteNode* r) {
+        if (!r->autoMounted()) return;
+        std::string desired = nodeName(seen.name);
+        if (desired.empty() || desired == r->name()) return;
+        Node* taken = parent->child(desired);
+        if (taken && taken != r) return;
+        r->rename(desired);
+        r->changed();
+    };
     for (const Node* c = parent->first(); c; c = c->next()) {
         if (c->type() != NodeType::Remote) continue;
         auto* r = const_cast<RemoteNode*>(static_cast<const RemoteNode*>(c));
-        if (r->hasRoute(&ep_, seen.peer)) return;
+        if (r->hasRoute(&ep_, seen.peer)) {
+            renameIfNeeded(r);
+            return;
+        }
         if (device.length && r->device() == device) {
             // A node the application declared takes every route; one
             // mounted for a peer, only those this endpoint's group takes.
@@ -233,6 +248,7 @@ void Mounter::mount(Object& parentRef, uint32_t mirrorMs, const SeenPeer& seen, 
             r->setAdvertisedSchema(seen.schemaHash);
             r->setProtocol(seen.protocol);
             r->setGroup(seen.group);
+            renameIfNeeded(r);
             return;
         }
     }

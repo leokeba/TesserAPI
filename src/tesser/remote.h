@@ -340,6 +340,9 @@ private:
     // mount), not by the application; only advertised routes age out.
     void addRoute(DatagramEndpoint& endpoint, const PeerAddress& peer, bool advertised);
     void markRouteAdvertised(const DatagramEndpoint* endpoint, const PeerAddress& peer);
+    // Renames a node mounted for a peer that re-advertised under a new
+    // name, keeping its routes and subscriptions. Under the API lock.
+    void rename(std::string name);
     // Finds its Api, and its path there, if not known yet: false while it
     // isn't in a tree.
     bool localPath(std::string& out);

@@ -1608,6 +1608,44 @@ TEST(remote_discovered_peers) {
     CHECK(!tesser::parseAdvertisement("{\"name\":\"x\"}", port, hash));
 }
 
+TEST(remote_peer_renamed_on_readvertise) {
+    // Scenario (stub): a peer first advertises as "tesserkit-bde4" (as a
+    // TesserKIT firmware does) and, after a reflash to test/hardware, the
+    // same peer/device re-advertises as "tesser-bde4". The gateway must not
+    // keep the stale "tesserkit-bde4" mount: the peer should end up mounted
+    // once, under its new name, with its route intact.
+    Rig r;
+    cases::Device other;
+    tesser::DatagramEndpoint otherEnd(&other.api, tesser::TransportKind::NowTP, r.net.sender(addr(5)), r.net.clockFn());
+    r.net.nodes.push_back({addr(5), &otherEnd});
+    auto& peers = r.gateway.object("peers");
+    r.gatewayEnd.mountPeers(peers);
+    r.gatewayEnd.peerSeen(addr(5), "tesserkit-bde4", 0x1234abcd);
+    r.gatewayEnd.process();
+    CHECK_EQ(cases::get(r.gateway, "/peers", cases::depth(1)).body, "{\"tesserkit-bde4\":null}");
+    r.gatewayEnd.peerSeen(addr(5), "tesser-bde4", 0x1234abcd);
+    r.gatewayEnd.process();
+    CHECK_EQ(cases::get(r.gateway, "/peers", cases::depth(1)).body, "{\"tesser-bde4\":null}");
+    CHECK_EQ(r.ask("{\"id\":1,\"op\":\"get\",\"path\":\"/peers/tesser-bde4/lamp/on\"}"),
+             "{\"id\":1,\"status\":\"ok\",\"body\":false}");
+}
+
+TEST(remote_peer_renamed_via_device) {
+    // Scenario (stub): over a link whose address is not the device (UDP),
+    // a peer is first seen at one address as "tesserkit-bde4" and then at
+    // another address, same device MAC, as "tesser-bde4". The mount should
+    // be renamed, not duplicated, and gain the new address as a route.
+    Rig r;
+    auto& peers = r.gateway.object("peers");
+    r.gatewayEnd.mountPeers(peers);
+    r.gatewayEnd.peerSeen(addr(3), "tesserkit-bde4", 0x1234abcd, addr(5));
+    r.gatewayEnd.process();
+    CHECK_EQ(cases::get(r.gateway, "/peers", cases::depth(1)).body, "{\"tesserkit-bde4\":null}");
+    r.gatewayEnd.peerSeen(addr(4), "tesser-bde4", 0x1234abcd, addr(5));
+    r.gatewayEnd.process();
+    CHECK_EQ(cases::get(r.gateway, "/peers", cases::depth(1)).body, "{\"tesser-bde4\":null}");
+}
+
 TEST(remote_mutual_mirrors_dont_loop) {
     // Two gateways mounting each other: each mirror leaves out the other
     // side's mirrors, so copies never nest.
