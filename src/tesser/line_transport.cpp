@@ -292,13 +292,27 @@ bool LineTransport::sendPiece(const char* data, size_t len, bool first, bool fin
         streaming_ = true;
     }
     write(data, len);
-    if (final) {
+    if (!final) return true;
+    endMessage();
+    // What came meanwhile, in order, still without the lock: a task that
+    // notifies this line, often under the API lock, queues behind it.
+    std::vector<Pending> waited;
+    {
         MutexGuard guard(outputMutex_);
-        endMessage();
+        waited.swap(pending_);
+    }
+    for (const Pending& p : waited) writePending(p);
+    bool wake;
+    {
+        MutexGuard guard(outputMutex_);
         streaming_ = false;
-        // What came meanwhile, in order.
-        for (const Pending& p : pending_) writePending(p);
-        pending_.clear();
+        // What came while that went out: the line's own task writes it, or
+        // this one if the line has none.
+        wake = wake_ && !pending_.empty();
+        if (!wake) {
+            for (const Pending& p : pending_) writePending(p);
+            pending_.clear();
+        }
         // Then log output held while the line streamed (deferLog()), still
         // under this lock, so no reply can start inside it.
         if (deferredLogLen_) {
@@ -306,6 +320,7 @@ bool LineTransport::sendPiece(const char* data, size_t len, bool first, bool fin
             deferredLogLen_ = 0;
         }
     }
+    if (wake) wake_();
     return true;
 }
 

@@ -634,4 +634,43 @@ TEST(lock_remote_node_destroyed_during_its_tick) {
     CHECK(!destroyedDuringCall.load());
 }
 
+TEST(lock_line_free_while_writing_what_waited) {
+    // What waited for a streamed reply is written after it without the
+    // line's lock: a slow line (Bluetooth waits up to 2 s for room) would
+    // hold up a task notifying it, and the API lock that one holds.
+    for (bool queued : {false, true}) {
+        Api api;
+        int x = 1;
+        api.value("x", x);
+        tesser::LineTransport* self = nullptr;
+        std::string out;
+        std::atomic<bool> notified{false};
+        std::thread other;
+        int stage = 0;
+        tesser::LineTransport line(api, [&](const char* d, size_t n) {
+            std::string_view piece(d, n);
+            out.append(d, n);
+            if (stage == 0 && piece.find("\"id\":1") != std::string_view::npos) {
+                stage = 1;
+                self->notify("{\"first\":1}", tesser::Delivery::Reliable);  // waits for the reply's end
+            } else if (stage == 1 && piece.find("first") != std::string_view::npos) {
+                stage = 2;
+                other = std::thread([&] {
+                    self->notify("{\"second\":2}", tesser::Delivery::Reliable);
+                    notified = true;
+                });
+                CHECK(waitUntil([&] { return notified.load(); }, std::chrono::seconds(2)));
+            }
+        });
+        self = &line;
+        if (queued) line.queueOutput([] {});
+        std::string req = "{\"id\":1,\"op\":\"get\",\"path\":\"/x\"}\n";
+        line.feed(req.data(), req.size());
+        line.flush();
+        CHECK_EQ(stage, 2);
+        if (other.joinable()) other.join();
+        CHECK_EQ(out, "{\"id\":1,\"status\":\"ok\",\"body\":1}\n{\"first\":1}\n{\"second\":2}\n");
+    }
+}
+
 }  // namespace lock_cases
