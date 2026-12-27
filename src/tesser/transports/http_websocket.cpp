@@ -17,7 +17,16 @@ using namespace http;
 struct HttpServer::WsReply {
     HttpServer* server;
     int fd;
-    void operator()(std::string& message) const { server->wsSend(fd, std::move(message)); }
+    void operator()(std::string& message) const {
+        // Refused (too much queued for the connection, or in all), the
+        // client hears busy under its id: it would wait out its own timeout.
+        EnvelopeId id = rawEnvelopeId(message);
+        if (server->wsSend(fd, std::move(message)) || !id.length) return;
+        EnvelopeReply refusal(id, 0, [this](std::string& m) {
+            server->wsSendShared(fd, std::make_shared<const std::string>(std::move(m)), true);
+        });
+        writeError(refusal, Status::Busy, Reason::LowMemory, std::string_view(), "too much waiting for the connection");
+    }
 };
 
 size_t HttpServer::webSocketClients() const {
@@ -123,13 +132,15 @@ bool HttpServer::wsSend(int fd, std::string&& message) {
     return wsSendShared(fd, std::make_shared<const std::string>(std::move(message)));
 }
 
-bool HttpServer::wsSendShared(int fd, std::shared_ptr<const std::string> message) {
+bool HttpServer::wsSendShared(int fd, std::shared_ptr<const std::string> message, bool refusal) {
 #if CONFIG_HTTPD_WS_SUPPORT
     httpd_handle_t handle = server_;
     if (!handle) return false;
     // Counted until the httpd task has sent it (docs/DESIGN.md section 15).
-    Reservation held = queued_.reserve(message->size(), static_cast<uintptr_t>(fd) + 1, false, false);
-    if (!held) {
+    // A refusal is small, and always goes: at most one a request.
+    Reservation held;
+    if (!refusal) held = queued_.reserve(message->size(), static_cast<uintptr_t>(fd) + 1, false, false);
+    if (!held && !refusal) {
         workRefused_++;
         return false;
     }
@@ -169,6 +180,7 @@ bool HttpServer::wsSendShared(int fd, std::shared_ptr<const std::string> message
 #else
     (void)fd;
     (void)message;
+    (void)refusal;
     return false;
 #endif
 }

@@ -215,10 +215,15 @@ void HttpServer::answerAsync(DeferredState* st, bool timedOut) {
         httpd_req_async_handler_complete(s->async);
         s->unref();
     };
-    if (!server_ || httpd_queue_work(server_, work, st) != ESP_OK) {
-        // The server is going: complete it here.
+    if (!server_) {
+        // The server is gone: complete it here.
         httpd_req_async_handler_complete(st->async);
         st->unref();
+    } else if (httpd_queue_work(server_, work, st) != ESP_OK) {
+        // Its queue is full, or it is stopping. The request is a copy that
+        // any task may answer, and nothing else writes to its socket: sent
+        // from here, or the client would wait on an open connection.
+        work(st);
     }
 #else
     st->unref();  // never watched: requests turn async only with ESP-IDF 5.3 and later

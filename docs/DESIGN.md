@@ -2141,7 +2141,7 @@ So:
     | endpoint `incoming` | messages waiting for `process()` (`Options::queueBytes`, `queueBytesPerPeer`) | 20 KB, 16 KB |
     | `udp outgoing` | reliable messages awaiting acknowledgement (`UdpLink::Options::outgoingBytes`, `outgoingBytesPerPeer`) | 24 KB, 16 KB |
     | `udp reassembly` | messages being reassembled (`reassemblyBytes`, `reassemblyBytesPerPeer`); the sender's own oldest dropped first | 24 KB, 16 KB |
-    | `httpd queue` | WebSocket frames and stream chunks handed to the httpd task (`HttpServer::queueBudget()`, per connection) | 16 KB, 8 KB |
+    | `httpd queue` | WebSocket frames and stream chunks handed to the httpd task (`HttpServer::queueBudget()`, per connection); a WebSocket reply refused is answered `busy` (`low_memory`) under its id | 16 KB, 8 KB |
     | root | queued-mode copies of requests, events' shared messages, a gateway's copy as a change merges into it (twice its text; refused, the copy is taken again whole), guarded growth | the heap floor |
 
   - **Shared notifications:** an event is built once per variant (level, overflow) and handed to every subscriber it goes to as one immutable buffer (`Subscriber::notifyShared()`), counted once while any holds it; WebSocket keeps it in its frame rather than a copy.

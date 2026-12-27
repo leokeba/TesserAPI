@@ -193,8 +193,9 @@ void LineTransport::feed(char c) {
         // is kept for the id.
         starved_ = line_.size() < maxLine();
         discarding_ = true;
-        if (line_.size() > kKept) line_.resize(kKept);
-        line_.shrink_to_fit();
+        // Swapped, not shrink_to_fit(): without exceptions libstdc++ does
+        // nothing for a string that isn't empty, and the heap may be short.
+        std::string(line_, 0, kKept).swap(line_);
         return;
     }
     line_ += c;

@@ -163,7 +163,8 @@ private:
     void wsIdlePump();
     bool wsSend(int fd, const std::string& message);
     bool wsSend(int fd, std::string&& message);
-    bool wsSendShared(int fd, std::shared_ptr<const std::string> message);
+    // `refusal`: a short error for a reply the queue refused: always queued.
+    bool wsSendShared(int fd, std::shared_ptr<const std::string> message, bool refusal = false);
 #if CONFIG_HTTPD_WS_SUPPORT
     // Writes one frame -- header and payload -- as one unbroken run of socket
     // writes (http_websocket.cpp): false when the frame can't go out whole.
