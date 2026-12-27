@@ -202,6 +202,7 @@ public:
     Access granted(const PeerAddress& peer) const;
 
 private:
+    bool withdraw(uint32_t id);
     // A held call to send once its token is answered: built then.
     struct Held {
         uint32_t id;

@@ -308,12 +308,20 @@ bool CallTable::send(const PeerAddress& to, uint32_t id, std::string envelope, R
     } else if (ep_.send_ && ep_.send_(to, std::move(envelope), delivery)) {
         return true;
     }
+    return !withdraw(id);
+}
+
+// The link refused a call's message. False if the call ended meanwhile (its
+// peer lost, in another task): its handler has been told, so the caller must
+// not hear that it wasn't sent too.
+bool CallTable::withdraw(uint32_t id) {
+    Slot dropped;  // destroyed after the lock, as by cancel()
     MutexGuard guard(ep_.mutex_);
     for (size_t i = 0; i < calls_.size(); i++) {
-        if (calls_[i].id == id) {
-            calls_.erase(calls_.begin() + static_cast<std::ptrdiff_t>(i));
-            break;
-        }
+        if (calls_[i].id != id) continue;
+        dropped = std::move(calls_[i]);
+        calls_.erase(calls_.begin() + static_cast<std::ptrdiff_t>(i));
+        return true;
     }
     return false;
 }
@@ -447,14 +455,7 @@ bool CallTable::broadcast(const PeerAddress& to, std::string_view path, Op op, s
         ep_.wake();  // the window's end is due; a broadcast leaves the link nothing to wait for
         return true;
     }
-    MutexGuard guard(ep_.mutex_);
-    for (size_t i = 0; i < calls_.size(); i++) {
-        if (calls_[i].id == id) {
-            calls_.erase(calls_.begin() + static_cast<std::ptrdiff_t>(i));
-            break;
-        }
-    }
-    return false;
+    return !withdraw(id);
 }
 
 void CallTable::cancel(const void* owner) {

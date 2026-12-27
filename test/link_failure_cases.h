@@ -114,4 +114,27 @@ TEST(link_rejected_fails_that_call) {
     CHECK_EQ(r.gateway.pending(), 0);
 }
 
+// The peer is lost while the link refuses a request to it: the call failed
+// through its handler already, so request() doesn't say it wasn't sent, or
+// its caller would handle the failure twice (a streamed set put back twice).
+TEST(link_refusal_of_a_call_already_failed) {
+    datagram_cases::Net net;
+    tesser::DatagramEndpoint* self = nullptr;
+    tesser::DatagramEndpoint end(
+        nullptr, tesser::TransportKind::NowTP,
+        [&self](const tesser::PeerAddress& to, const std::string&, tesser::Delivery) {
+            self->forgetPeer(to);  // as the worker's task would meanwhile
+            self->process();
+            return false;
+        },
+        net.clockFn());
+    self = &end;
+    int called = 0;
+    bool sent = end.request(addr(2), tesser::Op::Get, "/", std::string_view(),
+                            [&](Status, JsonVariantConst) { called++; });
+    CHECK_EQ(called, 1);
+    CHECK(sent);
+    CHECK_EQ(end.pendingCalls(), 0u);
+}
+
 }  // namespace link_failure_cases
