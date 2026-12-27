@@ -110,6 +110,18 @@ TEST(list_replace) {
 }
 
 // A list the application fills: clients read it and call its actions.
+// A patch's actions run in its order, and one may shrink a list whose
+// elements' actions come after it: those are gone, not read past the end.
+TEST(list_shrunk_by_an_action) {
+    std::vector<Remote> remotes{{"a", 80, true}, {"b", 81, true}};
+    Api api;
+    api.action("clear", [&remotes] { remotes = std::vector<Remote>(); });
+    api.list("remotes", remotes);
+    set(api, "/", "{\"clear\":null,\"remotes\":[{\"disable\":null},{\"disable\":null}]}");
+    CHECK_EQ(remotes.size(), 0u);
+    CHECK_EQ(get(api, "/remotes").body, "[]");
+}
+
 TEST(list_read_only) {
     Fixture f;
     f.list->readOnly();

@@ -489,7 +489,18 @@ bool Handler::applyList(ListNode& list, JsonVariantConst v, bool actions) {
         } else {
             pushIndex(i);
         }
-        if (!applyPatch(*list.element(i), item, actions)) return false;
+        // An action may have shrunk the list (it, or one before it in the
+        // patch): the elements that went have no action left to run.
+        size_t at = i;
+        if (actions && list.size() != items.size()) {
+            if (keyField) at = list.find(item[keyField].as<std::string_view>());
+            if (at >= list.size()) {
+                pop();
+                i++;
+                continue;
+            }
+        }
+        if (!applyPatch(*list.element(at), item, actions)) return false;
         pop();
         i++;
     }
