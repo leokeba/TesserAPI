@@ -170,6 +170,8 @@ private:
         u.spec = std::move(want);
     }
     bool send(RemoteContext node, const std::string& rest, Access level, uint32_t interval, bool renew);
+    void endRenewed(RemoteContext node, const RemoteRoute& r, const std::string& path, const std::string& rest,
+                    Access level);
     void unsent(std::string_view rest, Access level);
     void answered(RemoteContext node, const std::string& rest, Access level, Status status, JsonVariantConst body,
                   uint32_t call = 0);  // 0: the last one

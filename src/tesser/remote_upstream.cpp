@@ -728,11 +728,39 @@ bool UpstreamCache::liveOn(const DatagramEndpoint& by, const PeerAddress& from) 
     return false;
 }
 
+// Ends the subscription a renewal replaces. Without a copy to compare, its
+// answer tells of a gap: a remote that restarted, too quickly to be seen
+// offline, had none to end.
+void UpstreamCache::endRenewed(RemoteContext node, const RemoteRoute& r, const std::string& path,
+                               const std::string& rest, Access level) {
+    bool blind = false;
+    {
+        MutexGuard guard(mutex_);
+        if (Upstream* u = find(rest, level)) blind = u->blind;
+    }
+    if (!blind) return unsubscribeAt(node, r.endpoint, r.peer, path, level);
+    Query unsub;
+    unsub.ceiling = level;
+    r.endpoint->request(
+        r.peer, Op::Unsubscribe, path, std::string_view(),
+        [node, rest, level](Status s, JsonVariantConst body) {
+            Api* api = node.api();
+            if (!api || s != Status::Ok || !body.is<int>() || body.as<int>() != 0) return;
+            MutexGuard guard(api->mutex());
+            std::string localPath = node.localPath() + rest;
+            api->forwardedSubscriptions(&node.node(), [&](Subscription& sub) {
+                if (sub.path == localPath && sub.access == level && !sub.waiting && sub.changes) sub.missed = true;
+                return true;
+            });
+        },
+        unsub, node.timeoutMs(), &node.node());
+}
+
 bool UpstreamCache::send(RemoteContext node, const std::string& rest, Access level, uint32_t interval, bool renew) {
     RemoteRoute r;
     if (!node.route(r)) return false;
     std::string path = node.remotePathOf(rest);
-    if (renew) unsubscribeAt(node, r.endpoint, r.peer, path, level);
+    if (renew) endRenewed(node, r, path, rest, level);
     UpstreamSpec spec;
     uint32_t call = 0;
     {

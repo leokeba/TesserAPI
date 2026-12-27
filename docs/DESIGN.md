@@ -1775,6 +1775,7 @@ nowApi.remote(api, "light", kitchenMac, "/lamp").mirror(200);
     The upstream subscription is then taken without it: changes and events are relayed, and the gateway keeps no copy.
     A subscriber that does want the state is refused `too_large`, and the others' subscription is taken again at once.
     With no copy to compare, a renewal after a gap (another route, lost changes) can't tell what changed: the subscribers' next notification carries `"overflow": true`, and they read again.
+    So does one after the peer restarted unseen: the unsubscribe a renewal starts with finds nothing to end.
   - **Filtering:** each local subscription's `keys`, `exclude` and `depth` are applied by the gateway, to its snapshot and to every relayed change.
     Unknown keys are not reported, since the gateway doesn't know the remote's tree.
     `interval` and `remotes` are taken from the first subscriber (`interval` only from one that wants changes); changes are relayed as they arrive, except to `"changes": false` subscribers.

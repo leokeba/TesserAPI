@@ -2283,6 +2283,35 @@ TEST(remote_mirror_failed_renewal_goes_again_soon) {
     CHECK_EQ(r.device.api.subscriptionCount(), 1u);
 }
 
+// A device that restarted, too quickly for the gateway to notice, holds none
+// of its subscriptions. Followed without the state, there is no copy to
+// compare at the renewal: the unsubscribe that goes before it, which found
+// nothing, tells of the gap, and the subscriber is told to read again.
+TEST(remote_blind_renewal_after_a_restart) {
+    Rig r;
+    r.device.api.config().maxResponse = 100;  // the state doesn't fit
+    CHECK_EQ(r.ask("{\"id\":1,\"op\":\"sub\",\"path\":\"/kitchen\",\"snapshot\":false}"),
+             "{\"id\":1,\"status\":\"ok\",\"body\":null}");
+    r.deviceEnd.forgetPeer(addr(1));  // as a restart does
+    r.deviceEnd.process();
+    CHECK_EQ(r.device.api.subscriptionCount(), 0u);
+    cases::set(r.device.api, "/lamp/on", "true");  // nobody hears of it
+    r.device.api.poll(1000);
+    r.net.run();
+    r.net.clock += 30000;
+    r.net.run();
+    CHECK_EQ(r.device.api.subscriptionCount(), 1u);
+    r.lines.out.clear();
+    cases::set(r.device.api, "/lamp/brightness", "42");
+    r.device.api.poll(2000);
+    r.net.run();
+    CHECK_EQ(r.lines.out.size(), 1u);
+    if (!r.lines.out.empty()) {
+        CHECK_EQ(r.lines.out[0],
+                 "{\"op\":\"change\",\"path\":\"/kitchen\",\"body\":{\"lamp\":{\"brightness\":42}},\"overflow\":true}");
+    }
+}
+
 TEST(remote_renewals_are_deadlines) {
     Rig r;
     constexpr uint32_t none = 1000000;
