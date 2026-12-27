@@ -318,6 +318,8 @@ public:
     size_t subscribers() const;
     // `peer`'s subscriber goes, with its subscriptions.
     void dropSubscriber(const PeerAddress& peer);
+    // A message the link had taken for `peer` was lost (Api::changesLost()).
+    void changesLost(const PeerAddress& peer);
     // Every subscriber goes, for ~DatagramEndpoint.
     void dropAll();
     // process(): the subscribers a queued request kept.

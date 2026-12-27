@@ -1118,6 +1118,7 @@ tesser::NowTpTransport now(api, transport, /*port*/ 84);
   Older NowTP, or a 256th peer, gets a handler per send as before:
   - `SendFailed` or `Timeout` (no acknowledgement after NowTP's retries): the peer is unreachable for now.
     Its calls fail at once with `timeout` and reason `send_failed`, its routes go offline (a remote node takes its next route, §14.3), and `onPeerLost()` reports `PeerLoss::Failed` if it was online.
+    When the message was a reply or a notification, the next change of each of its subscriptions says `"overflow": true` (§11).
     What it holds here as a client (its subscriptions, its file transfer, its token) stays: one message lost on a busy link isn't the peer gone, and a lost reply to a relayed chunk used to end the gateway's transfer on the remote mid-upload ("no upload in progress", measured on DEVKIT-R1, 172 KB into a relayed firmware image).
     A peer really gone ends them when NowTP reports it lost, or when they idle out (§4.6, §8).
   - `AuthFailed` (the peer holds another pairing key, or none): the same, with `PeerLoss::AuthFailed` and reason `auth_failed`, so an application can say "wrong pairing key" rather than "offline".
@@ -1456,6 +1457,7 @@ Subscriptions at different levels stay distinct (§13.1).
   The next one carries the missed changes merged with newer ones, plus `"overflow": true`.
   It is tried again after 50 ms, then after waits that double up to 2 s while it keeps failing (§15).
   The same flag follows when a transport reports a queued notification lost, and tells the client to re-read.
+  A change that nothing will send again (a forwarded subscription's, §14, or one the link had taken and lost: NowTP, §10.3) flags its own subscription's next change, whatever flag the client's next notification had, since that one's path may not cover it.
   A notification the heap can't hold four tries in a row (at 0, 50, 150 and 350 ms) goes, for an object, as an empty patch with the flag, `{"op": "change", "path": P, "body": {}, "overflow": true}`, and the subscription moves on: a change larger than any block the heap will have, such as a long list rendered whole into the patch, would otherwise wait for ever, its client hearing nothing.
   The client's re-read is a get, which streams (§10.1).
   A subscription to a single value (a list or an array itself) has no empty patch, and keeps waiting.

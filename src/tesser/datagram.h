@@ -386,7 +386,7 @@ private:
 
     // ---- datagram_peers.cpp: peers heard and lost ----------------------------
     void dropPeer(const PeerAddress& peer, PeerLoss reason);
-    void unreachable(const PeerAddress& peer);
+    void unreachable(const PeerAddress& peer, bool request);
     void checkAdvertisement(uint32_t now);
     bool deferLoss(const PeerAddress& peer);
     void dropDeferred(uint32_t now);

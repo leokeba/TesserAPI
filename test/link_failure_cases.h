@@ -137,4 +137,27 @@ TEST(link_refusal_of_a_call_already_failed) {
     CHECK_EQ(end.pendingCalls(), 0u);
 }
 
+// A notification the link reports undelivered: the subscription stays, and
+// its next one says that changes were lost (docs/DESIGN.md section 11). It
+// came without a word, and a client without a copy to compare never knew.
+TEST(link_undelivered_notification_overflows) {
+    remote_cases::Rig r;
+    CHECK(r.ask("{\"id\":1,\"op\":\"sub\",\"path\":\"/kitchen\",\"snapshot\":false}").find("\"ok\"") !=
+          std::string::npos);
+    cases::set(r.device.api, "/lamp/on", "true");
+    r.device.api.poll(1000);
+    CHECK_EQ(r.net.frames.size(), 1u);
+    r.net.frames.clear();
+    r.deviceEnd.sendFailed(addr(1), 0, SendFailure::Undelivered);
+    r.net.run();
+    CHECK_EQ(r.device.api.subscriptionCount(), 1u);
+    cases::set(r.device.api, "/lamp/brightness", "42");
+    r.device.api.poll(2000);
+    CHECK_EQ(r.net.frames.size(), 1u);
+    if (!r.net.frames.empty()) {
+        CHECK_EQ(r.net.frames[0].text,
+                 "{\"op\":\"change\",\"path\":\"/\",\"body\":{\"lamp\":{\"brightness\":42}},\"overflow\":true}");
+    }
+}
+
 }  // namespace link_failure_cases

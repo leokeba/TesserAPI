@@ -75,6 +75,13 @@ void EndpointServer::dropSubscriber(const PeerAddress& peer) {
     }
 }
 
+void EndpointServer::changesLost(const PeerAddress& peer) {
+    MutexGuard guard(subscribersMutex_);
+    for (PeerSubscriber* s : subscribers_) {
+        if (s->peer == peer && ep_.api_) ep_.api_->changesLost(s);
+    }
+}
+
 void EndpointServer::checkIdle() {
     if (idleCheck_.exchange(false)) dropIdleSubscribers(nullptr);
 }

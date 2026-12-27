@@ -70,6 +70,10 @@ struct Subscription {
     // "overflow" instead, and the client re-reads (docs/DESIGN.md
     // section 11, "Failure").
     uint8_t memoryRefusals = 0;
+    // Changes of this one were lost: its next change says "overflow".
+    // Subscriber::missed goes with the client's next notification, perhaps
+    // an event's or another path's, whose client reads that path again.
+    bool missed = false;
     // Forwarded below a remote node (docs/DESIGN.md section 14): the remote
     // node relays its changes; poll() leaves it alone.
     bool forwarded = false;
@@ -331,6 +335,9 @@ public:
     void dropSubscriptionsLocked(const Node& node);
     // How many subscriptions `subscriber` holds. Any task.
     size_t subscriptionsOf(const Subscriber* subscriber) const;
+    // The link lost a notification it had taken for `subscriber`: the next
+    // change of each of its subscriptions says "overflow".
+    void changesLost(const Subscriber* subscriber);
 
     // Used by the request handler and EventNode.
     // Status::Ok, or Busy when a limit is reached.

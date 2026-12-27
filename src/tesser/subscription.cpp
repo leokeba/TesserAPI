@@ -419,6 +419,13 @@ size_t Api::subscriptionsOf(const Subscriber* subscriber) const {
     return n;
 }
 
+void Api::changesLost(const Subscriber* subscriber) {
+    MutexGuard guard(mutex_);
+    for (Subscription& s : subs_) {
+        if (s.subscriber == subscriber) s.missed = true;
+    }
+}
+
 void Api::dropSubscriptionsLocked(const Node& node) {
     std::vector<Subscription> gone;
     for (size_t i = 0; i < subs_.size();) {
@@ -576,6 +583,7 @@ void Api::flush(Subscription& sub, uint32_t nowMs) {
         sub.subscriber->missed = false;  // this one says it
         closeEnvelope(msg, true, sub.ceiling);
         if (sub.subscriber->notifyOwned(std::move(msg), Delivery::Reliable)) {
+            sub.missed = false;
             sub.since = gen;
             sub.lastFlushMs = nowMs;
             sub.backoffMs = 0;
@@ -602,9 +610,10 @@ void Api::flush(Subscription& sub, uint32_t nowMs) {
         return;
     }
     sub.memoryRefusals = 0;
-    bool overflow = sub.subscriber->missed.exchange(false);
+    bool overflow = sub.subscriber->missed.exchange(false) || sub.missed;
     closeEnvelope(msg, overflow, sub.ceiling);
     if (sub.subscriber->notifyOwned(std::move(msg), Delivery::Reliable)) {
+        sub.missed = false;
         sub.since = gen;
         sub.lastFlushMs = nowMs;
         sub.backoffMs = 0;

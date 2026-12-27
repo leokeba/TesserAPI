@@ -313,7 +313,9 @@ void PeerTable::stopPresenting(const PeerAddress& peer) {
 // another; but what it holds here as a client (subscriptions, a file
 // transfer, its token) stays, as one lost frame on a busy link isn't the
 // peer gone (docs/DESIGN.md section 10.3).
-void DatagramEndpoint::unreachable(const PeerAddress& peer) {
+void DatagramEndpoint::unreachable(const PeerAddress& peer, bool request) {
+    // A reply, or a notification: its next ones tell the peer to read again.
+    if (!request) server_.changesLost(peer);
     mounts_.markOnline(peer, false);
     calls_.expire(0, true, &peer, Reason::SendFailed);
     bool wasHeard = false;

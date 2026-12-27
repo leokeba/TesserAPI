@@ -2208,6 +2208,32 @@ TEST(remote_self_loopback_other_device_sub_watches_upstream) {
         CHECK_EQ(client.last(), "{\"op\":\"change\",\"path\":\"/peers/peerx/peers/gw/led\",\"body\":8}");
 }
 
+// A relayed change a client couldn't take is gone (nothing sends it again):
+// "overflow" goes with the next change of the same subscription, not only
+// with whatever the client gets next, whose path doesn't cover it.
+TEST(remote_lost_change_flagged_on_its_path) {
+    Rig r;
+    subscription_cases::FakeSubscriber sub;
+    subscribeWaiting(r, &sub, "/kitchen/lamp");
+    subscription_cases::request(r.gateway, &sub, tesser::Op::Subscribe, "/");
+    auto change = [&](const char* path, const char* value, uint32_t at) {
+        cases::set(r.device.api, path, value);
+        r.device.api.poll(at);
+        r.net.run();
+    };
+    sub.failNext = 1;
+    change("/lamp/on", "true", 1000);
+    cases::set(r.gateway, "/local", "2");
+    r.gateway.poll(1000);
+    CHECK(sub.last().find("\"local\":2") != std::string::npos);
+    CHECK(sub.last().find("\"overflow\":true") != std::string::npos);
+    change("/lamp/brightness", "42", 2000);
+    CHECK_EQ(sub.last(), "{\"op\":\"change\",\"path\":\"/kitchen/lamp\",\"body\":{\"brightness\":42},\"overflow\":true}");
+    change("/lamp/brightness", "43", 3000);
+    CHECK_EQ(sub.last(), "{\"op\":\"change\",\"path\":\"/kitchen/lamp\",\"body\":{\"brightness\":43}}");
+    r.gateway.dropSubscriber(&sub);
+}
+
 // A renewal ends the old subscription, then takes it again. With the
 // endpoint's calls all but one in use (peers slow to answer), the unsubscribe
 // went and the subscribe didn't: the device had no subscription left, and the

@@ -127,7 +127,7 @@ void notifyChange(Subscription& sub, const std::function<void(JsonWriter&)>& bod
     // Under the floor, even a small one: its allocations, unchecked under
     // 256 bytes, are what aborts on a heap taken by something else.
     if (!heapAbove(0)) {
-        sub.subscriber->missed = true;
+        sub.subscriber->missed = sub.missed = true;
         return;
     }
     std::string msg;
@@ -144,7 +144,7 @@ void notifyChange(Subscription& sub, const std::function<void(JsonWriter&)>& bod
         m.key("as");
         m.string(toString(sub.ceiling));
     }
-    if (sub.subscriber->missed.exchange(false)) {
+    if (sub.subscriber->missed.exchange(false) || sub.missed) {
         m.key("overflow");
         m.boolean(true);
     }
@@ -154,7 +154,10 @@ void notifyChange(Subscription& sub, const std::function<void(JsonWriter&)>& bod
     // built for this one subscriber and goes to it alone: it is handed over
     // (Subscriber::notifyOwned(), DESIGN 15), as the API's own change
     // notifications are, rather than copied before its bytes are reserved.
-    if (!m.ok() || !sub.subscriber->notifyOwned(std::move(msg), Delivery::Reliable)) sub.subscriber->missed = true;
+    // Kept on this subscription too: the client's next notification may be
+    // another path's.
+    sub.missed = !m.ok() || !sub.subscriber->notifyOwned(std::move(msg), Delivery::Reliable);
+    if (sub.missed) sub.subscriber->missed = true;
 }
 
 // The answer to an unsubscribe is never read: one named no-op for all of them.
@@ -897,7 +900,7 @@ void UpstreamCache::answered(RemoteContext node, const std::string& rest, Access
                 notifyChange(sub, [&](JsonWriter& w) { writeSnapshot(w, copy, sub); });
             }
             // Its next notification says so ("overflow"), and it reads again.
-            if (missed && sub.changes) sub.subscriber->missed = true;
+            if (missed && sub.changes) sub.missed = true;
             anyLeft = true;
             return true;
         });

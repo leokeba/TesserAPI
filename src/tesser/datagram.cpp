@@ -191,7 +191,7 @@ bool DatagramEndpoint::process() {
         } else if (f.failure == SendFailure::AuthFailed) {
             dropPeer(f.peer, PeerLoss::AuthFailed);
         } else {
-            unreachable(f.peer);
+            unreachable(f.peer, f.callId != 0);
         }
         worked = true;
     }
