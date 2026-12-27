@@ -265,6 +265,26 @@ TEST(remote_upstream_follows_subscribers) {
     CHECK_EQ(r.device.api.subscriptionCount(), 0u);
 }
 
+// A wide subscriber leaves, and before the narrower upstream subscription is
+// answered another wide one joins (a page reloaded beside a narrower client):
+// answered from the copy still held, it never heard of what the narrower
+// subscription left out.
+TEST(remote_upstream_widened_while_narrowing) {
+    Rig r;
+    subscription_cases::FakeSubscriber narrow, page, reloaded;
+    subscribeWaiting(r, &narrow, "/kitchen/lamp", cases::keys("on"));
+    subscribeWaiting(r, &page, "/kitchen/lamp");
+    r.gateway.dropSubscriber(&page);  // the narrower request is on its way
+    CHECK_EQ(subscribeWaiting(r, &reloaded, "/kitchen/lamp"), "{\"on\":false,\"brightness\":128,\"label\":\"desk\"}");
+    cases::set(r.device.api, "/lamp/brightness", "50");
+    r.device.api.poll(1000);
+    r.net.run();
+    CHECK_EQ(reloaded.last(), "{\"op\":\"change\",\"path\":\"/kitchen/lamp\",\"body\":{\"brightness\":50}}");
+    CHECK_EQ(narrow.messages.size(), 0u);
+    CHECK_EQ(r.gateway.pending(), 0);
+    CHECK_EQ(r.device.api.subscriptionCount(), 1u);
+}
+
 // A forwarded subscription's copy gives back its unused slot pool:
 // JsonVariant::set() grows the document's pool to the whole state and never
 // shrinks it (a pool is ARDUINOJSON_POOL_CAPACITY slots: 4096 B on the

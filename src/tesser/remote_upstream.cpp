@@ -602,8 +602,11 @@ void UpstreamCache::subscribe(RemoteContext node, Api& api, const Request& req, 
     {
         MutexGuard guard(mutex_);
         Upstream* u = find(rest, level);
-        if (u && u->ready && covers(u->copySpec, specOf(sub))) {
+        // Not from a copy about to narrow: with a request in flight that
+        // leaves out what this one needs, it waits for a wider one.
+        if (u && u->ready && covers(u->copySpec, specOf(sub)) && (!u->subscribing || covers(u->sent, specOf(sub)))) {
             // Shared: the snapshot comes from the copy, right away.
+            need(*u, want);  // narrowed since, and not sent yet: wide again
             JsonWriter w(reply.begin(Status::Ok));
             if (sub.snapshot) {
                 writeSnapshot(w, u->copy.as<JsonVariantConst>(), sub);
