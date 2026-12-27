@@ -2333,6 +2333,39 @@ TEST(remote_renewed_once_a_lost_peer_is_back) {
     if (!r.lines.out.empty()) CHECK(r.lines.out[0].find("\"brightness\":42") != std::string::npos);
 }
 
+// Renewals of what a page follows on a device that is away take two calls
+// each, for as long as it is away: four of them held all the endpoint's
+// calls, and a gateway's other devices were answered busy (unreachable).
+TEST(remote_offline_peer_leaves_calls_to_others) {
+    Rig r;
+    int id = 1;
+    for (const char* p : {"/kitchen/lamp", "/kitchen/config", "/kitchen/button", "/kitchen"}) {
+        CHECK(r.ask("{\"id\":" + std::to_string(id++) + ",\"op\":\"sub\",\"path\":\"" + p + "\"}").find("\"ok\"") !=
+              std::string::npos);
+    }
+    r.net.setLinkDown(addr(1), addr(2), true);
+    r.gatewayEnd.forgetPeer(addr(2));
+    size_t most = 0;
+    for (int s = 0; s < 60; s++) {
+        r.net.clock += 1000;
+        r.net.run();
+        if (r.gatewayEnd.pendingCalls() > most) most = r.gatewayEnd.pendingCalls();
+    }
+    // A probe, and one renewal's two.
+    CHECK(most <= 3);
+    // Back: every one is taken again at once.
+    r.net.setLinkDown(addr(1), addr(2), false);
+    r.deviceEnd.forgetPeer(addr(1));
+    r.deviceEnd.process();
+    r.net.clock += 3000;
+    r.net.run();
+    r.gatewayEnd.peerSeen(addr(2), "kitchen", 1);
+    r.net.run();
+    r.net.clock += 2000;
+    r.net.run();
+    CHECK_EQ(r.device.api.subscriptionCount(), 4u);
+}
+
 TEST(remote_renewals_are_deadlines) {
     Rig r;
     constexpr uint32_t none = 1000000;

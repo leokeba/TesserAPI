@@ -106,7 +106,7 @@ public:
     // Subscribes the mirror when due, by `current`, the route in use.
     void refreshMirror(RemoteContext node, const RemoteRoute& current, uint32_t nowMs);
     // When renew() or refreshMirror() next has something to do.
-    void nextTick(Deadline& d) const;
+    void nextTick(Deadline& d, bool online) const;
     // `by` forgot `peer`, which reaches the node: what it was subscribed to
     // there is gone.
     void forgotten(const DatagramEndpoint& by, const PeerAddress& peer);
@@ -166,6 +166,7 @@ private:
     };
     // Under mutex_.
     Upstream* find(std::string_view rest, Access level);
+    Upstream* nextOffline() const;
     // The union of the needs of `local`'s subscribers at `level`, plus `extra`'s.
     UpstreamSpec wanted(RemoteContext node, const std::string& local, Access level, const Subscription* extra);
     static void need(Upstream& u, UpstreamSpec want) {

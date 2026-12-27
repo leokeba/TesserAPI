@@ -289,6 +289,7 @@ void UpstreamCache::renew(RemoteContext node, uint32_t nowMs) {
     uint32_t callTimeout = node.timeoutMs();
     if (!callTimeout && haveCur) callTimeout = cur.endpoint->timeoutMs();
     uint32_t bound = holdBoundMs(callTimeout);
+    bool online = node.online();
     {
         MutexGuard guard(mutex_);
         for (auto& u : upstreams_) {
@@ -320,12 +321,22 @@ void UpstreamCache::renew(RemoteContext node, uint32_t nowMs) {
                 }
                 u->oldRoutes = std::move(kept);
             }
-            if (u->subscribing || !u->ready) continue;
+            if (!online || u->subscribing || !u->ready) continue;
             uint32_t every = u->stale ? 2000 : refreshMs_;
             if (nowMs - u->lastSubscribeMs < every) continue;
             u->subscribing = true;
             u->lastSubscribeMs = nowMs;
             renew.push_back(Renewal{u->rest, u->level, u->interval});
+        }
+        // Away: one at a time, the oldest first. Each takes two calls until
+        // it fails, and all of them would leave the endpoint none for its
+        // other peers. The rest go once it is back.
+        if (Upstream* u = online ? nullptr : nextOffline()) {
+            if (nowMs - u->lastSubscribeMs >= (u->stale ? 2000 : refreshMs_)) {
+                u->subscribing = true;
+                u->lastSubscribeMs = nowMs;
+                renew.push_back(Renewal{u->rest, u->level, u->interval});
+            }
         }
     }
     for (const auto& e : expired) {
@@ -334,6 +345,18 @@ void UpstreamCache::renew(RemoteContext node, uint32_t nowMs) {
     for (auto& r : renew) {
         if (!send(node, r.rest, r.level, r.interval, true)) unsent(r.rest, r.level);
     }
+}
+
+// Under mutex_: the upstream renewed next while the node is offline; none
+// while one is in flight.
+UpstreamCache::Upstream* UpstreamCache::nextOffline() const {
+    Upstream* next = nullptr;
+    for (auto& u : upstreams_) {
+        if (!u->ready) continue;
+        if (u->subscribing) return nullptr;
+        if (!next || static_cast<int32_t>(u->lastSubscribeMs - next->lastSubscribeMs) < 0) next = u.get();
+    }
+    return next;
 }
 
 // The endpoint forgot the peer (it restarted, or was silent too long), and
@@ -346,10 +369,11 @@ void UpstreamCache::forgotten(const DatagramEndpoint& by, const PeerAddress& pee
     if (mirror_) copyWhole_ = false;
 }
 
-void UpstreamCache::nextTick(Deadline& d) const {
+void UpstreamCache::nextTick(Deadline& d, bool online) const {
     MutexGuard guard(mutex_);
+    const Upstream* away = online ? nullptr : nextOffline();
     for (auto& u : upstreams_) {
-        if (u->ready && !u->subscribing) d.at(u->lastSubscribeMs + (u->stale ? 2000 : refreshMs_));
+        if (u->ready && !u->subscribing && (online || u.get() == away)) d.at(u->lastSubscribeMs + (u->stale ? 2000 : refreshMs_));
         // A held old route expires within its bound (at most one renewal
         // retry, 2 s); wake then even while its renewal is in flight, so
         // renew() can drop it (a shorter call timeout wakes earlier, on

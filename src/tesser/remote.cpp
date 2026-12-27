@@ -506,7 +506,7 @@ void RemoteNode::nextTick(const DatagramEndpoint& by, Deadline& d) const {
     if (!route(cur) || cur.endpoint != &by) return;
     if (routes_.unobserved(cur, online())) d.in(0);
     routes_.nextProbe(d);
-    if (detail::UpstreamCache* u = upstreamIf()) u->nextTick(d);
+    if (detail::UpstreamCache* u = upstreamIf()) u->nextTick(d, online());
     detail::SetStream* stream = setsIf();
     if (stream && stream->waiting()) d.in(DatagramEndpoint::kRetryMs);
 }
