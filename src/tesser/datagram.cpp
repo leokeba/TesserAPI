@@ -165,6 +165,28 @@ bool DatagramEndpoint::queue(Incoming&& msg) {
     return true;
 }
 
+// The next message to handle. A peer whose replies wait for the link has its
+// requests wait too, rather than add to them; its replies and notifications
+// don't, and a full queue is worked off all the same.
+bool DatagramEndpoint::next(Incoming& msg) {
+    MutexGuard guard(mutex_);
+    bool wait = queue_.size() < options_.queueLimit && !server_.outbox().empty();
+    stalled_ = 0;
+    for (size_t i = 0; i < queue_.size(); i++) {
+        if (wait && server_.outbox().waiting(queue_[i].from)) {
+            std::string_view op;
+            if (jsonMember(queue_[i].view(), "op", op) && op != "\"change\"" && op != "\"event\"") {
+                stalled_++;
+                continue;
+            }
+        }
+        msg = std::move(queue_[i]);
+        queue_.erase(queue_.begin() + static_cast<std::ptrdiff_t>(i));
+        return true;
+    }
+    return false;
+}
+
 bool DatagramEndpoint::process() {
     bool worked = false;
     std::vector<std::pair<PeerAddress, PeerLoss>> lost;
@@ -195,6 +217,7 @@ bool DatagramEndpoint::process() {
         }
         worked = true;
     }
+    if (server_.outbox().flush()) worked = true;
     if (mounts_.applySeen()) worked = true;
     // Discovery groups: a change, or nodes in use that had to stay.
     bool requery = false, recheck = mounts_.takeRecheck();
@@ -220,12 +243,7 @@ bool DatagramEndpoint::process() {
     }
     for (;;) {
         Incoming msg;
-        {
-            MutexGuard guard(mutex_);
-            if (queue_.empty()) break;
-            msg = std::move(queue_.front());
-            queue_.erase(queue_.begin());
-        }
+        if (!next(msg)) break;
         mounts_.markOnline(msg.from, true);
         handle(msg);
         worked = true;
@@ -251,10 +269,11 @@ bool DatagramEndpoint::process() {
 void DatagramEndpoint::nextTick(Deadline& d) {
     {
         MutexGuard guard(mutex_);
-        if (!queue_.empty() || !lostPeers_.empty() || !unheardPeers_.empty() || !failures_.empty() ||
+        if (queue_.size() > stalled_ || !lostPeers_.empty() || !unheardPeers_.empty() || !failures_.empty() ||
             mounts_.seenWaiting() || refilter_) {
             d.in(0);
         }
+        if (stalled_ || !server_.outbox().empty()) d.in(kRetryMs);
         if (refilterRetry_) d.at(refilterRetryAt_);
         calls_.nextTick(d);
         for (const detail::PeerTable::Peer& k : peers_.peers()) {

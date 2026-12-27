@@ -276,7 +276,7 @@ TEST(relay_part_refused_goes_again_at_half) {
     Rig* rig = nullptr;
     Rig r(nullptr, [&](const tesser::PeerAddress& to, std::string m, tesser::Delivery d) {
         sent.push_back(m.substr(m.find(',') + 1));
-        return rig->net.sender(addr(1))(to, m, d);
+        return rig->net.sender(addr(1))(to, std::string(m), d);
     });
     rig = &r;
     r.device.api.config().maxRequestBody = 4096;  // the chunk would go as one part
@@ -351,7 +351,7 @@ TEST(relay_part_busy_when_the_send_queue_is_full) {
             if (queued + m.size() > cap) return false;  // the queue is full: the link refuses
             queued += m.size();
         }
-        return rig->net.sender(addr(1))(to, m, d);
+        return rig->net.sender(addr(1))(to, std::string(m), d);
     });
     rig = &r;
     // The opening squeezes into the queue's last room: the transfer is open.
@@ -1428,7 +1428,7 @@ TEST(relay_envelopes_on_the_wire) {
     Rig* rig = nullptr;
     Rig r(nullptr, [&](const tesser::PeerAddress& to, std::string m, tesser::Delivery d) {
         sent.push_back(m.substr(m.find(',') + 1));  // after the call's id
-        return rig->net.sender(addr(1))(to, m, d);
+        return rig->net.sender(addr(1))(to, std::string(m), d);
     });
     rig = &r;
     r.dir.reset(new file_cases::Dir(r.device.api));

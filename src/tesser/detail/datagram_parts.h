@@ -298,6 +298,39 @@ private:
     Signal unpinned_;  // given as pins go, for removeRemote()
 };
 
+// Replies the link had no room for: its queue to their peer was full, of
+// other replies or notifications. Kept, in order, until process() gets them
+// out, or their client has given up. Meanwhile that peer's notifications are
+// missed (the next one says so) rather than overtake a snapshot, and its
+// requests wait. Shared with deferred replies, which may come from any task
+// and outlive the endpoint.
+class Outbox {
+public:
+    struct Reply {
+        PeerAddress to;
+        std::string text;  // or `owned`, for the link that takes buffers
+        Bytes owned;
+        uint32_t until = 0;
+        size_t size() const { return owned.data() ? owned.size() : text.size(); }
+    };
+
+    explicit Outbox(DatagramEndpoint& endpoint) : ep_(&endpoint) {}
+    bool waiting(const PeerAddress& peer) const;
+    bool empty() const;
+    // Any task. Dropped, and counted, past the limits (Options::queueLimit,
+    // queueBytes) or without an endpoint.
+    void keep(Reply&& reply);
+    // From process(): sends what there is room for; true if any went.
+    bool flush();
+    void drop(const PeerAddress& peer);  // from process()
+    void close();                        // the endpoint goes
+
+private:
+    mutable Mutex mutex_{kRankOutbox, "endpoint outbox"};
+    DatagramEndpoint* ep_;
+    std::vector<Reply> replies_;  // only process() removes any
+};
+
 // Serving peers: their requests, subscriptions, file transfers and tokens.
 class EndpointServer {
 public:
@@ -316,6 +349,8 @@ public:
     void dropFiles(const PeerAddress* peer, uint32_t now);
     size_t fileSessions() const { return files_.size(); }
     size_t subscribers() const;
+    // Replies waiting for room on the link.
+    Outbox& outbox() const { return *outbox_; }
     // `peer`'s subscriber goes, with its subscriptions.
     void dropSubscriber(const PeerAddress& peer);
     // A message the link had taken for `peer` was lost (Api::changesLost()).
@@ -371,6 +406,7 @@ private:
     void dropIdleSubscribers(const Subscriber* only);
 
     DatagramEndpoint& ep_;
+    std::shared_ptr<Outbox> outbox_;
     mutable Mutex subscribersMutex_{kRankSubscribers, "endpoint subscribers"};  // taken before the API lock, never after
     std::vector<PeerSubscriber*> subscribers_;
     std::atomic<bool> idleCheck_{false};  // a subscriber kept for a queued request

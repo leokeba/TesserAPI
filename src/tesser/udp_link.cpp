@@ -173,7 +173,7 @@ UdpLink::UdpLink(Api* api, PartsFn send, DatagramEndpoint::ClockFn clock, Option
       reassembly_("udp reassembly", options.reassemblyBytes, options.reassemblyBytesPerPeer),
       endpoint_(
           api, TransportKind::Udp,
-          [this](const PeerAddress& to, std::string m, Delivery d) { return sendMessage(to, std::move(m), d); },
+          [this](const PeerAddress& to, std::string&& m, Delivery d) { return sendMessage(to, std::move(m), d); },
           std::move(clock), withLink(endpointOptions, options)),
       api_(api) {
     if (options_.fragmentSize < 64) options_.fragmentSize = 64;
@@ -329,8 +329,11 @@ void UdpLink::transmit(const PeerAddress& to, uint32_t id, const std::string& da
     }
 }
 
-bool UdpLink::sendMessage(const PeerAddress& to, std::string message, Delivery delivery) {
-    if (!running_ || message.size() > options_.maxMessage) return false;
+bool UdpLink::sendMessage(const PeerAddress& to, std::string&& message, Delivery delivery) {
+    if (!running_ || message.size() > options_.maxMessage) {
+        message.clear();  // never: only a full link is worth another try
+        return false;
+    }
     size_t size = options_.fragmentSize;
     uint8_t count = static_cast<uint8_t>(message.empty() ? 1 : (message.size() + size - 1) / size);
     // Broadcasts can't be acknowledged; LatestOnly and a probe go once too.

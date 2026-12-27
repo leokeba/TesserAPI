@@ -23,28 +23,127 @@ namespace {
 // link's send is copied: a deferred reply can outlast this call.
 struct ReplySender {
     SendFn send;
+    std::shared_ptr<Outbox> outbox;
     PeerAddress to;
     bool silent;
     void operator()(std::string& m) const {
-        if (send && !silent) send(to, std::move(m), Delivery::Reliable);
+        if (!send || silent || m.empty()) return;
+        // Behind those already waiting, else at once.
+        if (!outbox->waiting(to) && (send(to, std::move(m), Delivery::Reliable) || m.empty())) return;
+        Outbox::Reply r;
+        r.to = to;
+        r.text = std::move(m);
+        outbox->keep(std::move(r));
     }
 };
 
 }  // namespace
 
-EndpointServer::EndpointServer(DatagramEndpoint& endpoint) : ep_(endpoint) {}
-EndpointServer::~EndpointServer() = default;
+bool Outbox::waiting(const PeerAddress& peer) const {
+    MutexGuard guard(mutex_);
+    for (const Reply& r : replies_) {
+        if (r.to == peer) return true;
+    }
+    return false;
+}
+
+bool Outbox::empty() const {
+    MutexGuard guard(mutex_);
+    return replies_.empty();
+}
+
+void Outbox::keep(Reply&& reply) {
+    bool kept = false;
+    {
+        MutexGuard guard(mutex_);
+        if (!ep_) return;
+        size_t bytes = reply.size();
+        for (const Reply& r : replies_) bytes += r.size();
+        const DatagramTypes::Options& o = ep_->options_;
+        if (replies_.empty() || (replies_.size() < o.queueLimit && (!o.queueBytes || bytes <= o.queueBytes))) {
+            reply.until = ep_->now() + o.timeoutMs;
+            replies_.push_back(std::move(reply));
+            kept = true;
+            ep_->wake();
+        }
+    }
+    if (kept) return;
+    MutexGuard guard(ep_->mutex_);
+    ep_->stats_.dropped++;
+}
+
+// The link is called without the lock: it takes its own, which it may hold
+// when it answers a request busy.
+bool Outbox::flush() {
+    bool sent = false;
+    std::vector<PeerAddress> full;
+    for (size_t i = 0;;) {
+        Reply r;
+        {
+            MutexGuard guard(mutex_);
+            if (i >= replies_.size()) break;
+            Reply& at = replies_[i];
+            if (static_cast<int32_t>(ep_->now() - at.until) >= 0) {
+                replies_.erase(replies_.begin() + static_cast<std::ptrdiff_t>(i));
+                continue;
+            }
+            bool skip = false;
+            for (const PeerAddress& p : full) skip = skip || p == at.to;
+            if (skip) {
+                i++;
+                continue;
+            }
+            // Its entry stays while it goes, so nothing overtakes it.
+            r.to = at.to;
+            r.text.swap(at.text);
+            r.owned = std::move(at.owned);
+        }
+        bool owned = r.owned.data() != nullptr;
+        bool ok = owned ? ep_->ownedSend_(r.to, std::move(r.owned), Delivery::Reliable)
+                        : ep_->send_(r.to, std::move(r.text), Delivery::Reliable);
+        bool again = !ok && (owned ? r.owned.data() != nullptr : !r.text.empty());
+        MutexGuard guard(mutex_);
+        if (again) {
+            full.push_back(r.to);
+            replies_[i].text.swap(r.text);
+            replies_[i].owned = std::move(r.owned);
+            i++;
+        } else {
+            replies_.erase(replies_.begin() + static_cast<std::ptrdiff_t>(i));
+            sent = sent || ok;
+        }
+    }
+    return sent;
+}
+
+void Outbox::drop(const PeerAddress& peer) {
+    MutexGuard guard(mutex_);
+    for (size_t i = replies_.size(); i-- > 0;) {
+        if (replies_[i].to == peer) replies_.erase(replies_.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+}
+
+void Outbox::close() {
+    MutexGuard guard(mutex_);
+    ep_ = nullptr;
+    replies_.clear();
+}
+
+EndpointServer::EndpointServer(DatagramEndpoint& endpoint)
+    : ep_(endpoint), outbox_(std::make_shared<Outbox>(endpoint)) {}
+EndpointServer::~EndpointServer() { outbox_->close(); }
 
 bool EndpointServer::PeerSubscriber::notify(const std::string& message, Delivery delivery) {
     DatagramEndpoint& ep = server_.ep_;
     if (ep.options_.maxMessage && message.size() > ep.options_.maxMessage) return false;
-    return ep.send_ && ep.send_(peer, message, delivery);
+    // Not before a reply that waits: a snapshot may be older.
+    return ep.send_ && !server_.outbox_->waiting(peer) && ep.send_(peer, std::string(message), delivery);
 }
 
 bool EndpointServer::PeerSubscriber::notifyOwned(std::string&& message, Delivery delivery) {
     DatagramEndpoint& ep = server_.ep_;
     if (ep.options_.maxMessage && message.size() > ep.options_.maxMessage) return false;
-    return ep.send_ && ep.send_(peer, std::move(message), delivery);
+    return ep.send_ && !server_.outbox_->waiting(peer) && ep.send_(peer, std::move(message), delivery);
 }
 
 bool EndpointServer::PeerSubscriber::recheckLevel(Access& level) {
@@ -125,8 +224,13 @@ void EndpointServer::ownReplies(EnvelopeReply& reply, const PeerAddress& to, boo
     if (!ep_.ownedSend_) return;
     DatagramTypes::OwnedSendFn fn = ep_.ownedSend_;
     reply.sendOwned(
-        [fn, to, silent](Bytes& m) {
-            if (!silent) fn(to, std::move(m), Delivery::Reliable);
+        [fn, outbox = outbox_, to, silent](Bytes& m) {
+            if (silent || !m.data()) return;
+            if (!outbox->waiting(to) && (fn(to, std::move(m), Delivery::Reliable) || !m.data())) return;
+            Outbox::Reply r;
+            r.to = to;
+            r.owned = std::move(m);
+            outbox->keep(std::move(r));
         },
         ep_.ownedSlack_);
 }
@@ -183,11 +287,7 @@ void EndpointServer::reject(const PeerAddress& from, JsonDocument& doc, bool bro
             id.length = raw.size();
         }
     }
-    PeerAddress to = from;
-    DatagramTypes::SendFn send = ep_.send_;
-    EnvelopeReply reply(id, 0, [send, to](std::string& m) {
-        if (send) send(to, std::move(m), Delivery::Reliable);
-    });
+    EnvelopeReply reply(id, 0, ReplySender{ep_.send_, outbox_, from, false});
     writeError(reply, status, reason, std::string_view(), message);
 }
 
@@ -270,7 +370,7 @@ void EndpointServer::serve(JsonObjectConst env, const Incoming& msg) {
     }
     // A broadcast request without an id is never answered.
     bool silent = msg.broadcast && call.id.length == 0;
-    EnvelopeReply reply(call.id, ep_.replyLimitFor(msg.from), ReplySender{ep_.send_, msg.from, silent});
+    EnvelopeReply reply(call.id, ep_.replyLimitFor(msg.from), ReplySender{ep_.send_, outbox_, msg.from, silent});
     ownReplies(reply, msg.from, silent);
     if (call.failed(reply)) return;
     if (call.kind == Kind::File) {

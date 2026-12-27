@@ -1126,6 +1126,11 @@ tesser::NowTpTransport now(api, transport, /*port*/ 84);
   - `Rejected` (the peer has no listener on the port, or the message is too large): only the request that carried it fails, with `internal` and reason `rejected` (its id is read from the envelope, `callIdOf()`, before the message goes to NowTP, for one built in NowTP's buffer too); a refused reply or notification changes nothing.
     The peer stays online.
   - `QueueFull`, returned by `send()` itself (NowTP keeps a queue per destination), is a full buffer, not a failure: the request isn't sent (`busy`), and a streamed set waits for the next `process()`.
+    A reply waits too (`detail::Outbox`): the link leaves the message with the endpoint (`SendFn` returns false without emptying it; for a reply in NowTP's buffer, `SendOptions::keepWhenFull`, NowTP af5fb44 and later), and `process()` sends it again every `kRetryMs` until it goes, its peer is forgotten, or `Options::timeoutMs` has passed and its client has given up.
+    While a peer's reply waits, its next requests stay in the incoming queue (unless that is full), so replies don't pile up, and its notifications are missed (the next one says `"overflow": true`) rather than overtake a snapshot.
+    At most `Options::queueLimit` replies and `queueBytes` bytes wait; past that a reply is dropped and counted (`Stats::dropped`).
+    Dropped at once before, a reply was lost whenever four messages were already waiting for its peer: a display that subscribed to a node and read two of its pages in the same moment waited 3 s for one of them, then showed "didn't answer".
+    UDP's queue (`UdpLink::Options::maxOutgoing`) is treated the same.
   - Any other link can do the same from its own completion callback.
 - **Discovery:** `advertise()` puts `{"tesser": <port>, "schema": "<schemaHash>", "v": 2, "max": <maxMessage>}` (`v`: the protocol, §10.1.2; `max`: the endpoint's `Options::maxMessage`, the largest message it takes, §14.1) into NowTP discovery metadata, and `parseAdvertisement()` reads it, so clients can tell TesserAPI nodes apart and keep a cached schema while its hash (`Api::schemaHash()`, FNV-1a of the full schema) is unchanged.
   `peerEvent()` takes NowTP's peer events, and `mountPeers()` mounts the TesserAPI peers it reports (§14.1).

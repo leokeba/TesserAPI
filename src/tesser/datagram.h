@@ -83,7 +83,8 @@ public:
     // A link that sends from a malloc()ed buffer it takes over (NowTP's
     // sendBuffer()): replies are built in one, `slack` bytes spare at its
     // end, and handed over whole rather than copied (docs/DESIGN.md
-    // section 15). `fn` takes the buffer in every case. Before begin().
+    // section 15). `fn` leaves the buffer only when the link is full
+    // (OwnedSendFn). Before begin().
     void setOwnedSend(OwnedSendFn fn, size_t slack) {
         ownedSend_ = std::move(fn);
         ownedSlack_ = slack;
@@ -366,6 +367,7 @@ private:
     friend class detail::CallTable;
     friend class detail::Mounter;
     friend class detail::EndpointServer;
+    friend class detail::Outbox;
     using Incoming = detail::Incoming;
 
     struct Failure {
@@ -378,6 +380,7 @@ private:
     void handle(Incoming& msg);
     void handleNotification(JsonObjectConst envelope, const Incoming& msg, std::string_view text);
     bool queue(Incoming&& msg);
+    bool next(Incoming& msg);
     static Options checked(Options o);
     // Holds `len` bytes from `from` in incoming_ (`heap`: about to be
     // allocated); empty, with a busy reply to a request, when refused.
@@ -414,6 +417,7 @@ private:
 
     mutable Mutex mutex_{kRankEndpoint, "endpoint"};
     std::vector<Incoming> queue_;  // a vector: an empty deque allocates
+    size_t stalled_ = 0;           // of those, left for a peer whose replies wait (process())
     std::vector<std::pair<PeerAddress, PeerLoss>> lostPeers_;  // forgetPeer() → process()
     std::vector<PeerAddress> unheardPeers_;                    // linkLost() → process()
     std::vector<Failure> failures_;                            // sendFailed() → process()

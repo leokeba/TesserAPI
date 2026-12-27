@@ -376,7 +376,7 @@ TEST(upload_relayed_busy_retries) {
             refuseOpen--;
             return false;
         }
-        return rig->net.sender(addr(1))(to, m, d);
+        return rig->net.sender(addr(1))(to, std::string(m), d);
     });
     rig = &r;
     Jobs j;

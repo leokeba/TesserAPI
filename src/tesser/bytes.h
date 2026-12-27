@@ -33,6 +33,15 @@ public:
     Bytes& operator=(const Bytes&) = delete;
     ~Bytes() { free(data_); }
 
+    // Takes over a malloc()ed buffer of `cap` bytes, `len` of them used.
+    static Bytes adopt(char* data, size_t len, size_t cap) {
+        Bytes b;
+        b.data_ = data;
+        b.len_ = len;
+        b.cap_ = cap;
+        return b;
+    }
+
     const char* data() const { return data_; }
     size_t size() const { return len_; }
     size_t capacity() const { return cap_; }

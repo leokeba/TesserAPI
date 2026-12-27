@@ -347,6 +347,7 @@ void DatagramEndpoint::dropPeer(const PeerAddress& peer, PeerLoss reason) {
         }
         for (RemoteNode* r : remotes.nodes) r->peerForgotten(*this, peer);
     }
+    server_.outbox().drop(peer);
     server_.dropFiles(&peer, 0);
     bool wasHeard = false;
     bool known = false;

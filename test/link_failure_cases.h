@@ -12,6 +12,9 @@
 namespace link_failure_cases {
 
 using datagram_cases::addr;
+using datagram_cases::Net;
+using datagram_cases::Result;
+using tesser::DatagramEndpoint;
 using tesser::PeerLoss;
 using tesser::SendFailure;
 using tesser::Status;
@@ -158,6 +161,163 @@ TEST(link_undelivered_notification_overflows) {
         CHECK_EQ(r.net.frames[0].text,
                  "{\"op\":\"change\",\"path\":\"/\",\"body\":{\"lamp\":{\"brightness\":42}},\"overflow\":true}");
     }
+}
+
+// Replies the link has no room for (NowTP keeps 4 messages per peer: a
+// snapshot, a few changes and it is full) were dropped, and the client waited
+// out its timeout. They wait for room now (docs/DESIGN.md section 10.3).
+struct FullLink {
+    cases::Device dev;
+    Net net;
+    DatagramEndpoint server{&dev.api, tesser::TransportKind::NowTP, net.sender(addr(2)), net.clockFn()};
+
+    void ask(const std::string& text) { server.receive(addr(1), text.data(), text.size(), true); }
+    void get(int id) { ask("{\"id\":" + std::to_string(id) + ",\"op\":\"get\",\"path\":\"/lamp/on\"}"); }
+    void tick() {
+        net.clock += DatagramEndpoint::kRetryMs;
+        server.process();
+    }
+    std::string sent() {
+        std::string all;
+        for (auto& f : net.frames) all += f.text + "\n";
+        net.frames.clear();
+        return all;
+    }
+};
+
+TEST(link_full_reply_waits) {
+    FullLink r;
+    r.net.room = 1;
+    r.get(1);
+    r.get(2);
+    r.get(3);
+    r.server.process();
+    CHECK_EQ(r.sent(), "{\"id\":1,\"status\":\"ok\",\"body\":false}\n");
+    // The second waits for the link; the third isn't even read, so that
+    // replies don't pile up. Neither has the worker spin meanwhile.
+    CHECK_EQ(r.server.stats().requests, 2u);
+    CHECK_EQ(r.server.nextDelayMs(1000), DatagramEndpoint::kRetryMs);
+    r.tick();
+    CHECK_EQ(r.sent(), "");
+    r.net.room = -1;
+    r.tick();
+    CHECK_EQ(r.sent(), "{\"id\":2,\"status\":\"ok\",\"body\":false}\n{\"id\":3,\"status\":\"ok\",\"body\":false}\n");
+    CHECK_EQ(r.server.nextDelayMs(1000), 1000u);
+    CHECK_EQ(r.server.stats().dropped, 0u);
+}
+
+TEST(link_full_reply_waits_in_its_buffer) {
+    FullLink r;
+    bool full = true;
+    std::vector<std::string> got;
+    r.server.setOwnedSend(
+        [&](const tesser::PeerAddress&, tesser::Bytes&& m, tesser::Delivery) {
+            if (full) return false;
+            tesser::Bytes taken = std::move(m);
+            got.emplace_back(taken.data(), taken.size());
+            return true;
+        },
+        32);
+    r.get(1);
+    r.server.process();
+    CHECK(got.empty());
+    full = false;
+    r.tick();
+    CHECK_EQ(got.size(), 1u);
+    if (!got.empty()) CHECK_EQ(got[0], "{\"id\":1,\"status\":\"ok\",\"body\":false}");
+}
+
+// A change must not overtake the snapshot it changes; the one after says
+// that some were missed.
+TEST(link_full_snapshot_comes_before_changes) {
+    FullLink r;
+    r.net.room = 0;
+    r.ask("{\"id\":1,\"op\":\"sub\",\"path\":\"/lamp/on\",\"interval\":0}");
+    r.server.process();
+    r.net.room = -1;
+    cases::set(r.dev.api, "/lamp/on", "true");
+    r.dev.api.poll(1000);
+    CHECK_EQ(r.sent(), "");
+    r.tick();
+    CHECK_EQ(r.sent(), "{\"id\":1,\"status\":\"ok\",\"body\":false}\n");
+    cases::set(r.dev.api, "/lamp/on", "false");
+    r.dev.api.poll(2000);
+    std::string change = r.sent();
+    CHECK(change.find("\"overflow\":true") != std::string::npos);
+}
+
+// Another peer's requests, and a waiting peer's own answers to our calls,
+// are handled meanwhile.
+TEST(link_full_for_one_peer_only) {
+    FullLink r;
+    Result answer;
+    CHECK(r.server.request(addr(1), tesser::Op::Get, "/", std::string_view(), datagram_cases::capture(answer)));
+    std::string call = r.sent();
+    r.net.room = 0;
+    r.get(1);
+    r.server.process();
+    r.get(2);
+    std::string reply = call.substr(0, call.find(",\"op\"")) + ",\"status\":\"ok\",\"body\":5}";
+    r.ask(reply);
+    std::string other = "{\"id\":9,\"op\":\"get\",\"path\":\"/lamp/on\"}";
+    r.server.receive(addr(3), other.data(), other.size(), true);
+    r.server.process();
+    CHECK(answer.called);
+    CHECK_EQ(r.server.stats().requests, 2u);
+    r.net.room = -1;
+    r.tick();
+    CHECK_EQ(r.net.frames.size(), 3u);
+}
+
+// A reply nobody waits for any more isn't sent, nor one to a peer that is
+// gone, and a full queue of requests is worked off, within the limits.
+TEST(link_full_replies_end) {
+    FullLink r;
+    r.net.room = 0;
+    r.get(1);
+    r.server.process();
+    r.net.clock += 3000;
+    r.net.room = -1;
+    r.tick();
+    CHECK_EQ(r.sent(), "");
+
+    r.net.room = 0;
+    r.get(2);
+    r.server.process();
+    r.server.forgetPeer(addr(1), tesser::PeerLoss::Restarted);
+    r.net.room = -1;
+    r.tick();
+    CHECK_EQ(r.sent(), "");
+
+    r.net.room = 0;
+    r.get(10);
+    r.server.process();
+    for (int id = 11; id < 40; id++) {
+        r.get(id);
+        r.server.process();
+    }
+    CHECK(r.server.stats().dropped > 0);
+    r.net.room = -1;
+    r.tick();
+    size_t replies = r.net.frames.size();
+    CHECK(replies >= 8u && replies <= 16u);
+}
+
+// A deferred reply may come once its endpoint is gone.
+TEST(link_full_reply_outlives_the_endpoint) {
+    cases::Device d;
+    tesser::Pending saved;
+    d.api.action("later", [&](tesser::Call& call) { saved = call.defer(); });
+    Net net;
+    {
+        DatagramEndpoint server(&d.api, tesser::TransportKind::NowTP, net.sender(addr(2)), net.clockFn());
+        std::string req = "{\"id\":2,\"op\":\"set\",\"path\":\"/later\"}";
+        server.receive(addr(1), req.data(), req.size(), true);
+        server.process();
+    }
+    net.room = 0;
+    saved.reply(7);
+    CHECK(net.frames.empty());
 }
 
 }  // namespace link_failure_cases

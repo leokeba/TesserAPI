@@ -62,9 +62,12 @@ namespace detail {
 
 // DatagramEndpoint's types (DatagramEndpoint::Options, ::ResponseHandler, ...).
 struct DatagramTypes {
-    // The message is passed by value: a link that keeps it (for
-    // retransmissions) takes it without a copy when the caller moves it.
-    using SendFn = std::function<bool(const PeerAddress& to, std::string message, Delivery delivery)>;
+    // A link that keeps the message (for retransmissions) takes it without a
+    // copy. False: not sent. A link that is only full (its queue to that
+    // peer) then leaves the message as it was, and a reply is sent again
+    // once there is room (docs/DESIGN.md section 10.3); one that can't send
+    // it at all empties it.
+    using SendFn = std::function<bool(const PeerAddress& to, std::string&& message, Delivery delivery)>;
     using ClockFn = std::function<uint32_t()>;
     using ResponseHandler = std::function<void(Status status, JsonVariantConst body)>;
     // A reply to a broadcast request; see broadcast().
@@ -103,7 +106,7 @@ struct DatagramTypes {
     struct Stats {
         uint32_t requests = 0;
         uint32_t responses = 0;
-        uint32_t dropped = 0;    // queue full or malformed
+        uint32_t dropped = 0;    // queue full or malformed; replies the link had no room for
         uint32_t timeouts = 0;   // client calls that expired
         uint32_t unmatched = 0;  // responses for no pending call
         uint32_t evicted = 0;    // mounted nodes removed for a new one (maxMounted)
@@ -119,8 +122,9 @@ struct DatagramTypes {
     // value is. The relay keeps the buffer and sends the body from it without
     // a second whole copy (docs/DESIGN.md section 15).
     using RawHandler = std::function<void(OwnedBody body)>;
-    // A link that sends from a malloc()ed buffer it takes over (setOwnedSend()).
-    using OwnedSendFn = std::function<bool(const PeerAddress& to, Bytes message, Delivery delivery)>;
+    // A link that sends from a malloc()ed buffer it takes over
+    // (setOwnedSend()); false, as for SendFn: full, it leaves the buffer.
+    using OwnedSendFn = std::function<bool(const PeerAddress& to, Bytes&& message, Delivery delivery)>;
 
     // Where a Builder writes an envelope: the link's own buffer when it
     // takes one over (setOwnedSend()), else a string.

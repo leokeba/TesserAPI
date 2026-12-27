@@ -62,6 +62,19 @@ struct HasSendBuffer<T, decltype(void(std::declval<T&>().sendBuffer(
                             size_t(0), std::declval<const nowtp::SendOptions&>(), nowtp::CompletionHandler())))>
     : std::true_type {};
 
+// NowTP af5fb44 and later leave the buffer to a caller that asks when
+// their queue is full (SendOptions::keepWhenFull); older ones free it, and the
+// reply is lost.
+template <class O, class = void>
+struct HasKeep : std::false_type {};
+template <class O>
+struct HasKeep<O, decltype(void(std::declval<O&>().keepWhenFull = true))> : std::true_type {};
+
+template <class O>
+void keepWhenFull(O& opts) {
+    if constexpr (HasKeep<O>::value) opts.keepWhenFull = true;
+}
+
 // Room NowTP wants after the payload to send it in place (its
 // kSendOverhead: 30 bytes, headroom included, as of v0.7.2); less, and it
 // reallocates.
@@ -172,7 +185,7 @@ void NowTpTransport::installOwnedSend(T& now) {
         // Replies are built in the buffer NowTP sends from: on a short
         // heap, a large one isn't held twice (docs/DESIGN.md section 15).
         endpoint_.setOwnedSend(
-            [this, &now](const PeerAddress& to, Bytes message, Delivery delivery) {
+            [this, &now](const PeerAddress& to, Bytes&& message, Delivery delivery) {
                 if (!message.data()) return false;
                 nowtp::Mac mac = nowtp::Mac::from(to.bytes);
                 nowtp::SendOptions opts;
@@ -187,8 +200,13 @@ void NowTpTransport::installOwnedSend(T& now) {
                              done);
                 }
                 size_t len = message.size(), capacity = message.capacity();
+                keepWhenFull(opts);
                 auto* buffer = reinterpret_cast<uint8_t*>(message.release());
-                return now.sendBuffer(mac, port_, buffer, len, capacity, opts, std::move(done)) == nowtp::Status::Ok;
+                nowtp::Status sent = now.sendBuffer(mac, port_, buffer, len, capacity, opts, std::move(done));
+                if (sent == nowtp::Status::QueueFull && HasKeep<nowtp::SendOptions>::value) {
+                    message = Bytes::adopt(reinterpret_cast<char*>(buffer), len, capacity);
+                }
+                return sent == nowtp::Status::Ok;
             },
             kSendSlack);
     } else {
@@ -202,7 +220,7 @@ NowTpTransport::NowTpTransport(Api* api, nowtp::EspNowTransport& now, uint8_t po
       port_(port),
       endpoint_(
           api, TransportKind::NowTP,
-          [this](const PeerAddress& to, const std::string& message, Delivery delivery) {
+          [this](const PeerAddress& to, std::string&& message, Delivery delivery) {
               nowtp::Mac mac = nowtp::Mac::from(to.bytes);
               nowtp::SendOptions opts;
               opts.reliable = delivery == Delivery::Reliable && !mac.isBroadcast();
@@ -211,8 +229,9 @@ NowTpTransport::NowTpTransport(Api* api, nowtp::EspNowTransport& now, uint8_t po
               if (opts.reliable) reportTo(to, DatagramEndpoint::callIdOf(message), opts, done);
               // QueueFull (per destination) is a full buffer, not a failure:
               // false here, and the sender tries again or answers busy.
-              return now_.send(mac, port_, message.data(), message.size(), opts, std::move(done)) ==
-                     nowtp::Status::Ok;
+              nowtp::Status sent = now_.send(mac, port_, message.data(), message.size(), opts, std::move(done));
+              if (sent != nowtp::Status::Ok && sent != nowtp::Status::QueueFull) message.clear();
+              return sent == nowtp::Status::Ok;
           },
           &nowMs, options) {
     reports_->endpoint = &endpoint_;

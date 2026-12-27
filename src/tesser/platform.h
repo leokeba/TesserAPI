@@ -31,6 +31,7 @@ enum LockRank : uint8_t {
     kRankStorage = 25,      // Api's storage writes: taken under the API lock, which is then let go
     kRankRemote = 30,       // a RemoteNode's copies: after the API lock
     kRankEndpoint = 80,     // DatagramEndpoint's state: its remote nodes' routes are taken inside
+    kRankOutbox = 85,       // replies waiting for the link: the endpoint's hook is taken inside
     kRankLeaf = 90,         // routes, streams, endpoint and link state, request queues: nothing taken inside
     kRankAccountant = 99,   // ByteBudget: taken inside leaves
 };
