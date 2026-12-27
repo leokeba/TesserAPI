@@ -1750,6 +1750,7 @@ nowApi.remote(api, "light", kitchenMac, "/lamp").mirror(200);
 - **Without a mirror**, a remote node renders as `null` in a parent read, and as `{"type": "remote"}` in the schema; reads below it are always forwarded live, and subscriptions are forwarded (below).
 - **`.mirror(intervalMs, refreshMs, level)`** keeps a local copy through a subscription.
   The copy is renewed every `refreshMs`, in case the remote node restarted.
+  A renewal that fails goes again after 2 s: the unsubscribe it starts with may have ended the subscription.
   - **Level:** the copy is what a client at `level` reads on the remote (default `public`: the mirror subscribes with that ceiling, §13.1), and only clients at `level` or above get it.
     `Access::Admin` copies whatever the remote gives the gateway, for admins only.
     For a client below `level` the node is unmirrored: `null` in parent reads, and its subscriptions to the node are forwarded.
@@ -1781,7 +1782,7 @@ nowApi.remote(api, "light", kitchenMac, "/lamp").mirror(200);
     One still subscribing is unsubscribed from when its answer comes, ok or a timeout: the remote may have taken it and its answer been lost on the way back, and otherwise nothing would undo it and the remote's cap would fill with subscriptions outliving the last local subscriber (the 2026-12-06 reload run).
     The same release happens when a timeout, or an answer whose copy the heap refused, leaves an entry without subscribers: the subscription is released best effort, since the remote may have taken it.
     An unsubscribe for a subscription the remote never took costs it nothing.
-    It is renewed every `refreshMs` (default 30 s; every 2 s after a failed renewal) in case the remote restarted.
+    It is renewed every `refreshMs` (default 30 s; every 2 s after a failed renewal, one that found no call free included) in case the remote restarted.
     If the renewed state differs from the copy, every subscriber that wants changes gets the whole state as one change.
   - **Limit:** two remote nodes of one gateway that reach the same remote path through the same endpoint, at the same level, share that path's subscription on the remote, so unsubscribing one ends both.
     Mount a peer once.

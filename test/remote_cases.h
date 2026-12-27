@@ -2208,6 +2208,55 @@ TEST(remote_self_loopback_other_device_sub_watches_upstream) {
         CHECK_EQ(client.last(), "{\"op\":\"change\",\"path\":\"/peers/peerx/peers/gw/led\",\"body\":8}");
 }
 
+// A renewal ends the old subscription, then takes it again. With the
+// endpoint's calls all but one in use (peers slow to answer), the unsubscribe
+// went and the subscribe didn't: the device had no subscription left, and the
+// gateway, not knowing, only tried again 30 s later.
+TEST(remote_renewal_cut_short_goes_again_soon) {
+    Rig r;
+    CHECK(r.ask("{\"id\":1,\"op\":\"sub\",\"path\":\"/kitchen/lamp\"}").find("\"ok\"") != std::string::npos);
+    r.net.clock += 29000;
+    r.net.run();
+    size_t others = tesser::DatagramEndpoint::Options().maxCalls - 1;
+    for (size_t i = 0; i < others; i++) {
+        CHECK(r.gatewayEnd.request(addr(9), tesser::Op::Get, "/", "", [](Status, JsonVariantConst) {},
+                                   tesser::Query(), 1500));
+    }
+    r.net.clock += 1000;
+    r.net.run();
+    CHECK_EQ(r.device.api.subscriptionCount(), 0u);  // the unsubscribe alone
+    cases::set(r.device.api, "/lamp/brightness", "42");
+    r.device.api.poll(1000);
+    r.lines.out.clear();
+    r.net.clock += 2000;
+    r.net.run();
+    CHECK_EQ(r.device.api.subscriptionCount(), 1u);
+    CHECK_EQ(r.lines.out.size(), 1u);
+    if (!r.lines.out.empty()) CHECK(r.lines.out[0].find("\"brightness\":42") != std::string::npos);
+}
+
+// The mirror's likewise: a renewal the device doesn't answer has ended its
+// old subscription, so it goes again in 2 s though there is a copy.
+TEST(remote_mirror_failed_renewal_goes_again_soon) {
+    Rig r;
+    r.kitchen.mirror(0, 30000);
+    r.net.run();
+    CHECK(r.kitchen.hasCopy());
+    CHECK_EQ(r.device.api.subscriptionCount(), 1u);
+    r.net.clock += 30000;
+    r.gatewayEnd.process();
+    // The unsubscribe arrives, the subscribe is lost.
+    CHECK_EQ(r.net.frames.size(), 2u);
+    if (r.net.frames.size() == 2) r.net.frames.pop_back();
+    r.net.run();
+    CHECK_EQ(r.device.api.subscriptionCount(), 0u);
+    r.net.clock += 3000;  // its timeout
+    r.net.run();
+    r.net.clock += 2000;
+    r.net.run();
+    CHECK_EQ(r.device.api.subscriptionCount(), 1u);
+}
+
 TEST(remote_renewals_are_deadlines) {
     Rig r;
     constexpr uint32_t none = 1000000;
