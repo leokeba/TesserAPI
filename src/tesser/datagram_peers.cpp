@@ -339,6 +339,14 @@ void DatagramEndpoint::dropPeer(const PeerAddress& peer, PeerLoss reason) {
                   reason == PeerLoss::Failed       ? Reason::SendFailed
                   : reason == PeerLoss::AuthFailed ? Reason::AuthFailed
                                                    : Reason::None);
+    {
+        detail::Mounter::Pinned remotes(mounts_);
+        {
+            MutexGuard guard(mutex_);
+            remotes.all();
+        }
+        for (RemoteNode* r : remotes.nodes) r->peerForgotten(*this, peer);
+    }
     server_.dropFiles(&peer, 0);
     bool wasHeard = false;
     bool known = false;

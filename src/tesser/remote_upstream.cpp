@@ -336,6 +336,16 @@ void UpstreamCache::renew(RemoteContext node, uint32_t nowMs) {
     }
 }
 
+// The endpoint forgot the peer (it restarted, or was silent too long), and
+// the peer its subscriptions with it: renewed as soon as it is back.
+void UpstreamCache::forgotten(const DatagramEndpoint& by, const PeerAddress& peer) {
+    MutexGuard guard(mutex_);
+    for (auto& u : upstreams_) {
+        if (u->ready && u->routeE == &by && u->routeP == peer) u->stale = true;
+    }
+    if (mirror_) copyWhole_ = false;
+}
+
 void UpstreamCache::nextTick(Deadline& d) const {
     MutexGuard guard(mutex_);
     for (auto& u : upstreams_) {

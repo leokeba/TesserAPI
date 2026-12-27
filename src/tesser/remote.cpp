@@ -278,6 +278,11 @@ void RemoteNode::setRouteOnline(const DatagramEndpoint* endpoint, const PeerAddr
     if (flipped) wakeEndpoints(endpoint);
 }
 
+void RemoteNode::peerForgotten(const DatagramEndpoint& endpoint, const PeerAddress& peer) {
+    detail::UpstreamCache* u = upstreamIf();
+    if (u && hasRoute(&endpoint, peer)) u->forgotten(endpoint, peer);
+}
+
 void RemoteNode::wakeEndpoints(const DatagramEndpoint* except) const {
     for (DatagramEndpoint* e : routes_.endpoints()) {
         if (e != except) e->wake();

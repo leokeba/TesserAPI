@@ -2312,6 +2312,27 @@ TEST(remote_blind_renewal_after_a_restart) {
     }
 }
 
+// A device the gateway forgot (it restarted, or was silent too long) has
+// forgotten its subscriptions, or is about to: they are taken again once it
+// is back, not at the next renewal, up to 30 s later.
+TEST(remote_renewed_once_a_lost_peer_is_back) {
+    Rig r;
+    CHECK(r.ask("{\"id\":1,\"op\":\"sub\",\"path\":\"/kitchen/lamp\"}").find("\"ok\"") != std::string::npos);
+    r.net.clock += 5000;
+    r.net.run();
+    r.deviceEnd.forgetPeer(addr(1));
+    r.deviceEnd.process();
+    cases::set(r.device.api, "/lamp/brightness", "42");
+    r.device.api.poll(1000);
+    r.gatewayEnd.forgetPeer(addr(2), tesser::PeerLoss::Restarted);
+    r.gatewayEnd.peerSeen(addr(2), "kitchen", 1);
+    r.lines.out.clear();
+    r.net.run();
+    CHECK_EQ(r.device.api.subscriptionCount(), 1u);
+    CHECK_EQ(r.lines.out.size(), 1u);
+    if (!r.lines.out.empty()) CHECK(r.lines.out[0].find("\"brightness\":42") != std::string::npos);
+}
+
 TEST(remote_renewals_are_deadlines) {
     Rig r;
     constexpr uint32_t none = 1000000;

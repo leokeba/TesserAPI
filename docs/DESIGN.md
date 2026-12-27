@@ -1786,6 +1786,7 @@ nowApi.remote(api, "light", kitchenMac, "/lamp").mirror(200);
     The same release happens when a timeout, or an answer whose copy the heap refused, leaves an entry without subscribers: the subscription is released best effort, since the remote may have taken it.
     An unsubscribe for a subscription the remote never took costs it nothing.
     It is renewed every `refreshMs` (default 30 s; every 2 s after a failed renewal, one that found no call free included) in case the remote restarted.
+    When the endpoint forgets the peer (it restarted, or was silent too long), its subscriptions and the mirror are renewed as soon as it is back, without waiting for `refreshMs`.
     If the renewed state differs from the copy, every subscriber that wants changes gets the whole state as one change.
   - **Limit:** two remote nodes of one gateway that reach the same remote path through the same endpoint, at the same level, share that path's subscription on the remote, so unsubscribing one ends both.
     Mount a peer once.

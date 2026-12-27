@@ -175,6 +175,9 @@ public:
     void setOnline(bool online);
     // One route's state; called by its endpoint.
     void setRouteOnline(const DatagramEndpoint* endpoint, const PeerAddress& peer, bool online, uint32_t nowMs);
+    // Its endpoint forgot the peer of a route, and the peer what the node had
+    // subscribed to there: subscribed again as soon as it is back.
+    void peerForgotten(const DatagramEndpoint& endpoint, const PeerAddress& peer);
     // A call on a route got its reply after `rttMs`; called by its endpoint.
     void routeRoundTrip(const DatagramEndpoint* endpoint, const PeerAddress& peer, uint32_t rttMs);
     // The schema hash the peer advertises (0: unknown), shown in the schema

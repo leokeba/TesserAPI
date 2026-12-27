@@ -107,6 +107,9 @@ public:
     void refreshMirror(RemoteContext node, const RemoteRoute& current, uint32_t nowMs);
     // When renew() or refreshMirror() next has something to do.
     void nextTick(Deadline& d) const;
+    // `by` forgot `peer`, which reaches the node: what it was subscribed to
+    // there is gone.
+    void forgotten(const DatagramEndpoint& by, const PeerAddress& peer);
     // The route in use changed (`from` was it): subscriptions move to the new
     // one.
     void rerouted(RemoteContext node, const RemoteRoute& from, uint32_t nowMs);
