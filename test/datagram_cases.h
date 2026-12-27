@@ -44,6 +44,7 @@ struct Net {
     // and the application task race there.
     std::atomic<uint32_t> clock{1000};
     bool dropAll = false;
+    int room = -1;  // messages the link still takes before it refuses (full); -1: any
 
     // A link down between two endpoints: its frames are lost, as with
     // dropAll, but only on that pair. Models a route going offline — nothing
@@ -69,6 +70,8 @@ struct Net {
     DatagramEndpoint::SendFn sender(PeerAddress self) {
         return [this, self](const PeerAddress& to, const std::string& m, Delivery d) {
             tesser::testing::HeapExempt link;  // the link's buffers (heap_cases.h)
+            if (room == 0) return false;
+            if (room > 0) room--;
             if (!dropAll) {
                 std::lock_guard<std::mutex> lock(mutex);
                 if (!linkDown(self, to)) {

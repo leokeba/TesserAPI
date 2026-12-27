@@ -329,10 +329,7 @@ void UpstreamCache::renew(RemoteContext node, uint32_t nowMs) {
         if (node.node().hasRoute(e.oldE, e.oldP)) unsubscribeAt(node, e.oldE, e.oldP, node.remotePathOf(e.rest), e.level);
     }
     for (auto& r : renew) {
-        if (!send(node, r.rest, r.level, r.interval, true)) {
-            MutexGuard guard(mutex_);
-            if (Upstream* u = find(r.rest, r.level)) u->subscribing = false;
-        }
+        if (!send(node, r.rest, r.level, r.interval, true)) unsent(r.rest, r.level);
     }
 }
 
@@ -350,7 +347,7 @@ void UpstreamCache::nextTick(Deadline& d) const {
     for (const auto& h : mirrorOldRoutes_) d.at(h.heldSinceMs + 2000);  // held old routes: as above
     if (!mirror_ || subscribing_) return;
     if (subscribedOnce_) {
-        d.at(lastSubscribeMs_ + (hasCopy_ ? refreshMs_ : 2000));
+        d.at(lastSubscribeMs_ + (hasCopy_ && copyWhole_ ? refreshMs_ : 2000));
     } else {
         d.in(0);
     }
@@ -378,13 +375,15 @@ void UpstreamCache::refreshMirror(RemoteContext node, const RemoteRoute& cur, ui
     }
     if (!mirror_ || subscribing_) return;
     if (subscribedOnce_) {
-        // Renew: after refreshMs with a copy, every 2 s while there is none.
-        uint32_t every = hasCopy() ? refreshMs_ : 2000;
+        // Renew: after refreshMs with a copy, every 2 s while there is none,
+        // or its last renewal failed.
+        uint32_t every = hasCopy() && copyWhole_ ? refreshMs_ : 2000;
         if (nowMs - lastSubscribeMs_ < every) return;
     }
     subscribedOnce_ = true;
     lastSubscribeMs_ = nowMs;
     subscribing_ = true;
+    copyWhole_ = false;  // until the answer
     // Drop any previous subscription first, so renewals don't pile up.
     unsubscribeAt(node, cur.endpoint, cur.peer, node.remotePath(), mirrorLevel_);
     std::vector<HeldRoute> oldRoutes;
@@ -420,6 +419,7 @@ void UpstreamCache::refreshMirror(RemoteContext node, const RemoteRoute& cur, ui
                 c.copy_.clear();
                 c.hasCopy_ = !parseJson(c.copy_, text, kWrittenNesting);
                 if (!c.hasCopy_) c.copy_.clear();
+                c.copyWhole_ = c.hasCopy_;
             }
             node.changed();
             // The renewed subscription has delivered: drop the held old
@@ -510,6 +510,7 @@ bool UpstreamCache::notified(RemoteContext node, const DatagramEndpoint& by, con
             if (!room) {
                 copy_.clear();
                 hasCopy_ = false;
+                copyWhole_ = false;
             } else if (hasCopy_) {
                 mergeJson(copy_.as<JsonVariant>(), envelope["body"]);
             } else {
@@ -688,10 +689,17 @@ void UpstreamCache::narrowed(RemoteContext node, const std::string& rest, std::s
         u->subscribing = true;
         interval = u->interval;
     }
-    if (!send(node, rest, level, interval, true)) {
-        MutexGuard guard(mutex_);
-        if (Upstream* u = find(rest, level)) u->subscribing = false;
-    }
+    if (!send(node, rest, level, interval, true)) unsent(rest, level);
+}
+
+// A renewal the link refused, the subscription it replaces already ended:
+// renew() tries again within 2 s.
+void UpstreamCache::unsent(std::string_view rest, Access level) {
+    MutexGuard guard(mutex_);
+    Upstream* u = find(rest, level);
+    if (!u) return;
+    u->subscribing = false;
+    u->stale = true;
 }
 
 bool UpstreamCache::sent(std::string_view rest, Access level, UpstreamSpec& out) const {
@@ -934,13 +942,7 @@ void UpstreamCache::answered(RemoteContext node, const std::string& rest, Access
     for (const auto& h : unsubOld) {
         if (node.node().hasRoute(h.endpoint, h.peer)) unsubscribeAt(node, h.endpoint, h.peer, node.remotePathOf(rest), level);
     }
-    if (again && !send(node, rest, level, interval, true)) {
-        MutexGuard guard(mutex_);
-        if (Upstream* u = find(rest, level)) {
-            u->subscribing = false;
-            u->stale = true;  // renew() tries again
-        }
-    }
+    if (again && !send(node, rest, level, interval, true)) unsent(rest, level);
 }
 
 bool UpstreamCache::relayChange(RemoteContext node, const DatagramEndpoint& by, const PeerAddress& from,

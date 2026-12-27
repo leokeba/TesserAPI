@@ -285,6 +285,85 @@ TEST(remote_upstream_widened_while_narrowing) {
     CHECK_EQ(r.device.api.subscriptionCount(), 1u);
 }
 
+// A renewal first ends the subscription it replaces. When the link then
+// refuses the new one, or the device does, nothing is subscribed: it is tried
+// again within 2 s (docs/DESIGN.md section 14), not after refreshMs with the
+// copy stale meanwhile.
+TEST(remote_renewal_refused_retries_soon) {
+    Rig r;
+    subscription_cases::FakeSubscriber a, wide;
+    subscribeWaiting(r, &a, "/kitchen/lamp", cases::keys("on"));
+    auto changed = [&](const char* value) {
+        cases::set(r.device.api, "/lamp/on", value);
+        r.device.api.poll(r.net.clock);
+        r.net.run();
+        return a.last();
+    };
+    auto check = [&] {
+        r.net.run();
+        CHECK_EQ(r.device.api.subscriptionCount(), 0u);
+        r.net.room = -1;
+        r.net.clock += 2100;
+        r.net.run();
+        CHECK_EQ(r.device.api.subscriptionCount(), 1u);
+    };
+    // The regular renewal.
+    r.net.clock += 30100;
+    r.net.room = 1;  // the unsubscribe, and no more
+    check();
+    CHECK_EQ(changed("true"), "{\"op\":\"change\",\"path\":\"/kitchen/lamp\",\"body\":{\"on\":true}}");
+    // One narrower, as a wide subscriber leaves.
+    subscribeWaiting(r, &wide, "/kitchen/lamp");
+    r.net.room = 1;
+    r.gateway.dropSubscriber(&wide);
+    check();
+    CHECK_EQ(changed("false"), "{\"op\":\"change\",\"path\":\"/kitchen/lamp\",\"body\":{\"on\":false}}");
+}
+
+TEST(remote_mirror_renewal_refused_retries_soon) {
+    Rig r;
+    r.kitchen.mirror(0, 30000);
+    r.net.run();
+    CHECK(r.kitchen.hasCopy());
+    auto brightness = [&](const char* value) {
+        cases::set(r.device.api, "/lamp/brightness", value);
+        r.net.clock += 2100;
+        r.net.run();
+        r.device.api.poll(r.net.clock);
+        r.net.run();
+        return r.ask("{\"id\":1,\"op\":\"get\",\"path\":\"/\",\"keys\":\"kitchen\"}").find(
+                   std::string("\"brightness\":") + value + ",") != std::string::npos;
+    };
+    // The link takes the unsubscribe and refuses the subscribe.
+    r.net.clock += 30100;
+    r.net.room = 1;
+    r.net.run();
+    r.net.room = -1;
+    CHECK_EQ(r.device.api.subscriptionCount(), 0u);
+    CHECK(r.kitchen.hasCopy());  // the last one known, meanwhile
+    CHECK(brightness("41"));
+    // The device refuses it: its subscriptions are all taken.
+    subscription_cases::FakeSubscriber others;
+    r.net.clock += 30100;
+    CHECK_EQ(subscription_cases::subscribe(r.device.api, &others, "/config").status, Status::Ok);
+    r.device.api.config().maxSubscriptions = 1;
+    r.net.run();
+    r.device.api.dropSubscriber(&others);
+    CHECK(brightness("42"));
+    // Changes were lost on the device's side: the copy goes, and the next
+    // change, all there is of one then, doesn't pass for the whole state.
+    for (const char* frame : {"{\"op\":\"change\",\"path\":\"/\",\"as\":\"public\",\"body\":{},\"overflow\":true}",
+                              "{\"op\":\"change\",\"path\":\"/\",\"as\":\"public\",\"body\":{\"lamp\":{\"on\":false}}}"}) {
+        r.gatewayEnd.receive(addr(2), frame, strlen(frame), true);
+    }
+    r.gatewayEnd.process();
+    CHECK(r.ask("{\"id\":2,\"op\":\"get\",\"path\":\"/\",\"keys\":\"kitchen\"}").find("label") == std::string::npos);
+    r.net.clock += 2100;
+    r.net.run();
+    CHECK(r.ask("{\"id\":2,\"op\":\"get\",\"path\":\"/\",\"keys\":\"kitchen\"}").find("\"label\":\"desk\"") !=
+          std::string::npos);
+}
+
 // A forwarded subscription's copy gives back its unused slot pool:
 // JsonVariant::set() grows the document's pool to the whole state and never
 // shrinks it (a pool is ARDUINOJSON_POOL_CAPACITY slots: 4096 B on the

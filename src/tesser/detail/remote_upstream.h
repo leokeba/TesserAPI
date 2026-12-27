@@ -170,6 +170,7 @@ private:
         u.spec = std::move(want);
     }
     bool send(RemoteContext node, const std::string& rest, Access level, uint32_t interval, bool renew);
+    void unsent(std::string_view rest, Access level);
     void answered(RemoteContext node, const std::string& rest, Access level, Status status, JsonVariantConst body,
                   uint32_t call = 0);  // 0: the last one
     bool relayChange(RemoteContext node, const DatagramEndpoint& by, const PeerAddress& from, std::string_view rest,
@@ -183,6 +184,9 @@ private:
     uint32_t lastSubscribeMs_ = 0;
     std::atomic<bool> subscribing_{false};
     bool subscribedOnce_ = false;
+    // The mirror's copy came whole with its last subscription, and followed
+    // its changes since; else taken again within 2 s.
+    std::atomic<bool> copyWhole_{false};
     std::vector<HeldRoute> mirrorOldRoutes_;  // routes held until the mirror renews
     // How long a rerouted subscription may hold its old route: the call
     // timeout (`callTimeoutMs`, 0 for the endpoint default), or one
