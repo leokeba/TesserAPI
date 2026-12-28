@@ -111,12 +111,14 @@ const char* toString(NetInterface iface) {
         case NetInterface::Ethernet: return "ethernet";
         case NetInterface::Wifi: return "wifi";
         case NetInterface::Ap: return "ap";
+        case NetInterface::Tunnel: return "tunnel";
     }
     return "";
 }
 
 bool parseNetInterface(std::string_view s, NetInterface& out) {
-    static const NetInterface all[] = {NetInterface::Ethernet, NetInterface::Wifi, NetInterface::Ap};
+    static const NetInterface all[] = {NetInterface::Ethernet, NetInterface::Wifi, NetInterface::Ap,
+                                       NetInterface::Tunnel};
     for (NetInterface i : all) {
         if (s == toString(i)) {
             out = i;

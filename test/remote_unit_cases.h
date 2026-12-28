@@ -140,6 +140,35 @@ struct TwoLinks {
     tesser::PeerAddress mac = tesser::PeerAddress::fromBytes(reinterpret_cast<const uint8_t*>("\1\2\3\4\5\6"), 6);
 };
 
+// A tunnel's route comes last though it was found first, with an order or
+// without, unless the order names it.
+TEST(unit_routes_tunnel_last) {
+    using tesser::NetInterface;
+    TwoLinks l;
+    tesser::Mutex m{tesser::kRankLeaf, "test"};
+    tesser::detail::RouteTable t(m);
+    bool registered = false;
+    CHECK(t.add(l.udp, l.a, NetInterface::Tunnel, registered));
+    CHECK(t.add(l.udp, l.b, NetInterface::Wifi, registered));
+    CHECK(t.add(l.nowtp, l.mac, NetInterface::Any, registered));
+    tesser::RemoteRoute r;
+    CHECK(t.active(r, nullptr));
+    CHECK(r.peer == l.b);
+    CHECK_EQ(t.list(nullptr).back().iface == NetInterface::Tunnel, true);
+    t.setOrder({tesser::TransportKind::Udp});
+    CHECK(t.active(r, nullptr));
+    CHECK(r.peer == l.b);
+    CHECK_EQ(t.list(nullptr).back().iface == NetInterface::Tunnel, true);
+    CHECK(!t.setOnline(&l.udp, l.b, false, 100, false, NetInterface::Any));
+    CHECK(!t.setOnline(&l.nowtp, l.mac, false, 100, false, NetInterface::Any));
+    CHECK(t.active(r, nullptr));
+    CHECK(r.peer == l.a);  // the only one left
+    CHECK(!t.setOnline(&l.udp, l.b, true, 200, true, NetInterface::Wifi));
+    t.setOrder({{tesser::TransportKind::Udp, NetInterface::Tunnel}});
+    CHECK(t.active(r, nullptr));
+    CHECK(r.peer == l.a);
+}
+
 TEST(unit_routes_order_and_failover) {
     TwoLinks l;
     tesser::Mutex m{tesser::kRankLeaf, "test"};

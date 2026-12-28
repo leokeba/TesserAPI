@@ -183,6 +183,7 @@ UdpLink::UdpLink(Api* api, PartsFn send, DatagramEndpoint::ClockFn clock, Option
         std::string group = endpoint_.group();  // not under mutex_: a leaf
         MutexGuard guard(mutex_);
         group_ = std::move(group);
+        seekAgain(now());
         if (running_) sendAdvert(PeerAddress(), kQuery);
     });
     size_t most = size_t(options_.fragmentSize) * kMaxFragments;
@@ -203,6 +204,7 @@ void UdpLink::start(uint32_t nonce) {
     nextId_ = 1;
     peers_.clear();
     running_ = true;
+    seekAgain(now());
     // Advertising nodes answer the query; ours goes with it.
     sendAdvert(PeerAddress(), kQuery);
 }
@@ -212,7 +214,10 @@ void UdpLink::stop() {
     {
         MutexGuard guard(mutex_);
         if (!running_) return;
-        if (advertising_) sendAdvert(PeerAddress(), kBye);
+        if (advertising_) {
+            sendAdvert(PeerAddress(), kBye);
+            tellFound(kBye);
+        }
         running_ = false;
         for (const Peer& p : peers_) peers.push_back(p.address);
         for (const Outgoing& o : outgoing_) peers.push_back(o.to);
@@ -249,7 +254,9 @@ bool UdpLink::advertise() {
         [this](uint32_t h) {
             MutexGuard guard(mutex_);
             hash_ = h;
-            if (running_) sendAdvert(PeerAddress(), 0);
+            if (!running_) return;
+            sendAdvert(PeerAddress(), 0);
+            tellFound(0);
         },
         hash);
     return true;
@@ -259,6 +266,93 @@ void UdpLink::mountPeers(Object& parent, uint32_t mirrorIntervalMs) {
     endpoint_.mountPeers(parent, mirrorIntervalMs);
     MutexGuard guard(mutex_);
     if (running_) sendAdvert(PeerAddress(), kQuery);
+}
+
+void UdpLink::setTunnel(uint32_t ip, uint8_t prefix, uint16_t mtu) {
+    // IPv4's and UDP's headers, then ours.
+    constexpr uint16_t kAround = 28 + kHeader;
+    uint16_t room = mtu > kAround + 64 ? static_cast<uint16_t>(mtu - kAround) : 64;
+    tunnelMask_ = 0;  // none while the rest changes
+    tunnelIp_ = ip;
+    tunnelChunk_ = room < options_.fragmentSize ? room : options_.fragmentSize;
+    if (prefix) tunnelMask_ = prefix >= 32 ? ~uint32_t(0) : ~(~uint32_t(0) >> prefix);
+}
+
+bool UdpLink::tunnelled(const PeerAddress& peer) const {
+    uint32_t mask = tunnelMask_;
+    if (!mask || peer.length != 6) return false;
+    uint32_t ip = uint32_t(peer.bytes[0]) << 24 | uint32_t(peer.bytes[1]) << 16 | uint32_t(peer.bytes[2]) << 8 |
+                  peer.bytes[3];
+    return ((ip ^ tunnelIp_) & mask) == 0;
+}
+
+// A datagram larger than the tunnel's packets would be cut into IP
+// fragments, which ESP-IDF's lwIP doesn't put together by default.
+uint16_t UdpLink::chunkFor(const PeerAddress& to) const {
+    return tunnelled(to) ? tunnelChunk_.load() : options_.fragmentSize;
+}
+
+UdpLink::Sought* UdpLink::sought(const PeerAddress& address) {
+    for (Sought& s : sought_) {
+        if (s.address == address) return &s;
+    }
+    return nullptr;
+}
+
+void UdpLink::seek(const std::vector<PeerAddress>& addresses) {
+    {
+        MutexGuard guard(mutex_);
+        uint32_t t = now();
+        std::vector<Sought> next;
+        uint32_t fresh = 0;
+        for (const PeerAddress& a : addresses) {
+            if (const Sought* known = sought(a)) {
+                next.push_back(*known);
+            } else {
+                next.push_back(Sought{a, t + kSeekApartMs * fresh++, options_.advertiseMs, false});
+            }
+        }
+        sought_ = std::move(next);
+    }
+    endpoint_.wake();
+}
+
+void UdpLink::seekAgain(uint32_t t) {
+    uint32_t i = 0;
+    for (Sought& s : sought_) s = Sought{s.address, t + kSeekApartMs * i++, options_.advertiseMs, false};
+}
+
+// Under mutex_. A query carries our advertisement and is answered with the
+// other's, so one exchange keeps both nodes known to each other, and the one
+// that asked last spares the other its turn. The nonce sets two nodes'
+// turns apart.
+void UdpLink::seekDue(uint32_t t) {
+    if (!seeking()) return;
+    for (Sought& s : sought_) {
+        if (static_cast<int32_t>(t - s.dueMs) < 0) continue;
+        if (s.ours) {
+            const Peer* peer = nullptr;
+            for (const Peer& p : peers_) {
+                if (p.address == s.address) peer = &p;
+            }
+            if (!peer || !peer->advertised) {
+                s.ours = false;  // lost: looked for again
+                s.waitMs = options_.advertiseMs;
+            } else if (t - peer->heardMs < options_.advertiseMs) {
+                s.dueMs = peer->heardMs + options_.advertiseMs + nonce_ % kSeekApartMs;
+                continue;
+            }
+        }
+        sendAdvert(s.address, kQuery);
+        s.dueMs = t + s.waitMs;
+        if (!s.ours) s.waitMs = s.waitMs * 2 < kSeekMaxMs ? s.waitMs * 2 : kSeekMaxMs;
+    }
+}
+
+void UdpLink::tellFound(uint8_t flags) {
+    for (const Sought& s : sought_) {
+        if (s.ours) sendAdvert(s.address, flags);
+    }
 }
 
 bool UdpLink::sendDatagram(const PeerAddress& to, const uint8_t* head, size_t headLen, const uint8_t* body,
@@ -280,9 +374,9 @@ bool UdpLink::sendDatagram(const PeerAddress& to, const uint8_t* head, size_t he
 // large message is paced rather than all in flight at once (docs/DESIGN.md
 // section 10.7). Measured on DEVKIT-V3: a peer's mirror snapshot, sent all
 // at once, took the gateway 2 KB below its floor.
-void UdpLink::transmit(const PeerAddress& to, uint32_t id, const std::string& data, uint8_t count, uint64_t mask,
-                       uint8_t flags, uint8_t* burst) {
-    size_t size = options_.fragmentSize;
+void UdpLink::transmit(const PeerAddress& to, uint32_t id, const std::string& data, uint16_t chunk, uint8_t count,
+                       uint64_t mask, uint8_t flags, uint8_t* burst) {
+    size_t size = chunk;
     if (flags & kReliable) {
         unsigned room = 0;
         while (heapAbove(2 * (room + 1) * (kHeader + size)) && room < count) room++;
@@ -308,7 +402,7 @@ void UdpLink::transmit(const PeerAddress& to, uint32_t id, const std::string& da
         h.count = count;
         h.nonce = nonce_;
         h.id = id;
-        h.chunk = options_.fragmentSize;
+        h.chunk = chunk;
         h.length = static_cast<uint32_t>(data.size());
         size_t offset = i * size;
         size_t n = data.size() - offset < size ? data.size() - offset : size;
@@ -334,7 +428,11 @@ bool UdpLink::sendMessage(const PeerAddress& to, std::string&& message, Delivery
         message.clear();  // never: only a full link is worth another try
         return false;
     }
-    size_t size = options_.fragmentSize;
+    uint16_t size = chunkFor(to);
+    if (message.size() > size_t(size) * kMaxFragments) {
+        message.clear();
+        return false;
+    }
     uint8_t count = static_cast<uint8_t>(message.empty() ? 1 : (message.size() + size - 1) / size);
     // Broadcasts can't be acknowledged; LatestOnly and a probe go once too.
     bool broadcast = to.length == 0 || delivery == Delivery::BestEffort;
@@ -354,17 +452,17 @@ bool UdpLink::sendMessage(const PeerAddress& to, std::string&& message, Delivery
             // Copies of a broadcast keep its id: receivers apply the first.
             uint8_t copies = broadcast && options_.broadcastCopies ? options_.broadcastCopies : 1;
             for (uint8_t c = 0; c < copies; c++) {
-                transmit(to, id, message, count, allOf(count), broadcast ? kBroadcast : 0);
+                transmit(to, id, message, size, count, allOf(count), broadcast ? kBroadcast : 0);
             }
             return true;
         }
         uint32_t t = now();
         // Kept for retransmissions: taken, not copied (a large reply on a
         // fragmented heap had no room for a second block).
-        outgoing_.push_back(Outgoing{to, id, std::move(message), count, 0, 0, t + options_.ackTimeoutMs,
+        outgoing_.push_back(Outgoing{to, id, std::move(message), count, size, 0, 0, t + options_.ackTimeoutMs,
                                      options_.ackTimeoutMs, t + options_.sendTimeoutMs, std::move(held)});
         Outgoing& o = outgoing_.back();
-        transmit(to, id, o.data, count, allOf(count), kReliable, &o.burst);
+        transmit(to, id, o.data, size, count, allOf(count), kReliable, &o.burst);
     }
     // Its retransmission is due before a sleeping worker would look.
     endpoint_.wake();
@@ -655,7 +753,7 @@ void UdpLink::handleAck(const PeerAddress& from, const uint8_t* data, size_t len
             uint64_t missing = allOf(o.count) & ~o.acked;
             if (missing) {
                 // Only what is missing goes again, at once.
-                transmit(o.to, o.id, o.data, o.count, missing, kReliable, &o.burst);
+                transmit(o.to, o.id, o.data, o.chunk, o.count, missing, kReliable, &o.burst);
                 stats_.retransmits += bits(missing);
                 o.probeMs = t + o.backoffMs;
                 return;
@@ -777,6 +875,11 @@ void UdpLink::packet(const PeerAddress& from, const uint8_t* data, size_t len, u
                     group = std::move(a.group);
                     peer->advertised = true;
                     announced = true;
+                    if (Sought* s = sought(from)) {
+                        s->ours = groupsMeet(group_, group);
+                        s->waitMs = s->ours ? options_.advertiseMs : kSeekMaxMs;
+                        s->dueMs = t + s->waitMs + nonce_ % kSeekApartMs;
+                    }
                 } else {
                     stats_.dropped++;
                 }
@@ -819,7 +922,7 @@ bool UdpLink::tick() {
                 }
                 if (static_cast<int32_t>(t - o.probeMs) >= 0) {
                     uint64_t missing = allOf(o.count) & ~o.acked;
-                    transmit(o.to, o.id, o.data, o.count, missing, kReliable, &o.burst);
+                    transmit(o.to, o.id, o.data, o.chunk, o.count, missing, kReliable, &o.burst);
                     stats_.retransmits += bits(missing);
                     o.backoffMs = o.backoffMs * 2 > 1000 ? 1000 : o.backoffMs * 2;
                     o.probeMs = t + o.backoffMs;
@@ -841,6 +944,7 @@ bool UdpLink::tick() {
                 }
             }
             if (advertising_ && t - advertisedMs_ >= options_.advertiseMs) sendAdvert(PeerAddress(), 0);
+            seekDue(t);
         }
     }
     for (const auto& p : lost) endpoint_.forgetPeer(p.first, p.second);
@@ -861,6 +965,9 @@ uint32_t UdpLink::nextDelayMs(uint32_t most) {
                 if (p.advertised) d.at(p.heardMs + options_.peerTimeoutMs);
             }
             if (advertising_) d.at(advertisedMs_ + options_.advertiseMs);
+            if (seeking()) {
+                for (const Sought& s : sought_) d.at(s.dueMs);
+            }
         }
     }
     endpoint_.nextTick(d);

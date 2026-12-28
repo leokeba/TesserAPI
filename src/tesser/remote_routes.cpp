@@ -172,13 +172,20 @@ void RouteTable::ensureOrder(Api* api) const {
 
 // The index of the route in use: the best ranked online one, or the best
 // ranked one when none is online.
+namespace {
+// A route's place: by the order's entries, then those it doesn't cover, a
+// tunnel's after the others; as they were added within each.
+uint64_t rankIn(const std::vector<RouteKind>& order, TransportKind kind, NetInterface iface, uint32_t added) {
+    size_t i = 0;
+    while (i < order.size() && !order[i].covers(kind, iface)) i++;
+    if (i == order.size() && iface == NetInterface::Tunnel) i++;
+    return (uint64_t(i) << 32) | added;
+}
+}  // namespace
+
 int RouteTable::activeLocked() const {
     const std::vector<RouteKind>& order = effective_;
-    auto rank = [&](const Slot& r) {
-        size_t i = 0;
-        while (i < order.size() && !order[i].covers(r.route.kind(), r.route.iface)) i++;
-        return (uint64_t(i) << 32) | r.added;
-    };
+    auto rank = [&](const Slot& r) { return rankIn(order, r.route.kind(), r.route.iface, r.added); };
     int best = -1, bestOnline = -1;
     for (size_t i = 0; i < routes_.size(); i++) {
         int n = static_cast<int>(i);
@@ -200,11 +207,7 @@ std::vector<RouteTable::Route> RouteTable::list(Api* api) const {
         slots = routes_;
         order = effective_;
     }
-    auto rank = [&](const Slot& r) {
-        size_t i = 0;
-        while (i < order.size() && !order[i].covers(r.route.kind(), r.route.iface)) i++;
-        return (uint64_t(i) << 32) | r.added;
-    };
+    auto rank = [&](const Slot& r) { return rankIn(order, r.route.kind(), r.route.iface, r.added); };
     // A handful of routes: insertion sort.
     for (size_t i = 1; i < slots.size(); i++) {
         for (size_t j = i; j > 0 && rank(slots[j]) < rank(slots[j - 1]); j--) std::swap(slots[j], slots[j - 1]);

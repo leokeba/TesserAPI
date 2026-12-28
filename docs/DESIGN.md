@@ -1392,6 +1392,16 @@ Two things are new: broadcast writes, and a least level for peers with tokens se
   With one interface, `begin()` binds the socket to it (`SO_BINDTODEVICE`), so everything leaves by it even when Ethernet and Wi-Fi share a subnet, where lwIP would otherwise pick; an interface not there yet at `begin()` falls back to the rule for several.
   With several, a peer belongs to the interface whose subnet holds it (the default interface for peers beyond them): datagrams from peers of other interfaces are dropped and none are sent to them.
   `interfaceOf(address)` tells a peer's interface, the bound one or the only up interface whose subnet holds it, else `Any` (interfaces sharing the subnet: lwIP decides); it names the interface of UDP routes (§14.3).
+- **Tunnels:** a VPN's interface (Tailscale's) isn't among ESP-IDF's, so the link is told of it: `UdpLink::setTunnel(ip, prefix, mtu)`.
+  Its peers' interface is `Tunnel`, part of no mask but "all".
+  Their messages are cut into datagrams that fit its MTU (1232 bytes of message for 1280): larger ones would become IP fragments, which ESP-IDF's lwIP doesn't put together by default.
+  Broadcasts don't go there.
+- **Seeking:** `UdpLink::seek(addresses)` looks for the node's discovery groups (§14.1) at addresses no broadcast reaches.
+  Each address is sent a query with this node's advertisement, 0.5 s apart, and again after 5 s, 10 s, 20 s and so on up to 10 minutes while nothing answers, since each question can cost both ends a VPN handshake.
+  One that answers in none of the groups is asked every 10 minutes.
+  One that is in a group is asked when it has been quiet for `advertiseMs`: one exchange keeps both nodes known to each other, whichever asks, and only one of the two needs the other's address.
+  A new schema hash and the goodbye go to the nodes found, as broadcasts do on the local networks.
+  Without a group, nothing is asked, and a tunnel's nodes that ask aren't mounted: a VPN may hold everything its owner has.
   `begin()` again to change the binding.
   Checked on an ESP32 devkit (Wi-Fi only): bound to Wi-Fi, requests and broadcasts flow as before; kept to Ethernet, it neither answers nor advertises, and its peers fail over to NowTP.
 - **Side channel:** datagrams of another protocol on the same socket, outside the link's messages, for a protocol that needs when each datagram left and arrived (TesserKIT's network clock drives NowTP's `TimeSync` over UDP with it; asked by ballet-photophonique, 2026-11-13).
@@ -1944,9 +1954,11 @@ node->stream("/outputs", "{\"3\":{\"on\":true,\"frequency\":440,\"duty\":78}}");
   `mountPeers()` on several endpoints under one parent gives a device's node one route per endpoint (§14.1); `addRoute(endpoint, address)` adds one by hand.
   `routes()` lists them in the order they are tried, and `route(r)` gives the one in use.
 - **Order:** requests go by the first online route in the order; with none online, by the first.
-  The order is a list of `RouteKind`s, a transport and optionally the interface the route leaves by: `udp/ethernet`, `udp/wifi` (the station), `udp/ap`, or plain `udp` for any interface (a `TransportKind` converts).
+  The order is a list of `RouteKind`s, a transport and optionally the interface the route leaves by: `udp/ethernet`, `udp/wifi` (the station), `udp/ap`, `udp/tunnel` (a VPN, §10.7), or plain `udp` for any interface but a tunnel (a `TransportKind` converts).
+  So a tunnel's routes come after every route the order covers, unless it names them.
   `api.remoteHooks().setRouteOrder()` sets it for an Api's nodes (process-wide: `RemoteNode::setDefaultRouteOrder()`), `node.routeOrder()` for one (an empty list falls back to the default).
   Routes the list doesn't cover come after, in the order they were added; with no order at all, the first transport to announce the device is preferred.
+  A tunnel's routes come after all of these, whichever was found first.
   A new order takes effect at once.
   `parseRouteOrder("udp/ethernet, nowtp", order)` and `formatRouteOrder(order)` convert the text form; `toString(TransportKind)` and `toString(NetInterface)` name the parts.
 - **Interfaces:** a route's interface (`Route::iface`) is the one its endpoint says reaches the address (`DatagramEndpoint::classifyInterfaces()`; UdpTransport's `interfaceOf()`, §10.7), taken when the route is added and each time it comes back online.

@@ -1224,6 +1224,12 @@ TEST(route_order_text) {
     CHECK(order.empty());
     CHECK(tesser::parseRouteOrder("udp/ap", order));
     CHECK_EQ(tesser::formatRouteOrder(order), "udp/ap");
+    CHECK(tesser::RouteKind(tesser::TransportKind::Udp).covers(tesser::TransportKind::Udp, tesser::NetInterface::Wifi));
+    // A tunnel's only when the order names it.
+    CHECK(!tesser::RouteKind(tesser::TransportKind::Udp).covers(tesser::TransportKind::Udp, tesser::NetInterface::Tunnel));
+    std::vector<tesser::RouteKind> tunnel;
+    CHECK(tesser::parseRouteOrder("udp/tunnel", tunnel));
+    CHECK(tunnel[0].covers(tesser::TransportKind::Udp, tesser::NetInterface::Tunnel));
     CHECK(!tesser::parseRouteOrder("udp/lte", order));
     CHECK(!tesser::parseRouteOrder("pigeon", order));
     CHECK(!tesser::parseRouteOrder("udp,,nowtp", order));

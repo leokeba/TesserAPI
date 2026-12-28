@@ -161,6 +161,23 @@ public:
     // 14.1), and asks the networks for them.
     void mountPeers(Object& parent, uint32_t mirrorIntervalMs = 0);
 
+    // ---- tunnels (docs/DESIGN.md section 10.7) ----------------------------
+    // A VPN's interface: the addresses in `ip`/`prefix` (a.b.c.d as
+    // (a << 24) | ...) are reached through it, in datagrams that fit `mtu`;
+    // prefix 0: none. Broadcasts don't go there. Any task.
+    void setTunnel(uint32_t ip, uint8_t prefix, uint16_t mtu);
+    bool tunnelled(const PeerAddress& peer) const;
+    // Looks for this node's group at these addresses, which no broadcast
+    // reaches (a VPN's devices); replaces the ones given before. Each is
+    // asked now, a little apart, then less and less often while it doesn't
+    // answer or is in none of the groups; one that is in one is asked
+    // whenever it has been quiet for advertiseMs, which tells it of this
+    // node too. Nothing is asked while this node doesn't advertise or has no
+    // group. Any task.
+    void seek(const std::vector<PeerAddress>& addresses);
+    static constexpr uint32_t kSeekApartMs = 500;
+    static constexpr uint32_t kSeekMaxMs = 600000;
+
     // ---- side channel (docs/DESIGN.md section 10.7) -----------------------
     // Datagrams of another protocol on the link's socket, outside its
     // messages: a network clock's exchanges, which need when each datagram
@@ -233,6 +250,7 @@ private:
         uint32_t id;
         std::string data;
         uint8_t count;
+        uint16_t chunk;  // message bytes per datagram
         uint8_t burst;  // fragments its bursts are cut to, once the adapter refused one (0: all)
         uint64_t acked;
         uint32_t probeMs;
@@ -259,9 +277,25 @@ private:
         bool broadcast;
     };
 
+    // An address seek() was given.
+    struct Sought {
+        PeerAddress address;
+        uint32_t dueMs;
+        uint32_t waitMs;
+        bool ours;  // it answered, in one of our groups
+    };
+
     bool sendMessage(const PeerAddress& to, std::string&& message, Delivery delivery);
-    void transmit(const PeerAddress& to, uint32_t id, const std::string& data, uint8_t count, uint64_t mask,
-                  uint8_t flags, uint8_t* burst = nullptr);
+    Sought* sought(const PeerAddress& address);
+    // Every address again, as new.
+    void seekAgain(uint32_t now);
+    void seekDue(uint32_t now);
+    bool seeking() const { return advertising_ && !group_.empty() && !sought_.empty(); }
+    // To the nodes seek() found: what broadcasts tell the others.
+    void tellFound(uint8_t flags);
+    void transmit(const PeerAddress& to, uint32_t id, const std::string& data, uint16_t chunk, uint8_t count,
+                  uint64_t mask, uint8_t flags, uint8_t* burst = nullptr);
+    uint16_t chunkFor(const PeerAddress& to) const;
     void sendAck(const PeerAddress& to, uint32_t id, uint8_t status, uint64_t got);
     void sendAdvert(const PeerAddress& to, uint8_t flags);
     bool sendDatagram(const PeerAddress& to, const uint8_t* head, size_t headLen, const uint8_t* body = nullptr,
@@ -315,6 +349,9 @@ private:
     bool advertising_ = false;
     uint32_t hash_ = 0;
     uint32_t advertisedMs_ = 0;
+    std::vector<Sought> sought_;
+    std::atomic<uint32_t> tunnelIp_{0}, tunnelMask_{0};
+    std::atomic<uint16_t> tunnelChunk_{0};
     // side channel: set before start(), read without mutex_
     SideFn onSide_;
     std::function<uint64_t()> micros_;

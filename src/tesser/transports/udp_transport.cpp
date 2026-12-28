@@ -84,6 +84,7 @@ uint8_t UdpTransport::interfaceBit(NetInterface iface) {
         case NetInterface::Ethernet: return kEthernet;
         case NetInterface::Wifi: return kWifi;
         case NetInterface::Ap: return kAp;
+        case NetInterface::Tunnel: return kTunnel;
         case NetInterface::Any: break;
     }
     return 0;
@@ -93,6 +94,8 @@ uint8_t UdpTransport::candidates(const PeerAddress& peer) const {
     NetInterface bound = bound_.load();
     if (bound != NetInterface::Any) return interfaceBit(bound);
     if (peer.length < 4) return 0;
+    // Not among ESP-IDF's interfaces: the link was told of it.
+    if (link_.tunnelled(peer)) return kTunnel;
     uint32_t ip;
     memcpy(&ip, peer.bytes, 4);  // network order, like esp_netif's
     Netifs found = allNetifs();
@@ -117,6 +120,7 @@ NetInterface UdpTransport::interfaceOf(const PeerAddress& peer) const {
         case kEthernet: return NetInterface::Ethernet;
         case kWifi: return NetInterface::Wifi;
         case kAp: return NetInterface::Ap;
+        case kTunnel: return NetInterface::Tunnel;
         default: return NetInterface::Any;  // several, or none known
     }
 }

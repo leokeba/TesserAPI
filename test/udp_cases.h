@@ -900,6 +900,146 @@ TEST(udp_discovery_groups_mounted) {
     CHECK_EQ(mounted(), "{\"far\":null,\"lamp\":null}");
 }
 
+// Two nodes a broadcast doesn't join (a VPN's devices): what one sends the
+// other goes by its address only.
+struct TunnelNet {
+    cases::Device lamp, motor;
+    Net net;
+    UdpLink a{&lamp.api, net.sender(far(1)), net.clockFn()};
+    UdpLink b{&motor.api, net.sender(far(2)), net.clockFn()};
+    int asked = 0;  // datagrams to b, delivered or not
+    size_t largest = 0;
+    static PeerAddress far(uint8_t last) { return tesser::udpAddress(100, 64, 0, last, 8484); }
+    static constexpr uint32_t kTailnet = 0x64400000;
+    TunnelNet() {
+        net.nodes = {{far(1), &a}, {far(2), &b}};
+        net.lose = [this](const Net::Datagram& d) {
+            if (Net::broadcast(d.to)) return true;
+            if (d.to == far(2)) asked++;
+            if (d.data.size() > largest) largest = d.data.size();
+            return false;
+        };
+        a.setName("lamp");
+        b.setName("motor");
+        for (UdpLink* l : {&a, &b}) {
+            l->setTunnel(kTailnet, 10, 1280);
+            l->endpoint().classifyInterfaces([l](const PeerAddress& p) {
+                return l->tunnelled(p) ? tesser::NetInterface::Tunnel : tesser::NetInterface::Any;
+            });
+            l->advertise();
+        }
+        a.mountPeers(lamp.api.object("peers"));
+        b.mountPeers(motor.api.object("peers"));
+    }
+    std::string mountedOn(cases::Device& d) { return cases::get(d.api, "/peers", cases::depth(1)).body; }
+};
+
+TEST(udp_seek_finds_the_group) {
+    std::unique_ptr<TunnelNet> f(new TunnelNet);
+    f->a.endpoint().setGroup("ballet");
+    f->b.endpoint().setGroup("ballet");
+    f->net.start();
+    f->net.advance(1000);
+    CHECK_EQ(f->mountedOn(f->lamp), "{}");
+    // One asks: both know each other, though the other seeks nobody.
+    f->a.seek({TunnelNet::far(2)});
+    f->net.advance(100);
+    CHECK_EQ(f->mountedOn(f->lamp), "{\"motor\":null}");
+    CHECK_EQ(f->mountedOn(f->motor), "{\"lamp\":null}");
+    auto* motor = static_cast<tesser::RemoteNode*>(f->lamp.api.object("peers").child("motor"));
+    CHECK(motor && motor->online());
+    CHECK_EQ(motor->routes()[0].name(), "udp/tunnel");
+    // Kept, with about one question every advertisement period.
+    f->asked = 0;
+    f->net.advance(60000);
+    CHECK(motor->online());
+    CHECK(f->asked >= 9 && f->asked <= 13);
+    // Both seeking: still one exchange a period, not two.
+    // (Their nonces, random on a board, set their turns apart.)
+    f->b.stop();
+    f->b.start(4500);
+    f->b.seek({TunnelNet::far(1)});
+    f->net.advance(6000);
+    CHECK(motor->online());
+    f->asked = 0;
+    f->net.advance(60000);
+    CHECK(f->asked >= 9 && f->asked <= 14);
+    // Stopped: it says goodbye to the nodes it found.
+    f->b.stop();
+    f->net.advance(100);
+    CHECK(!motor->online());
+}
+
+TEST(udp_seek_leaves_others_alone) {
+    std::unique_ptr<TunnelNet> f(new TunnelNet);
+    // No group: a tunnel's nodes aren't looked for, nor mounted when they ask.
+    f->b.endpoint().setGroup("ballet");
+    f->net.start();
+    f->a.seek({TunnelNet::far(2)});
+    f->net.advance(20000);
+    CHECK_EQ(f->asked, 0);
+    f->b.seek({TunnelNet::far(1)});
+    f->net.advance(1000);
+    CHECK_EQ(f->mountedOn(f->lamp), "{}");
+    CHECK_EQ(f->mountedOn(f->motor), "{}");
+    // Another group: asked once, then left alone for minutes.
+    f->b.seek({});
+    f->a.endpoint().setGroup("fluante");
+    f->net.advance(1000);
+    f->asked = 0;
+    f->net.advance(300000);
+    CHECK_EQ(f->asked, 0);
+    CHECK_EQ(f->mountedOn(f->lamp), "{}");
+    // Its group at last: a new group asks again.
+    f->a.endpoint().setGroup("fluante,ballet");
+    f->net.advance(1000);
+    CHECK_EQ(f->mountedOn(f->lamp), "{\"motor\":null}");
+}
+
+TEST(udp_seek_backs_off_and_finds_again) {
+    std::unique_ptr<TunnelNet> f(new TunnelNet);
+    f->a.endpoint().setGroup("ballet");
+    f->b.endpoint().setGroup("ballet");
+    f->net.start();
+    f->b.stop();
+    f->a.seek({TunnelNet::far(2)});
+    f->net.advance(600000);
+    // 0, 5, 15, 35, 75, 155, 315 s: not every period.
+    CHECK_EQ(f->asked, 7);
+    f->b.start(0x7777);
+    f->b.seek({TunnelNet::far(1)});
+    f->net.advance(1000);
+    auto* motor = static_cast<tesser::RemoteNode*>(f->lamp.api.object("peers").child("motor"));
+    CHECK(motor && motor->online());
+    // Gone without a word, then back: found within the first periods.
+    auto lose = f->net.lose;
+    f->net.lose = [](const Net::Datagram&) { return true; };
+    f->net.advance(30000);
+    CHECK(!motor->online());
+    f->net.lose = lose;
+    f->net.advance(41000);
+    CHECK(motor->online());
+}
+
+TEST(udp_tunnel_datagrams_fit) {
+    std::unique_ptr<TunnelNet> f(new TunnelNet);
+    f->net.start();
+    std::string big(5000, 'x');
+    Result r;
+    std::string body = "\"" + big + "\"";
+    f->a.endpoint().request(TunnelNet::far(2), tesser::Op::Set, "/none", body, capture(r));
+    f->net.run();
+    CHECK_EQ(r.calls, 1);
+    CHECK(r.status == Status::NotFound);
+    CHECK_EQ(f->largest, size_t(1280 - 28));
+    // No tunnel any more: whole datagrams again.
+    f->a.setTunnel(0, 0, 0);
+    CHECK(!f->a.tunnelled(TunnelNet::far(2)));
+    f->a.endpoint().request(TunnelNet::far(2), tesser::Op::Set, "/none", body, capture(r));
+    f->net.run();
+    CHECK_EQ(f->largest, size_t(1420));
+}
+
 TEST(udp_device_mounted_once) {
     // A gateway reaching the same device over NowTP and UDP mounts it once,
     // whichever announces it first.

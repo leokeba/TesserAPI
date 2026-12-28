@@ -77,6 +77,8 @@ public:
 
     // ---- interfaces (docs/DESIGN.md section 10.7) -------------------------
     static constexpr uint8_t kEthernet = 1, kWifi = 2, kAp = 4, kAllInterfaces = 7;
+    // UdpLink::setTunnel()'s, for the mask's checks: in no mask but "all".
+    static constexpr uint8_t kTunnel = 8;
     static uint8_t interfaceBit(NetInterface iface);
     // The interfaces UDP may use (default all): nothing is served,
     // advertised, broadcast or routed on the others. With exactly one, the

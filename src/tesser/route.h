@@ -13,7 +13,8 @@ namespace tesser {
 
 // An entry of a route order (docs/DESIGN.md section 14.3): a transport, and
 // optionally the interface it leaves by. A bare transport (TransportKind::Udp
-// converts) matches its routes on any interface.
+// converts) matches its routes on any interface but a tunnel's, which only
+// "udp/tunnel" names: a VPN's detour comes after every order's routes.
 struct RouteKind {
     TransportKind transport = TransportKind::Local;
     NetInterface iface = NetInterface::Any;
@@ -24,7 +25,7 @@ struct RouteKind {
     bool operator!=(const RouteKind& o) const { return !(*this == o); }
     // This entry covers routes of `kind` leaving by `i`.
     bool covers(TransportKind kind, NetInterface i) const {
-        return transport == kind && (iface == NetInterface::Any || iface == i);
+        return transport == kind && (iface == i || (iface == NetInterface::Any && i != NetInterface::Tunnel));
     }
 };
 // "udp", "udp/ethernet".

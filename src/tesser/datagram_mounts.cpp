@@ -271,7 +271,10 @@ bool Mounter::admits(const PeerAddress& peer, const PeerAddress& device, std::st
         mine = ep_.group_;
         filter = ep_.mountFilter_;
     }
-    DatagramEndpoint::Announced a{peer, device, name, group, mine.empty() || groupsMeet(mine, group)};
+    // Without a group of its own, a node takes every peer of its networks, but
+    // not of a tunnel's: a VPN may hold everything its owner has.
+    bool in = mine.empty() ? ep_.interfaceOf(peer) != NetInterface::Tunnel : groupsMeet(mine, group);
+    DatagramEndpoint::Announced a{peer, device, name, group, in};
     return filter ? filter(a) : a.inGroup;
 }
 

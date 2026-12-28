@@ -91,8 +91,9 @@ bool parseTransportKind(std::string_view s, TransportKind& out);
 
 // The local network interface a route leaves by (docs/DESIGN.md section
 // 14.3): Any when it doesn't apply (NowTP) or isn't known.
-enum class NetInterface : uint8_t { Any, Ethernet, Wifi, Ap };
-// "" / "ethernet" / "wifi" (the station) / "ap" (the soft-AP).
+// Tunnel: a VPN's interface (UdpLink::setTunnel()).
+enum class NetInterface : uint8_t { Any, Ethernet, Wifi, Ap, Tunnel };
+// "" / "ethernet" / "wifi" (the station) / "ap" (the soft-AP) / "tunnel".
 const char* toString(NetInterface iface);
 bool parseNetInterface(std::string_view s, NetInterface& out);
 
