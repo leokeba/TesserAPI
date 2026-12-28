@@ -967,6 +967,7 @@ node.stream("/outputs", "{\"3\":{\"on\":true}}", q);
   Without a scheduler, a timed set is `not_allowed`.
 - **At its time** the scheduler calls `api.applyTimed(write)`, which takes the API lock and applies the set as its client did: checked again (the tree may have changed), the writer recorded (§14.4), saved unless `persist` was false.
   Its status is the set's.
+- **Taking it back** is the scheduler's too: the firmware's own clients each have a number (`LocalClient::id()`, `Client::local` in the `TimedWrite`; 0 for a client on a transport), so a player that is stopped can have what it queued dropped.
 - **Timing on the node** is the scheduler's: TesserKIT runs a task woken on the clock.
   A set waits for the API lock like any other, so whatever holds it (a save writing flash, an application's file I/O) makes timed sets late: keep slow work outside the lock.
 - **Streams:** `RemoteNode::stream()` with `query.at` (§14.3).
@@ -2070,6 +2071,7 @@ tesser::watchDevices({&udp.endpoint(), &nowApi.endpoint()}, [&](const tesser::Pe
   A change stamped by another task without the API lock while a set runs is taken as the set's.
 - **Other writes:** state written outside a set on the node, by an action's handler (`/midi/send`) or a task of the application (a player), is claimed with `api.wrote(node)`: the tracked nodes at, above or below `node` take the current client's device, or none outside a request.
   Without it, a node's own keyboard taking an output from a master would leave the output the master's, and the master's loss would end a note the keyboard plays.
+- **Writes a device had made:** what a player writes on its own (a file, a sequence) for the device that started it is that device's with `LocalClient::setDevice(device)`: its sets are recorded as a set by `device` would be, and released with it.
 - **Release:** `api.writerLost(device, reason)` takes the API lock and calls `release(node, reason)` for each tracked node `device` wrote last, which then has none: a second loss calls nothing.
   The reason lets a node treat a restart differently (a motor that holds its speed through a master's reboot).
   `api.writerOf(node, device)` gives the writer, for diagnostics.

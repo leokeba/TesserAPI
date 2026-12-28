@@ -106,6 +106,10 @@ struct Client {
     // it: a NowTP address, or the "id" a UDP peer advertises.
     uint8_t device[6] = {};
     uint8_t deviceLength = 0;
+    // Which of this firmware's own clients (LocalClient::id()); 0 for any
+    // other. For whoever keeps its requests: a scheduler dropping the timed
+    // sets it holds for one (Api::setScheduler()).
+    uint32_t local = 0;
     bool authenticated = false;
     // Set by transports that know the client's level (token checks); an
     // authenticated client without one has full access.

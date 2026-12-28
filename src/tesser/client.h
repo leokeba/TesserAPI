@@ -122,12 +122,23 @@ public:
         authenticated_ = level != Access::Public;
     }
 
+    // Requests on behalf of `device`, whose request started them (a file it
+    // had played, a sequence): writer tracking (docs/DESIGN.md section 14.4)
+    // then takes what they write for that device's. An empty one, the
+    // default: this node's own.
+    void setDevice(const PeerAddress& device) { device_ = device; }
+    // Names this client among the firmware's own (Client::local): never 0,
+    // and not used again.
+    uint32_t id() const { return id_; }
+
     // Subscriber
     bool notify(const std::string& message, Delivery delivery) override;
     bool notifyOwned(std::string&& message, Delivery delivery) override;
 
 private:
     Api& api_;
+    PeerAddress device_;
+    const uint32_t id_;
     bool authenticated_ = true;
     Access access_ = Access::Public;  // with authenticated_: admin
 };

@@ -483,4 +483,55 @@ TEST(timed_set_through_a_gateway) {
     CHECK_EQ(r.level, 0);
 }
 
+TEST(timed_set_says_which_local_client_sent_it) {
+    // A scheduler can take back what one of the firmware's clients queued.
+    Scheduled s;
+    tesser::LocalClient a(s.d.api), b(s.d.api);
+    CHECK(a.id() != 0);
+    CHECK(a.id() != b.id());
+    a.set("/lamp/on", "true", nullptr, at(1000));
+    b.set("/lamp/on", "false", nullptr, at(2000));
+    cases::request(s.d.api, Op::Set, "/lamp/on", "true", at(3000));
+    CHECK_EQ(s.writes.size(), 3u);
+    if (s.writes.size() != 3) return;
+    CHECK_EQ(s.writes[0].client.local, a.id());
+    CHECK_EQ(s.writes[1].client.local, b.id());
+    CHECK_EQ(s.writes[2].client.local, 0u);  // a transport's
+}
+
+TEST(local_client_writes_for_a_device) {
+    // What a player writes for the device that started it is that device's:
+    // at once or at a time, and released with it.
+    Scheduled s;
+    tesser::Api& api = s.d.api;
+    tesser::Object& lamp = *static_cast<tesser::Object*>(api.child("lamp"));
+    int released = 0;
+    api.trackWriter(lamp, [&](tesser::Node&, tesser::PeerLoss) { released++; });
+    const uint8_t mac[6] = {0x10, 0x52, 0x1c, 0x75, 0xf3, 0x01};
+    const tesser::PeerAddress master = tesser::PeerAddress::fromBytes(mac, 6);
+    tesser::PeerAddress writer;
+    tesser::LocalClient c(api);
+
+    c.set("/lamp/on", "true");
+    CHECK(!api.writerOf(lamp, writer));
+    c.setDevice(master);
+    c.set("/lamp/on", "false");
+    CHECK(api.writerOf(lamp, writer));
+    CHECK(writer == master);
+    api.writerLost(master, tesser::PeerLoss::Lost);
+    CHECK_EQ(released, 1);
+
+    c.set("/lamp/on", "true", nullptr, at(1000));
+    CHECK(!api.writerOf(lamp, writer));  // only queued
+    CHECK_EQ(s.writes.size(), 1u);
+    if (s.writes.size() == 1) CHECK_EQ(api.applyTimed(s.writes[0]), Status::Ok);
+    CHECK(api.writerOf(lamp, writer));
+    CHECK(writer == master);
+
+    c.setDevice(tesser::PeerAddress());  // this node's own again
+    c.set("/lamp/on", "false");
+    CHECK(!api.writerOf(lamp, writer));
+    api.untrackWriter(lamp);
+}
+
 }  // namespace timed_cases

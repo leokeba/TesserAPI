@@ -1,5 +1,9 @@
 #include "tesser/client.h"
 
+#include <string.h>
+
+#include <atomic>
+
 #include "tesser/api.h"
 #include "tesser/envelope.h"
 #include "tesser/sink.h"
@@ -95,7 +99,14 @@ private:
 
 }  // namespace
 
-LocalClient::LocalClient(Api& api, size_t maxQueued) : ApiClient(maxQueued), api_(api) {}
+namespace {
+uint32_t nextLocalId() {
+    static std::atomic<uint32_t> last{0};
+    return ++last;
+}
+}  // namespace
+
+LocalClient::LocalClient(Api& api, size_t maxQueued) : ApiClient(maxQueued), api_(api), id_(nextLocalId()) {}
 
 LocalClient::~LocalClient() { api_.dropSubscriber(this); }
 
@@ -111,6 +122,9 @@ bool LocalClient::request(Op op, std::string_view path, std::string_view bodyJso
     req.query = query;
     req.body = doc.as<JsonVariantConst>();
     req.client.transport = TransportKind::Local;
+    req.client.local = id_;
+    req.client.deviceLength = device_.length;
+    memcpy(req.client.device, device_.bytes, sizeof(req.client.device));
     req.client.authenticated = authenticated_;
     req.client.access = access_;
     req.subscriber = this;
