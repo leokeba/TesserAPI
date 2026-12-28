@@ -626,7 +626,7 @@ TEST(peer_table_evicts_as_each_part_says) {
     using Table = tesser::detail::PeerTable;
     // Heard: an offline peer goes first, then the one silent longest.
     Table heard(tesser::TransportKind::Udp);
-    for (uint8_t i = 0; i < 32; i++) heard.learn(addr(uint8_t(i + 1)), 1000u + i);
+    for (uint8_t i = 0; i < 48; i++) heard.learn(addr(uint8_t(i + 1)), 1000u + i);
     heard.known(addr(9))->online = false;
     heard.learn(addr(100), 5000);
     CHECK(heard.known(addr(9)) == nullptr);
@@ -644,7 +644,7 @@ TEST(peer_table_evicts_as_each_part_says) {
 
     // Advertised: the first to advertise goes, an update doesn't move it.
     Table adverts(tesser::TransportKind::Udp);
-    for (uint8_t i = 0; i < 32; i++) adverts.setAdvertised(addr(uint8_t(i + 1)), i, 2);
+    for (uint8_t i = 0; i < 48; i++) adverts.setAdvertised(addr(uint8_t(i + 1)), i, 2);
     adverts.setAdvertised(addr(1), 77, 3);
     CHECK_EQ(adverts.find(addr(1))->schemaHash, 77u);
     adverts.setAdvertised(addr(100), 1, 2);
