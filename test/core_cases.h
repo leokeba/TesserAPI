@@ -374,7 +374,8 @@ TEST(schema_metadata_const) {
     api.value("b", x).watch().annotate([] { return tesser::Meta().doc("D").label("B").ui("advanced").ui("widget", "knob"); })
         .validate(ok).ui("widget", "slider").ui("more").doc("D2").range(0, 9);
     want.value("c", x).unit("s").label("C2").ui("k", "2").ui("n").watch();
-    api.value("c", x).unit("s").annotate([] { return tesser::Meta().label("C").ui("k", "1"); })
+    // The macro is that lambda; commas in its modifiers are its own.
+    api.value("c", x).unit("s").annotate(TESSER_META(label("C").ui("k", "1")))
         .annotate([] { return tesser::Meta().label("C2").ui("k", "2").ui("n"); }).watch();
     for (const char* path : {"/a", "/b", "/c"}) CHECK_EQ(get(api, path, schema()).body, get(want, path, schema()).body);
     CHECK_EQ(set(api, "/a", "-5").status, Status::InvalidValue);

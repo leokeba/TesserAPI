@@ -273,6 +273,12 @@ const NodeMeta* constMeta(F f) {
     return &block.head;
 }
 
+// annotate()'s argument without the lambda around it, which only makes the
+// metadata a constant for the compiler: the modifiers, the first without its
+// dot. Constants only: string literals, numbers, constexpr values.
+//   v.annotate(TESSER_META(label("Speed").unit("%").ui("advanced")));
+#define TESSER_META(...) [] { return ::tesser::Meta().__VA_ARGS__; }
+
 // An enum's names, in order of their underlying values. A braced list is
 // copied (at its exact size: the list itself is a temporary); a static array
 // is kept, not copied, so an application's tables cost nothing on the heap.

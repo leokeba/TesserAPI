@@ -655,13 +655,13 @@ m.action("moveTo", [](float deg) { ... }).range(0, 360).unit("°").ui("confirm",
 m.value("pidKp", kp).ui("advanced");
 ```
 
-The same metadata, known at compile time, goes in a constant block in flash with `annotate()` — a lambda without captures returning a `tesser::Meta` built from the same modifiers (range bounds as in `ValueNode::range()`).
+The same metadata, known at compile time, goes in a constant block in flash with `annotate()`, which takes the same modifiers in `TESSER_META(...)`, the first without its dot (range bounds as in `ValueNode::range()`).
+The macro writes a lambda without captures that returns a `tesser::Meta`: a function's argument is never a constant for the compiler, what such a lambda returns is.
 It costs no heap allocation, and mixes with the modifiers: a run-time modifier layers a heap block over the constant one, and a second `annotate()` merges field by field, over the first.
 
 ```cpp
-m.value("speed", speed).annotate([] {
-    return tesser::Meta().range(0, 100).label("Speed").unit("%").step(5).ui("widget", "knob");
-});
+m.value("speed", speed)
+    .annotate(TESSER_META(range(0, 100).label("Speed").unit("%").step(5).ui("widget", "knob")));
 ```
 
 ```json
