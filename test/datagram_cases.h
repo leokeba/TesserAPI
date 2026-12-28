@@ -598,7 +598,7 @@ TEST(peer_table_parts_last_apart) {
     CHECK_EQ(t.presented(a)->token, "out");
 
     // Forgotten as heard, it is still what it advertised and its tokens.
-    for (uint8_t i = 2; i < 34; i++) t.learn(addr(i), 200 + i);
+    for (uint8_t i = 2; i < 50; i++) t.learn(addr(i), 200 + i);
     CHECK(t.known(a) == nullptr);
     CHECK(t.find(a) != nullptr);
     CHECK(t.find(a)->advertised);
@@ -613,9 +613,9 @@ TEST(peer_table_parts_last_apart) {
     t.stopPresenting(a);
     CHECK(t.presented(a) == nullptr);
     CHECK(t.find(a) != nullptr);  // advertised
-    for (uint8_t i = 40; i < 72; i++) t.setAdvertised(addr(i), i, 2);
+    for (uint8_t i = 60; i < 108; i++) t.setAdvertised(addr(i), i, 2);
     CHECK(t.find(a) == nullptr);
-    CHECK_EQ(t.peers().size(), 64u);  // 32 heard, 32 advertised
+    CHECK_EQ(t.peers().size(), 96u);  // 48 heard, 48 advertised
 
     // On NowTP, an address is the device.
     Table now(tesser::TransportKind::NowTP);

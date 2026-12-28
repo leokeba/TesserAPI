@@ -63,7 +63,8 @@ public:
         size_t reassemblyBytes = 24576;
         size_t reassemblyBytesPerPeer = 16384;
         // Peers remembered (duplicate suppression, discovery); 0: the
-        // endpoint's maxMounted + 8. One that sent a message lately, or has
+        // endpoint's maxMounted + 8. The nodes seek() found have room beside
+        // them. One that sent a message lately, or has
         // messages in flight, is kept; with none to forget, a new peer's
         // datagrams are dropped until one can go.
         size_t maxPeers = 0;
@@ -172,10 +173,14 @@ public:
     // asked now, a little apart, then less and less often while it doesn't
     // answer or is in none of the groups; one that is in one is asked
     // whenever it has been quiet for advertiseMs, which tells it of this
-    // node too. Nothing is asked while this node doesn't advertise or has no
-    // group. Any task.
-    void seek(const std::vector<PeerAddress>& addresses);
+    // node too: less often when a local network reaches it as well
+    // (kSeekBesideMs), or when the nodes only the VPN reaches are more than
+    // `atOnce`, those it can talk to without a new handshake each time (0:
+    // any number). Nothing is asked while this node doesn't advertise or has
+    // no group. Any task.
+    void seek(const std::vector<PeerAddress>& addresses, size_t atOnce = 0);
     static constexpr uint32_t kSeekApartMs = 500;
+    static constexpr uint32_t kSeekBesideMs = 300000;
     static constexpr uint32_t kSeekMaxMs = 600000;
 
     // ---- side channel (docs/DESIGN.md section 10.7) -----------------------
@@ -244,6 +249,10 @@ private:
         uint32_t nextId = 0;
         bool split = false;
         bool advertised = false;
+        // An exchange this often, as agreed when it last advertised; more
+        // than advertiseMs only through a tunnel.
+        uint32_t everyMs = 0;
+        PeerAddress device;
     };
     struct Outgoing {
         PeerAddress to;
@@ -283,6 +292,7 @@ private:
         uint32_t dueMs;
         uint32_t waitMs;
         bool ours;  // it answered, in one of our groups
+        bool now = false;  // to ask though it was heard lately: its other way was lost
     };
 
     bool sendMessage(const PeerAddress& to, std::string&& message, Delivery delivery);
@@ -290,6 +300,15 @@ private:
     // Every address again, as new.
     void seekAgain(uint32_t now);
     void seekDue(uint32_t now);
+    Peer* peerAt(const PeerAddress& address);
+    // Whether a local network reaches this device too.
+    bool beside(const PeerAddress& device) const;
+    // How often we want to hear from a peer through the tunnel.
+    uint32_t wantedMs(const PeerAddress& device);
+    // After how long a silence a peer is lost.
+    uint32_t timeoutMs(const Peer& p) const;
+    // A local way to this device is gone: its tunnel is asked at once.
+    void besideLost(const PeerAddress& address, uint32_t now);
     bool seeking() const { return advertising_ && !group_.empty() && !sought_.empty(); }
     // To the nodes seek() found: what broadcasts tell the others.
     void tellFound(uint8_t flags);
@@ -350,6 +369,7 @@ private:
     uint32_t hash_ = 0;
     uint32_t advertisedMs_ = 0;
     std::vector<Sought> sought_;
+    size_t atOnce_ = 0;
     std::atomic<uint32_t> tunnelIp_{0}, tunnelMask_{0};
     std::atomic<uint16_t> tunnelChunk_{0};
     // side channel: set before start(), read without mutex_

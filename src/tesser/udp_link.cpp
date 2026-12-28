@@ -299,7 +299,7 @@ UdpLink::Sought* UdpLink::sought(const PeerAddress& address) {
     return nullptr;
 }
 
-void UdpLink::seek(const std::vector<PeerAddress>& addresses) {
+void UdpLink::seek(const std::vector<PeerAddress>& addresses, size_t atOnce) {
     {
         MutexGuard guard(mutex_);
         uint32_t t = now();
@@ -313,6 +313,7 @@ void UdpLink::seek(const std::vector<PeerAddress>& addresses) {
             }
         }
         sought_ = std::move(next);
+        atOnce_ = atOnce;
     }
     endpoint_.wake();
 }
@@ -320,6 +321,55 @@ void UdpLink::seek(const std::vector<PeerAddress>& addresses) {
 void UdpLink::seekAgain(uint32_t t) {
     uint32_t i = 0;
     for (Sought& s : sought_) s = Sought{s.address, t + kSeekApartMs * i++, options_.advertiseMs, false};
+}
+
+UdpLink::Peer* UdpLink::peerAt(const PeerAddress& address) {
+    for (Peer& p : peers_) {
+        if (p.address == address) return &p;
+    }
+    return nullptr;
+}
+
+bool UdpLink::beside(const PeerAddress& device) const {
+    if (!device.length) return false;
+    for (const Peer& p : peers_) {
+        if (p.advertised && p.device == device && !tunnelled(p.address)) return true;
+    }
+    return false;
+}
+
+// Each exchange with a VPN's node may cost both ends a handshake (a third of
+// a second of a classic ESP32), once the VPN has more of them than it keeps
+// sessions: they are then spread to one in advertiseMs, all nodes together.
+uint32_t UdpLink::wantedMs(const PeerAddress& device) {
+    if (beside(device)) return kSeekBesideMs;
+    if (!atOnce_ || sought_.size() <= atOnce_) return options_.advertiseMs;
+    size_t only = 0;
+    for (const Sought& s : sought_) {
+        const Peer* p = s.ours ? peerAt(s.address) : nullptr;
+        if (p && p->advertised && !beside(p->device)) only++;
+    }
+    if (only <= atOnce_) return options_.advertiseMs;
+    uint64_t ms = uint64_t(options_.advertiseMs) * only;
+    return ms < kSeekBesideMs ? static_cast<uint32_t>(ms) : kSeekBesideMs;
+}
+
+uint32_t UdpLink::timeoutMs(const Peer& p) const {
+    return p.everyMs > options_.advertiseMs ? p.everyMs + options_.peerTimeoutMs : options_.peerTimeoutMs;
+}
+
+void UdpLink::besideLost(const PeerAddress& address, uint32_t t) {
+    if (sought_.empty() || tunnelled(address)) return;
+    const Peer* lost = peerAt(address);
+    if (!lost || !lost->device.length) return;
+    uint32_t i = 0;
+    for (Sought& s : sought_) {
+        if (s.now) i++;
+        const Peer* p = s.ours && !s.now ? peerAt(s.address) : nullptr;
+        if (!p || !p->advertised || p->device != lost->device) continue;
+        s.now = true;
+        s.dueMs = t + kSeekApartMs * i++;  // a whole network may be gone
+    }
 }
 
 // Under mutex_. A query carries our advertisement and is answered with the
@@ -331,15 +381,12 @@ void UdpLink::seekDue(uint32_t t) {
     for (Sought& s : sought_) {
         if (static_cast<int32_t>(t - s.dueMs) < 0) continue;
         if (s.ours) {
-            const Peer* peer = nullptr;
-            for (const Peer& p : peers_) {
-                if (p.address == s.address) peer = &p;
-            }
+            const Peer* peer = peerAt(s.address);
             if (!peer || !peer->advertised) {
-                s.ours = false;  // lost: looked for again
+                s.ours = s.now = false;  // lost: looked for again
                 s.waitMs = options_.advertiseMs;
-            } else if (t - peer->heardMs < options_.advertiseMs) {
-                s.dueMs = peer->heardMs + options_.advertiseMs + nonce_ % kSeekApartMs;
+            } else if (!s.now && t - peer->heardMs < peer->everyMs) {
+                s.dueMs = peer->heardMs + peer->everyMs + nonce_ % kSeekApartMs;
                 continue;
             }
         }
@@ -512,7 +559,8 @@ void UdpLink::sendAck(const PeerAddress& to, uint32_t id, uint8_t status, uint64
 }
 
 // {"name":"...","schema":"<8 hex digits>","id":"<MAC, 12 hex digits>","v":<protocol>,"max":...,
-//  "group":"..."} (the group when the endpoint has one)
+//  "group":"...","every":<seconds>} (the group when the endpoint has one, and
+// then, through a tunnel, how often this node wants the exchange)
 void UdpLink::sendAdvert(const PeerAddress& to, uint8_t flags) {
     std::string payload;
     if (advertising_ && !(flags & kBye)) {
@@ -538,6 +586,11 @@ void UdpLink::sendAdvert(const PeerAddress& to, uint8_t flags) {
         if (!group_.empty()) {
             w.key("group");  // docs/DESIGN.md section 14.1
             w.string(group_);
+            if (tunnelled(to)) {
+                const Peer* p = peerAt(to);
+                w.key("every");
+                w.uinteger(wantedMs(p ? p->device : PeerAddress()) / 1000);
+            }
         }
         w.endObject();
     }
@@ -581,7 +634,9 @@ UdpLink::Peer* UdpLink::peerFor(const PeerAddress& from, uint32_t nonce, uint32_
         p.heardMs = t;
         return &p;
     }
-    if (peers_.size() >= options_.maxPeers && !peers_.empty()) {
+    size_t most = options_.maxPeers;
+    for (const Sought& s : sought_) most += s.ours;
+    if (peers_.size() >= most && !peers_.empty()) {
         // Room: never a peer whose window a retransmission may need (it would
         // run again) or with messages in flight. Of the others, one that
         // doesn't advertise first, one without a window next (a bare query),
@@ -875,10 +930,18 @@ void UdpLink::packet(const PeerAddress& from, const uint8_t* data, size_t len, u
                     group = std::move(a.group);
                     peer->advertised = true;
                     announced = true;
+                    peer->device = device;
+                    peer->everyMs = options_.advertiseMs;
+                    if (a.everyS && tunnelled(from)) {
+                        uint32_t theirs = uint32_t(a.everyS) * 1000, ours = wantedMs(device);
+                        if (theirs > kSeekBesideMs) theirs = kSeekBesideMs;
+                        peer->everyMs = theirs > ours ? theirs : ours;
+                    }
                     if (Sought* s = sought(from)) {
                         s->ours = groupsMeet(group_, group);
+                        s->now = false;
                         s->waitMs = s->ours ? options_.advertiseMs : kSeekMaxMs;
-                        s->dueMs = t + s->waitMs + nonce_ % kSeekApartMs;
+                        s->dueMs = t + (s->ours ? peer->everyMs : kSeekMaxMs) + nonce_ % kSeekApartMs;
                     }
                 } else {
                     stats_.dropped++;
@@ -910,6 +973,7 @@ bool UdpLink::tick() {
                     stats_.failed++;
                     PeerAddress to = o.to;
                     lost.emplace_back(to, PeerLoss::Failed);
+                    besideLost(to, t);
                     for (size_t j = 0; j < outgoing_.size();) {
                         if (outgoing_[j].to == to) {
                             outgoing_.erase(outgoing_.begin() + static_cast<std::ptrdiff_t>(j));
@@ -938,8 +1002,9 @@ bool UdpLink::tick() {
                 }
             }
             for (Peer& p : peers_) {
-                if (p.advertised && t - p.heardMs >= options_.peerTimeoutMs) {
+                if (p.advertised && t - p.heardMs >= timeoutMs(p)) {
                     p.advertised = false;
+                    besideLost(p.address, t);
                     lost.emplace_back(p.address, PeerLoss::Silent);
                 }
             }
@@ -962,7 +1027,7 @@ uint32_t UdpLink::nextDelayMs(uint32_t most) {
             }
             for (const Partial& p : partials_) d.at(p.touchedMs + options_.sendTimeoutMs);
             for (const Peer& p : peers_) {
-                if (p.advertised) d.at(p.heardMs + options_.peerTimeoutMs);
+                if (p.advertised) d.at(p.heardMs + timeoutMs(p));
             }
             if (advertising_) d.at(advertisedMs_ + options_.advertiseMs);
             if (seeking()) {

@@ -1021,6 +1021,164 @@ TEST(udp_seek_backs_off_and_finds_again) {
     CHECK(motor->online());
 }
 
+// Nodes in one group and one VPN, each also on a local network (`site`; -1:
+// on none).
+struct GroupNet {
+    struct One {
+        cases::Device dev;
+        std::unique_ptr<UdpLink> link;
+        int site = -1;
+    };
+    Net net;
+    std::vector<std::unique_ptr<One>> all;
+    int tunnelled = 0;   // datagrams through the VPN
+    bool lanUp = true;
+    static PeerAddress near(size_t i) { return tesser::udpAddress(192, 168, 1, static_cast<uint8_t>(i + 1), 8484); }
+    static PeerAddress far(size_t i) { return TunnelNet::far(static_cast<uint8_t>(i + 1)); }
+    explicit GroupNet(const std::vector<int>& sites, size_t atOnce) {
+        for (size_t i = 0; i < sites.size(); i++) {
+            all.emplace_back(new One);
+            One& n = *all.back();
+            n.site = sites[i];
+            auto viaNear = net.sender(near(i)), viaFar = net.sender(far(i));
+            n.link.reset(new UdpLink(
+                &n.dev.api,
+                [viaNear, viaFar](const PeerAddress& to, const uint8_t* h, size_t hn, const uint8_t* b, size_t bn) {
+                    return to.length && to.bytes[0] == 100 ? viaFar(to, h, hn, b, bn) : viaNear(to, h, hn, b, bn);
+                },
+                net.clockFn()));
+            UdpLink* l = n.link.get();
+            net.nodes.push_back({near(i), l});
+            net.nodes.push_back({far(i), l});
+            const uint8_t mac[6] = {2, 0, 0, 0, 0, static_cast<uint8_t>(i)};
+            l->setDeviceId(mac);
+            l->setName("n" + std::to_string(i));
+            l->setTunnel(TunnelNet::kTailnet, 10, 1280);
+            l->endpoint().classifyInterfaces([l](const PeerAddress& p) {
+                return l->tunnelled(p) ? tesser::NetInterface::Tunnel : tesser::NetInterface::Any;
+            });
+            l->endpoint().setGroup("ballet");
+            l->advertise();
+            l->mountPeers(n.dev.api.object("peers"));
+        }
+        net.lose = [this](const Net::Datagram& d) {
+            if (d.to.length && d.to.bytes[0] == 100) {
+                tunnelled++;
+                return false;
+            }
+            // Local: to the nodes of the sender's site, one at a time.
+            if (!Net::broadcast(d.to)) return !lanUp || site(d.from) != site(d.to);
+            for (size_t i = 0; lanUp && i < all.size(); i++) {
+                if (near(i) != d.from && all[i]->site >= 0 && all[i]->site == site(d.from)) {
+                    all[i]->link->packet(d.from, d.data.data(), d.data.size());
+                }
+            }
+            return true;
+        };
+        net.start();
+        for (size_t i = 0; i < all.size(); i++) {
+            std::vector<PeerAddress> others;
+            for (size_t k = 0; k < all.size(); k++) {
+                if (k != i) others.push_back(far(k));
+            }
+            all[i]->link->seek(others, atOnce);
+        }
+    }
+    int site(const PeerAddress& a) const { return all[a.bytes[3] - 1u]->site; }
+    // Nodes online everywhere, over all pairs.
+    size_t online() {
+        size_t n = 0;
+        for (auto& one : all) {
+            for (tesser::Node* c = one->dev.api.object("peers").first(); c; c = c->next()) {
+                n += static_cast<tesser::RemoteNode*>(c)->online();
+            }
+        }
+        return n;
+    }
+};
+
+TEST(udp_seek_spares_nodes_a_local_network_reaches) {
+    std::unique_ptr<GroupNet> f(new GroupNet({0, 0}, 0));
+    f->net.advance(20000);
+    CHECK_EQ(f->online(), size_t(2));
+    auto* other = static_cast<tesser::RemoteNode*>(f->all[0]->dev.api.object("peers").first());
+    CHECK_EQ(other->routes().size(), size_t(2));
+    // One exchange in five minutes, and the tunnel's route still there.
+    f->tunnelled = 0;
+    f->net.advance(900000);
+    CHECK(f->tunnelled >= 4 && f->tunnelled <= 12);  // both ask: their nonces are too close here
+    for (const auto& r : other->routes()) CHECK(r.online);
+    // The local network goes: never offline, and the tunnel is kept as one
+    // that is the only way.
+    f->lanUp = false;
+    for (int i = 0; i < 60; i++) {
+        f->net.advance(1000);
+        CHECK_EQ(f->online(), size_t(2));
+    }
+    f->tunnelled = 0;
+    f->net.advance(60000);
+    CHECK(f->tunnelled >= 18 && f->tunnelled <= 50);
+    // And back.
+    f->lanUp = true;
+    f->net.advance(20000);
+    f->tunnelled = 0;
+    f->net.advance(300000);
+    CHECK(f->tunnelled <= 6);
+    CHECK_EQ(f->online(), size_t(2));
+}
+
+TEST(udp_seek_paces_a_large_group) {
+    // Twelve nodes that only the VPN joins, each with room for six at once.
+    std::unique_ptr<GroupNet> f(new GroupNet(std::vector<int>(12, -1), 6));
+    f->net.advance(120000);
+    CHECK_EQ(f->online(), size_t(12 * 11));
+    // 66 pairs, an exchange (two datagrams) in 55 s each: about one in five
+    // seconds at each node, not eleven.
+    f->tunnelled = 0;
+    f->net.advance(300000);
+    CHECK_EQ(f->online(), size_t(12 * 11));
+    CHECK(f->tunnelled > 600 && f->tunnelled < 1000);
+    // One gone without a word: lost within a period and the usual timeout.
+    f->net.nodes.pop_back();
+    f->net.nodes.pop_back();
+    f->net.advance(75000);
+    CHECK_EQ(f->online(), size_t(11 * 10 + 11));  // the lost one ran no more
+    // With room for all, the usual pace.
+    std::unique_ptr<GroupNet> g(new GroupNet(std::vector<int>(4, -1), 6));
+    g->net.advance(20000);
+    g->tunnelled = 0;
+    g->net.advance(60000);
+    CHECK(g->tunnelled > 120);
+}
+
+TEST(udp_seek_a_full_house) {
+    // The most an endpoint mounts, each known at two addresses.
+    std::unique_ptr<GroupNet> f(new GroupNet(std::vector<int>(17, 0), 6));
+    f->net.advance(60000);
+    CHECK_EQ(f->online(), size_t(17 * 16));
+    for (auto& one : f->all) {
+        CHECK_EQ(one->link->stats().dropped, 0u);
+        for (tesser::Node* c = one->dev.api.object("peers").first(); c; c = c->next()) {
+            CHECK_EQ(static_cast<tesser::RemoteNode*>(c)->routes().size(), size_t(2));
+        }
+    }
+}
+
+TEST(udp_seek_keeps_an_older_nodes_pace) {
+    // Its advertisements don't say "every" (as one without a tunnel set):
+    // it takes 15 s of silence for a loss.
+    std::unique_ptr<GroupNet> f(new GroupNet({0, 0}, 0));
+    f->all[1]->link->setTunnel(0, 0, 0);
+    f->all[1]->link->seek({});
+    f->net.advance(20000);
+    f->tunnelled = 0;
+    f->net.advance(60000);
+    CHECK(f->tunnelled >= 18);
+    for (const auto& r : static_cast<tesser::RemoteNode*>(f->all[1]->dev.api.object("peers").first())->routes()) {
+        CHECK(r.online);
+    }
+}
+
 TEST(udp_tunnel_datagrams_fit) {
     std::unique_ptr<TunnelNet> f(new TunnelNet);
     f->net.start();

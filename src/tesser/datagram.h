@@ -498,6 +498,7 @@ struct Advert {
     size_t maxMessage = 0;
     PeerAddress device;  // "id", when it is a MAC
     std::string group;   // "group", when it is valid (validGroups())
+    uint16_t everyS = 0; // "every": seconds between a VPN's exchanges (docs/DESIGN.md section 10.7); 0: not said
 };
 bool parseAdvert(std::string_view text, Advert& out);
 // Their first names, kept for code written against 6e78e58.

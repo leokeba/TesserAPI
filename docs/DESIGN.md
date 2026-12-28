@@ -1312,7 +1312,7 @@ Two things are new: broadcast writes, and a least level for peers with tokens se
   A partial acknowledgement carries the fragments received as a 64-bit mask (bit `i`: fragment `i`).
   A reliable message's fragments go only as far as the heap holds the network stack's copies of them above the floor (lwIP's, then the radio's: twice a datagram each), at least one, the last asking for an acknowledgement; the rest go as that acknowledgement says they are missing, so a large message is paced on a tight heap rather than all in flight at once.
   Measured on DEVKIT-V3 before this: when a peer mirroring it came back after a restart, the gateway's free heap dipped to 4.8 KB; host-side, the snapshot it sent the peer, all at once, held the message and every fragment's copy together (7 KB for 3 KB, before the radio's copies).
-  An advertisement carries `{"name": "...", "schema": "<8 hex digits>", "id": "<MAC, 12 hex digits>", "v": 2, "max": 16384}` (`v`: the protocol, §10.1.2; `max`: the largest message the node takes, §14.1), with `"group": "ballet"` when the endpoint has discovery groups (§14.1), or nothing (a bare query, a goodbye).
+  An advertisement carries `{"name": "...", "schema": "<8 hex digits>", "id": "<MAC, 12 hex digits>", "v": 2, "max": 16384}` (`v`: the protocol, §10.1.2; `max`: the largest message the node takes, §14.1), with `"group": "ballet"` when the endpoint has discovery groups (§14.1), and `"every": 300` through a tunnel (Seeking, below), or nothing (a bare query, a goodbye).
 - **Probing the wire:** every datagram on the port must start with the 20-byte link header above: one without it — a bare JSON envelope sent raw to 8484 — fails the header check, is dropped without a reply and counted in `Stats::dropped` (`TEST(udp_malformed)`, test/udp_cases.h).
   So a probe that hand-rolls the socket sees silence from a healthy board: a 2026-12-09 bench cross-check read that silence as a dead board, and spent a diagnosis card on it.
   Probes and bench scripts use `test/udp_client.py`'s `UdpClient`, as `test/e2e_udp.py` does, instead of raw sockets.
@@ -1333,7 +1333,7 @@ Two things are new: broadcast writes, and a least level for peers with tokens se
     Broadcasts, and messages to a peer that hasn't said so (an older node, whose single window would take the separate count's lower ids for repeats), take the common counter.
     Older nodes ignore the flag.
   - **Order:** not guaranteed, as over NowTP.
-  - **Bounds:** 16 reliable messages waiting for acknowledgement (`maxOutgoing`; then the send fails, and a notification is marked missed), 24 KB of messages being reassembled (`reassemblyBytes`, 16 KB from one peer; the oldest is evicted), and the peers remembered (`maxPeers`, by default the endpoint's `maxMounted` + 8: 24).
+  - **Bounds:** 16 reliable messages waiting for acknowledgement (`maxOutgoing`; then the send fails, and a notification is marked missed), 24 KB of messages being reassembled (`reassemblyBytes`, 16 KB from one peer; the oldest is evicted), and the peers remembered (`maxPeers`, by default the endpoint's `maxMounted` + 8: 24; the nodes found by seeking (below) have room beside them).
   - **A full peer table** forgets a peer to make room only when no retransmission can need its window (it completed no message in the last `sendTimeoutMs`) and nothing is in flight to or from it: forgotten, its next retransmission would find an empty window and run again.
     Peers that don't advertise go first, then those without a window (a bare query), then the one heard from longest ago.
     An advertised peer forgotten this way is reported `silent` (§14.1), since without its nonce a restart would go unseen.
@@ -1396,10 +1396,14 @@ Two things are new: broadcast writes, and a least level for peers with tokens se
   Its peers' interface is `Tunnel`, part of no mask but "all".
   Their messages are cut into datagrams that fit its MTU (1232 bytes of message for 1280): larger ones would become IP fragments, which ESP-IDF's lwIP doesn't put together by default.
   Broadcasts don't go there.
-- **Seeking:** `UdpLink::seek(addresses)` looks for the node's discovery groups (§14.1) at addresses no broadcast reaches.
+- **Seeking:** `UdpLink::seek(addresses, atOnce)` looks for the node's discovery groups (§14.1) at addresses no broadcast reaches.
   Each address is sent a query with this node's advertisement, 0.5 s apart, and again after 5 s, 10 s, 20 s and so on up to 10 minutes while nothing answers, since each question can cost both ends a VPN handshake.
   One that answers in none of the groups is asked every 10 minutes.
-  One that is in a group is asked when it has been quiet for `advertiseMs`: one exchange keeps both nodes known to each other, whichever asks, and only one of the two needs the other's address.
+  One that is in a group is asked when it has been quiet for as long as agreed (below), `advertiseMs` to begin with: one exchange keeps both nodes known to each other, whichever asks, and only one of the two needs the other's address.
+  Pace: an exchange may cost both ends a VPN handshake, so a node wants one every 5 minutes (`kSeekBesideMs`) with a device it also hears from on a local network over UDP, and otherwise every `advertiseMs`, or `advertiseMs` times the nodes only the VPN reaches when these are more than `atOnce` (the VPN's sessions; 0: any number), which makes one exchange per `advertiseMs` in all.
+  A node with a group says what it wants in its advertisements through the tunnel (`"every": 300`, in seconds); both ends keep to the larger of the two, and take the other as lost `peerTimeoutMs` after an exchange that was due (15 s after the last one at the usual pace).
+  A node that doesn't say (one older than this) is asked every `advertiseMs`, as it expects.
+  When the local way is lost, the tunnel is asked at once: its route was there all along, so nothing goes offline.
   A new schema hash and the goodbye go to the nodes found, as broadcasts do on the local networks.
   Without a group, nothing is asked, and a tunnel's nodes that ask aren't mounted: a VPN may hold everything its owner has.
   `begin()` again to change the binding.
@@ -1880,7 +1884,7 @@ nowApi.advertise();                       // on every node, once its tree is com
     At the cap, the offline route heard longest ago is pointed at the new address; with none offline, the address isn't added.
   - `maxFileSessions` (4): peers with a file transfer open at once.
     A session with nothing in progress (a download past its last chunk) makes room; otherwise the new transfer is answered `busy` (`transfer_busy`, "too many transfers in progress").
-  - A peer holds a subscriber only while it has a subscription (one refused leaves nothing), and the announcements remembered for routes added later are as many as the peers known (32).
+  - A peer holds a subscriber only while it has a subscription (one refused leaves nothing), and the announcements remembered for routes added later are as many as the peers known (48).
 - **Message limits per peer:** each node advertises the largest message it takes on a link (`"max"`, its endpoint's `Options::maxMessage`, §10.3, §10.7), and a node sends each peer no more (`DatagramEndpoint::peerLimit()`: the least of what the peer advertises, what the link knows of it, NowTP's `peerMaxMessageSize()` with NowTP deadc54 and later, and the link's own limit; none known, no limit).
   Replies to a peer stay within it (`replyLimitFor()`): a download chunk shrinks to fit (`Reply::limit()`), and a larger reply is `too_large`.
   A request larger than it is refused at once rather than sent to be lost or refused (`too_large`, "the remote node takes messages of up to N bytes", for a forwarded one; `Stats::tooLarge` counts the others), and a relayed upload goes in parts it takes.

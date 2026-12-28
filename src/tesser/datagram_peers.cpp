@@ -13,7 +13,7 @@
 namespace tesser {
 
 namespace {
-constexpr size_t kMaxKnown = 32;  // peers a table knows, and whose advertisements it keeps
+constexpr size_t kMaxKnown = 48;  // peers a table knows (16 nodes, at a LAN's address and a VPN's, and others), and whose advertisements it keeps
 }  // namespace
 
 std::string buildAdvertisement(uint8_t port, uint32_t schemaHash, size_t maxMessage, std::string_view group) {
@@ -76,6 +76,7 @@ bool detail::parseAdvert(std::string_view text, Advert& out) {
         out.schemaHash = static_cast<uint32_t>(strtoul(doc["schema"].as<const char*>(), nullptr, 16));
     }
     if (doc["v"].is<uint8_t>() && doc["v"].as<uint8_t>()) out.protocol = doc["v"].as<uint8_t>();
+    if (doc["every"].is<uint16_t>()) out.everyS = doc["every"].as<uint16_t>();
     if (doc["max"].is<uint32_t>()) out.maxMessage = doc["max"].as<uint32_t>();
     const char* id = doc["id"] | "";
     uint8_t mac[6];
