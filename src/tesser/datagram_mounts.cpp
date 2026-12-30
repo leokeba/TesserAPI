@@ -148,6 +148,18 @@ void Mounter::markOnline(const PeerAddress& peer, bool online) {
 
 namespace {
 
+// "-75f303", the last three bytes of its device's address (or its own):
+// added to a peer's name that is taken or empty. "" for a short address.
+std::string nameSuffix(const PeerAddress& peer, const PeerAddress& device) {
+    const PeerAddress& a = device.length ? device : peer;
+    char text[8] = "";
+    if (a.length >= 3) {
+        const uint8_t* b = a.bytes + a.length - 3;
+        snprintf(text, sizeof(text), "-%02x%02x%02x", b[0], b[1], b[2]);
+    }
+    return text;
+}
+
 // A node name from an advertised name: characters names can't hold become
 // '-', and leading or trailing dashes go.
 std::string nodeName(std::string_view advertised) {
@@ -216,11 +228,14 @@ void Mounter::mount(Object& parentRef, uint32_t mirrorMs, const SeenPeer& seen, 
     // mounts it, and the others add their routes to that node.
     // A peer re-advertising under a new name (a reflash, say) renames its
     // auto-mounted node instead of leaving the old name mounted beside
-    // nothing; a name taken by another node keeps the old one.
+    // nothing; a name taken by another node keeps the old one. One mounted
+    // with its address for want of its name keeps it once the name is free:
+    // the device that had it may come back, and two devices must not trade
+    // paths.
     auto renameIfNeeded = [&](RemoteNode* r) {
         if (!r->autoMounted()) return;
         std::string desired = nodeName(seen.name);
-        if (desired.empty() || desired == r->name()) return;
+        if (desired.empty() || desired == r->name() || desired + nameSuffix(seen.peer, device) == r->name()) return;
         Node* taken = parent->child(desired);
         if (taken && taken != r) return;
         r->rename(desired);
@@ -261,11 +276,8 @@ void Mounter::mount(Object& parentRef, uint32_t mirrorMs, const SeenPeer& seen, 
     // of its device's address (or its own) are added.
     std::string name = nodeName(seen.name);
     if (name.empty() || parent->child(name)) {
-        char suffix[8] = "";
-        const uint8_t* b = device.length ? device.bytes : seen.peer.bytes;
-        uint8_t n = device.length ? device.length : seen.peer.length;
-        if (n >= 3) snprintf(suffix, sizeof(suffix), "%02x%02x%02x", b[n - 3], b[n - 2], b[n - 1]);
-        name = name.empty() ? std::string(suffix) : name + "-" + suffix;
+        std::string suffix = nameSuffix(seen.peer, device);
+        name = name.empty() && !suffix.empty() ? suffix.substr(1) : name + suffix;
     }
     if (name.empty() || parent->child(name)) return;
     if (!roomToMount()) return;

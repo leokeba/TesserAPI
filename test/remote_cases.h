@@ -1621,7 +1621,7 @@ TEST(remote_discovered_peers) {
 }
 
 TEST(remote_peer_renamed_on_readvertise) {
-    // Scenario (stub): a peer first advertises as "tesserkit-bde4" (as a
+    // a peer first advertises as "tesserkit-bde4" (as a
     // TesserKIT firmware does) and, after a reflash to test/hardware, the
     // same peer/device re-advertises as "tesser-bde4". The gateway must not
     // keep the stale "tesserkit-bde4" mount: the peer should end up mounted
@@ -1643,7 +1643,7 @@ TEST(remote_peer_renamed_on_readvertise) {
 }
 
 TEST(remote_peer_renamed_via_device) {
-    // Scenario (stub): over a link whose address is not the device (UDP),
+    // over a link whose address is not the device (UDP),
     // a peer is first seen at one address as "tesserkit-bde4" and then at
     // another address, same device MAC, as "tesser-bde4". The mount should
     // be renamed, not duplicated, and gain the new address as a route.
@@ -1656,6 +1656,31 @@ TEST(remote_peer_renamed_via_device) {
     r.gatewayEnd.peerSeen(addr(4), "tesser-bde4", 0x1234abcd, addr(5));
     r.gatewayEnd.process();
     CHECK_EQ(cases::get(r.gateway, "/peers", cases::depth(1)).body, "{\"tesser-bde4\":null}");
+}
+
+TEST(remote_peer_named_with_its_address_keeps_it) {
+    // Two devices of one name: the second is mounted with its address. When
+    // the first takes another name, the second doesn't take over its path,
+    // where a client could still mean the first.
+    Rig r;
+    auto& peers = r.gateway.object("peers");
+    r.gatewayEnd.mountPeers(peers);
+    tesser::PeerAddress first = tesser::PeerAddress::fromBytes(reinterpret_cast<const uint8_t*>("\x02\x00\x00\x00\x00\x01"), 6);
+    tesser::PeerAddress second = tesser::PeerAddress::fromBytes(reinterpret_cast<const uint8_t*>("\x02\x00\x00\x00\x00\x02"), 6);
+    r.gatewayEnd.peerSeen(first, "lamp", 0x1234abcd);
+    r.gatewayEnd.process();
+    r.gatewayEnd.peerSeen(second, "lamp", 0x1234abcd);
+    r.gatewayEnd.process();
+    CHECK_EQ(cases::get(r.gateway, "/peers", cases::depth(1)).body, "{\"lamp\":null,\"lamp-000002\":null}");
+    r.gatewayEnd.peerSeen(first, "desk", 0x1234abcd);
+    r.gatewayEnd.process();
+    r.gatewayEnd.peerSeen(second, "lamp", 0x1234abcd);
+    r.gatewayEnd.process();
+    CHECK_EQ(cases::get(r.gateway, "/peers", cases::depth(1)).body, "{\"desk\":null,\"lamp-000002\":null}");
+    // A name taken by another node leaves the old one.
+    r.gatewayEnd.peerSeen(second, "desk", 0x1234abcd);
+    r.gatewayEnd.process();
+    CHECK_EQ(cases::get(r.gateway, "/peers", cases::depth(1)).body, "{\"desk\":null,\"lamp-000002\":null}");
 }
 
 TEST(remote_mutual_mirrors_dont_loop) {
