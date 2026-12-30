@@ -871,7 +871,9 @@ The client sends one envelope per chunk and gives each one's `offset`; the bytes
   The bytes of a chunk before `received` are skipped, so a chunk sent again is acknowledged, not written twice.
   An offset past `received` is `bad_request`.
   The chunk that completes `size` gets the upload's reply instead (the sink's `finish()`, or its error), so the client knows which reply ends it.
-  After that the upload is over: that last reply can't be asked again.
+  After that the upload is over, and that reply isn't kept.
+  The same last chunk sent again, for a client whose reply was lost, is acknowledged with the bytes `received`, all of them, and not written twice: until the client opens another transfer, or its session ends (`transferIdleMs` over NowTP and UDP).
+  Not after an upload that failed, nor one that a single envelope opened and ended.
 - **Checksums** (feature `crc32`): an upload envelope may carry `"crc32": <n>`, the CRC-32 (IEEE 802.3, as zlib's `crc32()`) of its decoded data, checked before anything is written; a mismatch is `bad_request` with reason `checksum`, and the transfer stays open for the chunk to be sent again.
   A download request with `"crc32": true` gets the chunk's CRC-32 in its reply, after `data`.
   A serial line can lose bytes and still be base64 (a multiple of four lost), which would otherwise be written as it came.

@@ -282,9 +282,21 @@ TEST(file_envelope_upload) {
              "{\"id\":7,\"status\":\"ok\",\"body\":{\"bytes\":16}}");
     CHECK_EQ(f.ram.data, "IMAGE-0123456789");
     CHECK_EQ(f.ram.finished, 1);
-    // Over: a chunk sent again finds nothing open.
-    CHECK(line.send("{\"id\":8,\"op\":\"upload\",\"path\":\"/sys/firmware\",\"offset\":12,\"data\":\"Njc4OQ==\"}")
-              .find("no upload in progress") != std::string::npos);
+    // Over: the last chunk sent again (its reply was lost) is acknowledged,
+    // not written. Other bytes, another offset or path find nothing open.
+    const char* last = "{\"id\":8,\"op\":\"upload\",\"path\":\"/sys/firmware\",\"offset\":12,\"data\":\"Njc4OQ==\"}";
+    CHECK_EQ(line.send(last), "{\"id\":8,\"status\":\"ok\",\"body\":{\"received\":16}}");
+    CHECK_EQ(line.send(last), "{\"id\":8,\"status\":\"ok\",\"body\":{\"received\":16}}");
+    CHECK_EQ(f.ram.finished, 1);
+    for (const char* other : {"\"path\":\"/sys/firmware\",\"offset\":12,\"data\":\"Njc4OA==\"",
+                              "\"path\":\"/sys/firmware\",\"offset\":6,\"data\":\"MDEyMzQ1\"",
+                              "\"path\":\"/sys/config\",\"offset\":12,\"data\":\"Njc4OQ==\""}) {
+        CHECK(line.send(std::string("{\"op\":\"upload\",") + other + "}").find("no upload in progress") !=
+              std::string::npos);
+    }
+    // Another transfer, even one refused, forgets it.
+    line.send("{\"op\":\"download\",\"path\":\"/none\"}");
+    CHECK(line.send(last).find("no upload in progress") != std::string::npos);
 
     // Opened without data (to learn the chunk size), then sent from offset 0:
     // only "size" opens an upload.

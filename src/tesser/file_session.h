@@ -44,8 +44,8 @@ public:
     void reset();
     // A transfer is open, or its last chunk can still be sent again.
     bool busy() const;
-    // Nothing in progress: no transfer, or a download whose last chunk went
-    // out (it can still be asked for again, until another transfer needs
+    // Nothing in progress: no transfer, or one whose last chunk went by (it
+    // can still be sent or asked for again, until another transfer needs
     // the room).
     bool done() const;
     // Ends the transfer in progress if it has moved nothing for `idleMs`
@@ -87,6 +87,9 @@ public:
 
 private:
     struct State;
+    // The chunk that completed the client's last upload: sent again (its
+    // reply was lost), it is acknowledged, not refused.
+    struct Ended;
     void upload(JsonObjectConst envelope, std::string_view raw, std::string_view path, uint64_t offset,
                 const Client& client,
                 Reply& reply);
@@ -105,6 +108,7 @@ private:
 
     Api& api_;
     std::unique_ptr<State> state_;
+    std::unique_ptr<Ended> ended_;  // with no state_; dropped by the next opening
 };
 
 namespace detail {

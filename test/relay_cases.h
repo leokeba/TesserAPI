@@ -571,6 +571,39 @@ TEST(relay_upload_survives_a_send_failed_resend) {
     CHECK_EQ(r.gateway.pending(), 0);
 }
 
+TEST(relay_upload_ends_when_the_last_reply_is_lost) {
+    // The part that completes the file arrives and ends it, but the link
+    // says it couldn't be delivered (a peer writing the end of a firmware
+    // image acknowledges nothing meanwhile), and the peer's reply is lost.
+    // The part goes again once the peer is heard: the upload succeeds, and
+    // is written once.
+    Rig r;
+    CHECK_EQ(r.ask("{\"id\":1,\"op\":\"upload\",\"path\":\"/dev/big\",\"size\":500}"),
+             "{\"id\":1,\"status\":\"ok\",\"body\":{\"received\":0,\"chunk\":576}}");
+    r.lines.out.clear();
+    std::string env = "{\"id\":2,\"op\":\"upload\",\"path\":\"/dev/big\",\"offset\":0,\"data\":\"" +
+                      b64(r.big.substr(0, 500)) + "\"}\n";
+    r.line.feed(env.data(), env.size());
+    CHECK_EQ(r.net.frames.size(), 1u);
+    auto part = r.net.frames.front();
+    r.net.frames.clear();
+    r.deviceEnd.receive(part.from, part.text.data(), part.text.size(), true);
+    r.deviceEnd.process();
+    CHECK_EQ(r.got, r.big.substr(0, 500));
+    r.net.frames.clear();  // its reply
+    r.gatewayEnd.sendFailed(addr(2), 0, tesser::SendFailure::Undelivered);
+    r.gatewayEnd.process();
+    CHECK(r.lines.out.empty());
+    r.got.clear();
+    r.gatewayEnd.peerSeen(addr(2), "dev", r.device.api.schemaHash());
+    r.gatewayEnd.process();
+    r.net.run();
+    CHECK_EQ(r.lines.out.size(), 1u);
+    if (!r.lines.out.empty()) CHECK_EQ(r.lines.out[0], "{\"id\":2,\"status\":\"ok\",\"body\":{\"received\":500}}");
+    CHECK(r.got.empty());
+    CHECK_EQ(r.gateway.pending(), 0);
+}
+
 TEST(relay_upload_fails_when_peer_stays_gone_after_send_failed) {
     // A relayed upload chunk's resend fails with send_failed and the peer
     // is really gone -- never heard again. The step waits its bounded time

@@ -469,34 +469,34 @@ bool FileTransfer::write(const uint8_t* data, size_t len, Reply& reply) {
     return true;
 }
 
-void FileTransfer::finish(Reply& reply) {
+bool FileTransfer::finish(Reply& reply) {
     MutexGuard guard(mutex_);
     if (relay_) {
         if (received_ != expected_) {
             close();
             writeError(reply, Status::BadRequest, path_, "upload cut short");
-            return;
+            return false;
         }
-        if (relayReply_.empty() && !flushRelay(reply, true)) return;
+        if (relayReply_.empty() && !flushRelay(reply, true)) return false;
         if (relayReply_.empty()) {
             close();
             writeError(reply, Status::Internal, path_, "the remote node didn't end the upload");
-            return;
+            return false;
         }
         JsonWriter out(reply.begin(Status::Ok));
         out.raw(relayReply_);
         detail::finishBody(reply, out, path_);
         close();
-        return;
+        return true;
     }
     if (!sink_) {
         noTransfer(reply, path_, expired_, "no upload in progress");
-        return;
+        return false;
     }
     if (received_ != expected_) {
         close();
         writeError(reply, Status::BadRequest, path_, "upload cut short");
-        return;
+        return false;
     }
     std::string body;
     StringSink bodySink(body);
@@ -506,7 +506,7 @@ void FileTransfer::finish(Reply& reply) {
     close();
     if (!c.isOk()) {
         writeError(reply, c.status, path_, c.message ? c.message : "rejected");
-        return;
+        return false;
     }
     JsonWriter out(reply.begin(Status::Ok));
     if (body.empty()) {
@@ -515,6 +515,7 @@ void FileTransfer::finish(Reply& reply) {
         out.raw(body);
     }
     detail::finishBody(reply, out, path_);
+    return true;
 }
 
 int64_t FileTransfer::size() const {
@@ -661,6 +662,14 @@ struct FileSession::State {
     bool end = false;            // the file has no more to read
 };
 
+struct FileSession::Ended {
+    std::string path;
+    uint64_t size;
+    uint64_t offset;  // the last chunk's
+    uint32_t crc;     // of its data
+    Access level;
+};
+
 FileSession::FileSession(Api& api) : api_(api) {}
 FileSession::~FileSession() = default;
 
@@ -699,7 +708,10 @@ bool FileSession::handles(JsonObjectConst envelope) {
     return op.is<const char*>() && splitOp(text(op), name, ceiling) && (name == "upload" || name == "download");
 }
 
-void FileSession::reset() { state_.reset(); }
+void FileSession::reset() {
+    state_.reset();
+    ended_.reset();
+}
 
 bool FileSession::done() const {
     if (!state_) return true;
@@ -708,7 +720,7 @@ bool FileSession::done() const {
 }
 
 bool FileSession::busy() const {
-    if (!state_) return false;
+    if (!state_) return ended_ != nullptr;
     const std::shared_ptr<FileRelay>& relay = state_->transfer.relay();
     return !relay || relay->open();
 }
@@ -733,6 +745,7 @@ void FileSession::handle(JsonObjectConst envelope, const Client& from, Reply& re
     // revoked, Api::tokensChanged()): the transfer ends, and this envelope
     // is taken as the next one's.
     if (state_ && client.level() < state_->level) state_.reset();
+    if (ended_ && client.level() < ended_->level) ended_.reset();
     const char* message = nullptr;
     Reason reason = Reason::None;
     Status strict = checkStrict(envelope, kFileKeys, message, &reason);
@@ -826,7 +839,8 @@ bool FileSession::chunkData(JsonObjectConst envelope, std::string_view raw, std:
     uint64_t total = opening.is<uint64_t>() ? opening.as<uint64_t>()
                      : state_ && state_->upload && state_->path == path && state_->size >= 0
                          ? static_cast<uint64_t>(state_->size)
-                         : UINT64_MAX;
+                     : !state_ && ended_ && ended_->path == path ? ended_->size
+                                                                 : UINT64_MAX;
     if (whole > 256 && offset + whole < total) {
         bool local = state_ && state_->upload && state_->path == path && !state_->transfer.relay() &&
                      opening.isNull();
@@ -889,7 +903,7 @@ void FileSession::upload(JsonObjectConst envelope, std::string_view raw, std::st
             writeError(reply, Status::BadRequest, path, "filename must be a string");
             return;
         }
-        state_.reset();
+        reset();
         // The transfer's state, only with room for it.
         Reservation room = memoryBudget().reserve(sizeof(State));
         if (!room) {
@@ -910,7 +924,18 @@ void FileSession::upload(JsonObjectConst envelope, std::string_view raw, std::st
         if (o == FileTransfer::Open::Remote) return relayUpload(true, size.as<uint64_t>(), name, 0, std::move(data), reply);
     } else if (!state_ || !state_->upload || state_->path != path || !state_->transfer.active()) {
         bool expired = state_ && state_->upload && state_->path == path && state_->transfer.expired();
-        if (expired) {
+        // The upload's last chunk again: written and finished already, only
+        // its reply was lost (a gateway's link fails a call while the peer
+        // is busy ending a firmware image).
+        if (!state_ && ended_ && ended_->path == path && ended_->offset == offset &&
+            offset + data.size() == ended_->size && detail::crc32(data.data(), data.size()) == ended_->crc) {
+            JsonWriter w(reply.begin(Status::Ok));
+            w.beginObject();
+            w.key("received");
+            w.uinteger(ended_->size);
+            w.endObject();
+            detail::finishBody(reply, w, path);
+        } else if (expired) {
             writeError(reply, Status::Timeout, Reason::Idle, path, "the transfer was idle too long");
         } else {
             writeError(reply, Status::BadRequest, path, "no upload in progress at this path");
@@ -938,7 +963,12 @@ void FileSession::upload(JsonObjectConst envelope, std::string_view raw, std::st
         return;
     }
     if (t.received() == t.expected()) {
-        t.finish(reply);
+        bool done = t.finish(reply);
+        // One envelope that opened and ended it starts it over instead.
+        if (done && size.isNull()) {
+            ended_.reset(new Ended{state_->path, t.received(), offset, detail::crc32(data.data(), data.size()),
+                                   state_->level});
+        }
         state_.reset();
         return;
     }
@@ -985,7 +1015,7 @@ void FileSession::download(JsonObjectConst envelope, std::string_view path, uint
             return;
         }
         // Offset 0 starts a new download, ending whatever was in progress.
-        state_.reset();
+        reset();
         // The transfer's state, only with room for it.
         Reservation room = memoryBudget().reserve(sizeof(State));
         if (!room) {

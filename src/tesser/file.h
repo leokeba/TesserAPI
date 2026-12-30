@@ -158,8 +158,9 @@ public:
     // and the upload is over.
     bool write(const uint8_t* data, size_t len, Reply& reply);
     // Upload: all bytes arrived. Writes the reply (the sink's body, or an
-    // error, also when fewer bytes than announced arrived).
-    void finish(Reply& reply);
+    // error, also when fewer bytes than announced arrived). True if it was
+    // taken.
+    bool finish(Reply& reply);
 
     // Download: total bytes, or -1 if unknown.
     int64_t size() const;
