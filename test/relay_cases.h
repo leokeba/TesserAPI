@@ -618,6 +618,57 @@ TEST(relay_upload_fails_when_peer_stays_gone_after_send_failed) {
     CHECK_EQ(r.gateway.pending(), 0);
 }
 
+TEST(relay_upload_waits_for_its_route_while_another_is_in_use) {
+    // The chunk's route goes offline and the node takes another: the
+    // transfer stays on the route it started on, and still ends within its
+    // wait. Only the endpoint in use looked at it once, so it never ended.
+    Rig r;
+    CHECK_EQ(r.ask("{\"id\":1,\"op\":\"upload\",\"path\":\"/dev/big\",\"size\":3000}\""),
+             "{\"id\":1,\"status\":\"ok\",\"body\":{\"received\":0,\"chunk\":576}}");
+    datagram_cases::Net lan;
+    DatagramEndpoint second(&r.gateway, tesser::TransportKind::Udp, lan.sender(addr(1)), r.net.clockFn());
+    r.dev.addRoute(second, addr(9));
+    second.peerSeen(addr(9), "dev", r.device.api.schemaHash());
+    second.process();
+    r.lines.out.clear();
+    std::string env = "{\"id\":2,\"op\":\"upload\",\"path\":\"/dev/big\",\"offset\":0,\"data\":\"" +
+                      b64(r.big.substr(0, 576)) + "\"}\n";
+    r.line.feed(env.data(), env.size());
+    CHECK_EQ(r.net.frames.size(), 1u);
+    r.net.frames.clear();
+    r.gatewayEnd.sendFailed(addr(2), 0, tesser::SendFailure::Undelivered);
+    r.gatewayEnd.process();
+    second.process();
+    tesser::RemoteNode::Route now;
+    CHECK(r.dev.route(now) && now.endpoint == &second);
+    CHECK(r.lines.out.empty());
+    // Its endpoint sleeps no longer than the wait.
+    CHECK(r.gatewayEnd.nextDelayMs(60000) <= 5000);
+    r.net.clock += 5001;
+    r.gatewayEnd.process();
+    CHECK_EQ(r.lines.out.size(), 1u);
+    if (!r.lines.out.empty()) CHECK(r.lines.out[0].find("\"reason\":\"send_failed\"") != std::string::npos);
+}
+
+TEST(relay_download_survives_a_send_failed_resend) {
+    // As relay_upload_survives_a_send_failed_resend, for a download's chunk.
+    Rig r;
+    r.lines.out.clear();
+    std::string env = "{\"id\":2,\"op\":\"download\",\"path\":\"/dev/big\",\"offset\":0,\"length\":300}\n";
+    r.line.feed(env.data(), env.size());
+    CHECK_EQ(r.net.frames.size(), 1u);
+    r.net.frames.clear();
+    r.gatewayEnd.sendFailed(addr(2), 0, tesser::SendFailure::Undelivered);
+    r.gatewayEnd.process();
+    CHECK(r.lines.out.empty());
+    CHECK(r.net.frames.empty());
+    r.gatewayEnd.peerSeen(addr(2), "dev", r.device.api.schemaHash());
+    r.gatewayEnd.process();
+    r.net.run();
+    CHECK_EQ(r.lines.out.size(), 1u);
+    if (!r.lines.out.empty()) CHECK(r.lines.out[0].find("\"status\":\"ok\"") != std::string::npos);
+}
+
 TEST(relay_line_without_room_is_refused) {
     // A serial line the heap can't hold is read to its end and refused
     // (busy, low_memory), under its id; the next line is read as usual.

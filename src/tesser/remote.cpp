@@ -458,6 +458,20 @@ std::string RemoteNode::remotePathOf(std::string_view rest) const {
     return p;
 }
 
+std::vector<std::shared_ptr<FileRelay>> RemoteNode::relayTransfers() const {
+    std::vector<std::shared_ptr<FileRelay>> live;
+    MutexGuard guard(leaf_);
+    relayTransfers_.erase(std::remove_if(relayTransfers_.begin(), relayTransfers_.end(),
+                                         [&live](const std::weak_ptr<FileRelay>& weak) {
+                                             auto relay = weak.lock();
+                                             if (!relay) return true;
+                                             live.push_back(std::move(relay));
+                                             return false;
+                                         }),
+                          relayTransfers_.end());
+    return live;
+}
+
 void RemoteNode::tick(const DatagramEndpoint& by, uint32_t nowMs) {
     // Its Api, for its hooks and route order: found once, walking the
     // trees, at most once a second while it isn't in one.
@@ -466,6 +480,9 @@ void RemoteNode::tick(const DatagramEndpoint& by, uint32_t nowMs) {
         std::string path;
         localPath(path);
     }
+    // A transfer stays on the route it started on, which needn't be the one
+    // in use: a chunk waiting for its route is looked at by every endpoint.
+    for (auto& relay : relayTransfers()) relay->tick(nowMs);
     // Every endpoint of the node ticks it; the one in use does the work.
     Route cur;
     if (!route(cur) || cur.endpoint != &by) return;
@@ -503,19 +520,6 @@ void RemoteNode::tick(const DatagramEndpoint& by, uint32_t nowMs) {
     // Streamed sets that couldn't be sent (no call slot, a busy peer).
     pump();
     if (u) u->refreshMirror(*this, cur, nowMs);
-    // Relayed file transfers: a chunk step parked while its route went
-    // offline is resent once the route is usable again, or failed once
-    // its wait runs out. Locked only to take the list: tick() sends.
-    std::vector<std::shared_ptr<FileRelay>> live;
-    {
-        MutexGuard guard(leaf_);
-        for (auto& weak : relayTransfers_)
-            if (auto relay = weak.lock()) live.push_back(std::move(relay));
-        relayTransfers_.erase(std::remove_if(relayTransfers_.begin(), relayTransfers_.end(),
-                                             [](const std::weak_ptr<FileRelay>& weak) { return weak.expired(); }),
-                              relayTransfers_.end());
-    }
-    for (auto& relay : live) relay->tick(by, nowMs);
 }
 
 void RemoteNode::nextTick(const DatagramEndpoint& by, Deadline& d) const {
@@ -523,6 +527,7 @@ void RemoteNode::nextTick(const DatagramEndpoint& by, Deadline& d) const {
         uint32_t looked = apiLookupMs_.load();
         d.at(looked ? looked + 1000 : d.now());
     }
+    for (auto& relay : relayTransfers()) relay->nextTick(d);
     Route cur;
     if (!route(cur) || cur.endpoint != &by) return;
     if (routes_.unobserved(cur, online())) d.in(0);
@@ -530,11 +535,6 @@ void RemoteNode::nextTick(const DatagramEndpoint& by, Deadline& d) const {
     if (detail::UpstreamCache* u = upstreamIf()) u->nextTick(d, online());
     detail::SetStream* stream = setsIf();
     if (stream && stream->waiting()) d.in(DatagramEndpoint::kRetryMs);
-    {
-        MutexGuard guard(leaf_);
-        for (auto& weak : relayTransfers_)
-            if (auto relay = weak.lock()) relay->nextTick(by, d);
-    }
 }
 
 bool RemoteNode::localPath(std::string& out) {

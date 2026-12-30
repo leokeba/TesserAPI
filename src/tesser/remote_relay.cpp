@@ -387,9 +387,11 @@ private:
             // peer heard again -- before going again, instead of ending
             // the transfer at once. Every other stage fails at once.
             if (step->stage == Stage::Part || step->stage == Stage::Download) {
+                uint32_t until = (endpoint_ ? endpoint_->now() : millis32()) + DatagramEndpoint::kLossGraceMs;
                 MutexGuard guard(mutex_);
                 waiting_ = step;
-                waitingUntil_ = (endpoint_ ? endpoint_->now() : millis32()) + DatagramEndpoint::kLossGraceMs;
+                waitingUntil_ = until;
+                parked_ = true;
                 return;  // still in flight: busy() holds, so a waiter waits
             }
         }
@@ -397,42 +399,44 @@ private:
         advance(step, s, body, dataOf(body));
     }
 
-    // A chunk step parked by replied(): resent once its route is usable
-    // again, failed once its wait runs out (docs/DESIGN.md section 10.3).
-    void tick(const DatagramEndpoint& by, uint32_t nowMs) override {
-        if (&by != endpoint_ || !endpoint_) return;
+    // A chunk step parked by replied(): sent again once its route is usable,
+    // failed once its wait runs out (docs/DESIGN.md section 10.3).
+    void tick(uint32_t nowMs) override {
+        if (!parked_) return;  // without the lock: expireIfIdle() only tries it
         std::shared_ptr<Step> step;
-        bool fail = false;
+        bool isOpen, late;
         {
             MutexGuard guard(mutex_);
             if (!waiting_) return;
             step = waiting_;
-            if (!open()) {
-                fail = true;
-            } else if (routeUsable()) {
-                step->attempt++;
-            } else if (static_cast<int32_t>(nowMs - waitingUntil_) >= 0) {
-                fail = true;
-            } else {
-                return;  // still waiting for the peer to be heard again
-            }
-            waiting_.reset();
+            isOpen = !closed_;
+            late = static_cast<int32_t>(nowMs - waitingUntil_) >= 0;
         }
-        if (fail) {
-            landed();
-            JsonDocument error;
-            error["error"] = "timeout";
-            error["reason"] = "send_failed";
-            error["path"] = remoteBase_.empty() ? std::string("/") : remoteBase_;
-            error["message"] = "the link couldn't deliver to the remote node";
-            advance(step, Status::Timeout, error.as<JsonVariantConst>(), dataOf(error.as<JsonVariantConst>()));
+        // Asked outside this relay's lock: it takes the node's and the link's.
+        bool again = isOpen && routeUsable();
+        if (isOpen && !again && !late) return;
+        {
+            MutexGuard guard(mutex_);
+            if (waiting_ != step) return;  // another endpoint's task took it
+            waiting_.reset();
+            parked_ = false;
+        }
+        if (again) {
+            step->attempt++;
+            call(step);
             return;
         }
-        call(step);
+        landed();
+        JsonDocument error;
+        error["error"] = "timeout";
+        error["reason"] = "send_failed";
+        error["path"] = remoteBase_.empty() ? std::string("/") : remoteBase_;
+        error["message"] = "the link couldn't deliver to the remote node";
+        advance(step, Status::Timeout, error.as<JsonVariantConst>(), dataOf(error.as<JsonVariantConst>()));
     }
 
-    void nextTick(const DatagramEndpoint& by, Deadline& d) const override {
-        if (&by != endpoint_ || !endpoint_) return;
+    void nextTick(Deadline& d) const override {
+        if (!parked_) return;
         MutexGuard guard(mutex_);
         if (waiting_) d.at(waitingUntil_);
     }
@@ -667,6 +671,7 @@ private:
     std::vector<uint8_t> pending_;  // upload bytes from received_ on
     std::shared_ptr<Step> waiting_;  // a chunk step parked while its route is offline, or null
     uint32_t waitingUntil_ = 0;      // endpoint-clock deadline for waiting_
+    std::atomic<bool> parked_{false};  // waiting_ is set
     std::string downloadName_;      // the client's, for the download's opening chunk
     std::atomic<bool> noRoom_{false};  // the last envelope had no room (build())
 };

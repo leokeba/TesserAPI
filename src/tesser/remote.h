@@ -384,7 +384,10 @@ private:
     // Relayed file transfers to this node, ticked from process() (tick()):
     // a chunk step parked while its route is offline waits there. Weak: a
     // transfer lives with its caller, not the node. Under leaf_.
-    std::vector<std::weak_ptr<FileRelay>> relayTransfers_;
+    mutable std::vector<std::weak_ptr<FileRelay>> relayTransfers_;
+    // Those still alive, to call without leaf_: they take their own lock,
+    // and the routes' (leaf_) inside it.
+    std::vector<std::shared_ptr<FileRelay>> relayTransfers() const;
 
     // The mirror and shared subscriptions, made by the first mirror() or
     // subscription and kept until the node goes; null until then.
