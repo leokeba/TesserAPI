@@ -1015,7 +1015,10 @@ http.attach(handle, "/api");     // registers a wildcard URI on an existing http
 - `begin()` starts a dedicated server with wildcard URI matching and an 8 KB stack.
   `attach()` uses 4 handler slots (5 with CORS, 6 with WebSocket) on an existing server, which must use `httpd_uri_match_wildcard` and should have at least 8 KB of stack.
   Measured peak use is about 4.9 KB: recursive rendering, newlib's float formatting and lwIP all run on it.
-- **No Nagle delay:** `begin()` installs a default `open_fn` (when the caller gave none) that sets `TCP_NODELAY` on every new connection, so `httpd_resp_send()`'s separate header and body sends are not held back waiting for the client's acknowledgement of the header; a failed `setsockopt` only logs a warning and the connection still opens. `attach()` servers are covered by the WebSocket handshake's own `setsockopt` (§10.5).
+- **Nagle stays on for plain HTTP:** only WebSocket connections set `TCP_NODELAY` (§10.5).
+  ESP-IDF writes a reply's status, each header's name, separator, value and line end, and the body in separate sends; without Nagle each is a packet, which lwIP gives a buffer of a whole segment (`CONFIG_LWIP_TCP_OVERSIZE_MSS`, the default) until the client acknowledges it.
+  Turned on for every connection (c6eecfc, 2026-12-30), it took a gateway on a classic ESP32 from 86 KB to 20-45 KB free at the lowest, just after it relayed a firmware image to a peer, with a client polling it (2027-01-02, found by bisection; the buffers are the likely cause, not measured).
+  A reply on a reused connection may wait about 40 ms for the acknowledgement of its first packet; avoiding that needs the header and body in one send.
 - `enableCors(origin)` adds `Access-Control-Allow-*` headers and answers `OPTIONS` preflights with 204.
 - **Strict mode** (`http.strict(options)`, off by default; `http.strict(nullptr)` turns it off): defences against pages in the browsers of the same network, which can otherwise reach the device.
   It can be switched on and off at any time (TesserKIT does with its secure mode); each request uses the options it started with.

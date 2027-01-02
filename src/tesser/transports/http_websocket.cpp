@@ -247,9 +247,7 @@ esp_err_t HttpServer::onWebSocketHandshake(httpd_req_t* req) {
     // wsWriteFrame() sends a frame's header and payload in two sends; with
     // Nagle on, the payload waits for the client's acknowledgement of the
     // header, so every small reply pays that round trip. Turn Nagle off
-    // (http::setNoDelay, host-tested). begin()'s default open_fn does this
-    // for every connection; the call stays for servers attach()ed to, whose
-    // own open_fn (if any) may not.
+    // (http::setNoDelay, host-tested).
     if (!setNoDelay(fd)) {
         ESP_LOGW("tesser", "WebSocket: TCP_NODELAY failed for fd %d", fd);
     }
