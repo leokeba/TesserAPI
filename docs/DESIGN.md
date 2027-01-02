@@ -720,6 +720,7 @@ The error body is the same on every transport:
 
 `message` is for people: its wording may change, and it is compiled out with `TESSER_NO_MESSAGES`.
 A client that acts on an error reads `error` and, where one is given, `reason` (§10.1.2).
+An error that doesn't fit the reply's limit (it repeats the client's path, and a control character takes six in JSON) is sent without `path` and `message`, never cut.
 
 ## 9. Execution and concurrency
 

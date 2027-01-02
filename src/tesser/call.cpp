@@ -33,6 +33,23 @@ void writeError(Reply& reply, Status status, Reason reason, std::string_view pat
         w.boolean(true);
     }
     w.endObject();
+    // The error itself may not fit: a path is the client's, and a control
+    // character takes six. Again without what has no bound, rather than cut.
+    if (!w.ok() && reply.rollback()) {
+        JsonWriter bare(reply.begin(status));
+        bare.beginObject();
+        bare.key("error");
+        bare.string(toString(status));
+        if (reason != Reason::None) {
+            bare.key("reason");
+            bare.string(toString(reason));
+        }
+        if (partial) {
+            bare.key("partial");
+            bare.boolean(true);
+        }
+        bare.endObject();
+    }
     reply.end();
 }
 

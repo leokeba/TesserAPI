@@ -92,6 +92,19 @@ TEST(wildcard_set) {
     CHECK_EQ(cases::get(f.api, "/lamps/*/on", cases::keys("on")).status, Status::BadRequest);
 }
 
+// A match's error is embedded as it is, so one cut at the limit would break
+// the whole reply (found by fuzzing).
+TEST(wildcard_error_over_limit) {
+    Fixture f;
+    f.api.config().maxResponse = 1024;
+    std::string path = "/lamps/*/" + std::string(300, '\x01');  // six characters each in JSON
+    auto r = cases::set(f.api, path.c_str(), "true");
+    CHECK_EQ(r.status, Status::NotFound);
+    JsonDocument doc;
+    CHECK(!tesser::parseJson(doc, r.body));
+    CHECK(doc["error"] == "not_found");
+}
+
 TEST(wildcard_containers) {
     Fixture f;
     // The root, and several '*'.

@@ -1101,6 +1101,26 @@ TEST(envelope_response_limit) {
           std::string::npos);
 }
 
+// An error repeats the client's path, so the error itself may not fit: it is
+// then sent without path and message, never cut (found by fuzzing).
+TEST(envelope_error_over_limit) {
+    Device d;
+    d.api.config().maxResponse = 1024;
+    for (const char* unit : {"a", "\\u0001"}) {  // a control character takes six in JSON
+        std::string path = "/";
+        for (int i = 0; i < 1000; i++) path += unit;
+        std::string r = bufferedRoundTrip(d.api, ("{\"id\":1,\"op\":\"get\",\"path\":\"" + path + "\"}").c_str());
+        JsonDocument doc;
+        CHECK(!tesser::parseJson(doc, r));
+        CHECK(doc["status"] == "not_found");
+        CHECK(doc["body"]["error"] == "not_found");
+        CHECK(doc["body"]["path"].isNull());
+    }
+    // One that fits keeps them.
+    std::string r = bufferedRoundTrip(d.api, "{\"id\":1,\"op\":\"get\",\"path\":\"/nope\"}");
+    CHECK(r.find("\"path\":\"/nope\",\"message\":") != std::string::npos);
+}
+
 // Every refusal message in envelope.cpp, one row each: a check that loses
 // its branch loses its row here. The message is as it appears in the reply.
 // handleEnvelope (not roundTrip): LineTransport drops lines without a
